@@ -4,14 +4,21 @@ Albero visualizes the history of a Git repository as a living tree.
 
 ## Status
 
-M0: project foundation. The application opens a placeholder window only;
-Git integration and tree visualization are not implemented yet.
+M1: read-only local Git integration. Enter a path to a Git repository
+(worktree, `.git` directory, or bare repository) and open it to see its
+worktree/Git directory, HEAD state, local and remote branches, and latest
+commit. All Git access is read-only and limited to SHA-1 repositories.
+
+Commit history is exposed internally as a bounded newest-first batch
+(maximum 200 commits, with `has_more`); pagination and tree visualization
+are not implemented yet.
 
 ## Requirements
 
 - Stable Rust 1.95 or newer
 - OpenGL-capable desktop environment
 - On Windows with the GNU toolchain: GNU binutils (`as`, `dlltool`) on `PATH`
+- For tests: Git CLI on `PATH` (one test creates a real repository)
 
 ## Run
 
