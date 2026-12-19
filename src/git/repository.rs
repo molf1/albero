@@ -1,11 +1,51 @@
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashSet};
 use std::path::{Path, PathBuf};
 
-use gix::revision::walk::{CommitTimeOrder, Sorting};
+use gix::ObjectId;
 
-use super::{Branch, BranchKind, Commit, CommitBatch, GitError, Head, RepositoryOverview};
+use super::{
+    Branch, BranchKind, Commit, CommitBatch, CommitPage, GitError, Head, HistoryCursor,
+    RepositoryOverview,
+};
 
 #[allow(dead_code)]
 pub const MAX_HISTORY_BATCH: usize = 200;
+
+const CURSOR_MAGIC: [u8; 4] = *b"ALBC";
+const CURSOR_VERSION: u8 = 1;
+const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+const FNV_PRIME: u64 = 0x100000001b3;
+const FRONTIER_ENTRY_BYTES: usize = 20 + 8;
+const EMITTED_ENTRY_BYTES: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrontierEntry {
+    timestamp: i64,
+    id: ObjectId,
+}
+
+impl PartialOrd for FrontierEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FrontierEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.timestamp
+            .cmp(&other.timestamp)
+            .then_with(|| other.id.as_slice().cmp(self.id.as_slice()))
+    }
+}
+
+struct DecodedCursor {
+    repo_tag: u64,
+    head_id: ObjectId,
+    last_timestamp: Option<i64>,
+    frontier: Vec<FrontierEntry>,
+    emitted_tie: Vec<ObjectId>,
+}
 
 pub struct Repository {
     inner: gix::Repository,
@@ -86,51 +126,167 @@ impl Repository {
         })
     }
 
-    /// Returns up to `limit` commits reachable from HEAD in newest-first committer-time order.
+    /// Returns one page of commits reachable from HEAD in newest-first committer-time order.
     ///
-    /// `limit` is capped at [`MAX_HISTORY_BATCH`]. Commits with equal committer timestamps have
-    /// unspecified relative order. This is an initial batch, not a pagination API: `has_more`
-    /// reports whether at least one reachable commit was omitted, and no cursor is provided.
+    /// Pass `None` to start at HEAD, or a previous page's `next_cursor` to continue. `limit` is
+    /// capped at [`MAX_HISTORY_BATCH`]. Commits with equal committer timestamps tie-break
+    /// deterministically by commit id within the traversal frontier.
+    ///
+    /// A cursor is bound to the repository and the HEAD commit it was created for. If either
+    /// changes, [`GitError::IncompatibleCursor`] is returned instead of mixing histories.
+    pub fn history_page(
+        &self,
+        cursor: Option<HistoryCursor>,
+        limit: usize,
+    ) -> Result<CommitPage, GitError> {
+        let limit = limit.min(MAX_HISTORY_BATCH);
+        let repo_tag = self.repository_tag();
+        let head_commit = self.head_commit()?;
+        let head_id = head_commit.as_ref().map(|commit| commit.id().detach());
+
+        let (mut frontier, mut emitted_tie, mut last_timestamp, snapshot_head) = match cursor {
+            None => match head_commit {
+                None => {
+                    return Ok(CommitPage {
+                        commits: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                    });
+                }
+                Some(commit) => {
+                    let id = commit.id().detach();
+                    let timestamp = commit
+                        .time()
+                        .map_err(|err| read_error("failed to read commit time", err))?
+                        .seconds;
+                    let mut frontier = BinaryHeap::new();
+                    frontier.push(FrontierEntry { timestamp, id });
+                    (frontier, HashSet::new(), None, id)
+                }
+            },
+            Some(cursor) => {
+                let decoded = decode_cursor(cursor.token())?;
+                if decoded.repo_tag != repo_tag {
+                    return Err(GitError::IncompatibleCursor(
+                        "cursor belongs to a different repository",
+                    ));
+                }
+                let Some(current_head) = head_id else {
+                    return Err(GitError::IncompatibleCursor(
+                        "repository HEAD is now unborn or missing",
+                    ));
+                };
+                if decoded.head_id != current_head {
+                    return Err(GitError::IncompatibleCursor(
+                        "repository HEAD has changed since the cursor was created",
+                    ));
+                }
+                let mut frontier = BinaryHeap::with_capacity(decoded.frontier.len());
+                for entry in decoded.frontier {
+                    frontier.push(entry);
+                }
+                (
+                    frontier,
+                    decoded.emitted_tie.into_iter().collect(),
+                    decoded.last_timestamp,
+                    current_head,
+                )
+            }
+        };
+
+        let mut seen = HashSet::with_capacity(frontier.len() + emitted_tie.len());
+        seen.extend(frontier.iter().map(|entry| entry.id));
+        seen.extend(emitted_tie.iter().copied());
+
+        let mut commits = Vec::with_capacity(limit);
+        while commits.len() < limit {
+            let Some(entry) = frontier.pop() else {
+                break;
+            };
+            let commit = self
+                .inner
+                .find_commit(entry.id)
+                .map_err(|err| read_error("failed to read commit", err))?;
+            let timestamp = commit
+                .time()
+                .map_err(|err| read_error("failed to read commit time", err))?
+                .seconds;
+            if timestamp != entry.timestamp {
+                return Err(GitError::InvalidCursor(
+                    "cursor commit timestamp does not match repository history",
+                ));
+            }
+            if last_timestamp != Some(timestamp) {
+                emitted_tie.clear();
+                last_timestamp = Some(timestamp);
+            }
+            emitted_tie.insert(entry.id);
+            let model = commit_to_model(&commit)?;
+
+            for parent in commit.parent_ids() {
+                let parent_id = parent.detach();
+                if seen.insert(parent_id) {
+                    let parent = self
+                        .inner
+                        .find_commit(parent_id)
+                        .map_err(|err| read_error("failed to read parent commit", err))?;
+                    let parent_timestamp = parent
+                        .time()
+                        .map_err(|err| read_error("failed to read parent commit time", err))?
+                        .seconds;
+                    frontier.push(FrontierEntry {
+                        timestamp: parent_timestamp,
+                        id: parent_id,
+                    });
+                }
+            }
+            commits.push(model);
+        }
+
+        let has_more = !frontier.is_empty();
+        let next_cursor = has_more.then(|| {
+            HistoryCursor::new(encode_cursor(
+                repo_tag,
+                snapshot_head,
+                last_timestamp,
+                &frontier,
+                &emitted_tie,
+            ))
+        });
+        Ok(CommitPage {
+            commits,
+            next_cursor,
+            has_more,
+        })
+    }
+
+    /// Returns the first bounded history page without pagination.
     #[allow(dead_code)]
     pub fn history(&self, limit: usize) -> Result<CommitBatch, GitError> {
-        let limit = limit.min(MAX_HISTORY_BATCH);
+        let page = self.history_page(None, limit)?;
+        Ok(CommitBatch {
+            commits: page.commits,
+            has_more: page.has_more,
+        })
+    }
+
+    fn head_commit(&self) -> Result<Option<gix::Commit<'_>>, GitError> {
         let mut head = self
             .inner
             .head()
             .map_err(|err| read_error("failed to read HEAD", err))?;
         if head.is_unborn() {
-            return Ok(CommitBatch {
-                commits: Vec::new(),
-                has_more: false,
-            });
+            return Ok(None);
         }
-
-        let head_id = head
+        let commit = head
             .peel_to_commit()
-            .map_err(|err| read_error("failed to resolve HEAD commit", err))?
-            .id()
-            .detach();
-        let walk = self
-            .inner
-            .rev_walk([head_id])
-            .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
-            .all()
-            .map_err(|err| read_error("failed to start history walk", err))?;
+            .map_err(|err| read_error("failed to resolve HEAD commit", err))?;
+        Ok(Some(commit))
+    }
 
-        let mut commits = Vec::with_capacity(limit);
-        let mut has_more = false;
-        for item in walk {
-            if commits.len() == limit {
-                has_more = true;
-                break;
-            }
-            let info = item.map_err(|err| read_error("failed to walk commit history", err))?;
-            let commit = info
-                .object()
-                .map_err(|err| read_error("failed to read commit", err))?;
-            commits.push(commit_to_model(&commit)?);
-        }
-        Ok(CommitBatch { commits, has_more })
+    fn repository_tag(&self) -> u64 {
+        let path = self.inner.git_dir().to_string_lossy();
+        fnv1a64(FNV_OFFSET_BASIS, path.as_bytes())
     }
 
     fn branches(&self) -> Result<Vec<Branch>, GitError> {
@@ -180,6 +336,225 @@ impl Repository {
         branches.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
         Ok(branches)
     }
+}
+
+fn encode_cursor(
+    repo_tag: u64,
+    head_id: ObjectId,
+    last_timestamp: Option<i64>,
+    frontier: &BinaryHeap<FrontierEntry>,
+    emitted_tie: &HashSet<ObjectId>,
+) -> String {
+    let mut frontier: Vec<FrontierEntry> = frontier.iter().copied().collect();
+    frontier.sort_unstable_by(|a, b| {
+        a.timestamp
+            .cmp(&b.timestamp)
+            .then_with(|| a.id.as_slice().cmp(b.id.as_slice()))
+    });
+    let mut emitted: Vec<ObjectId> = emitted_tie.iter().copied().collect();
+    emitted.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+
+    let mut bytes = Vec::with_capacity(
+        4 + 1
+            + 8
+            + 20
+            + 1
+            + 8
+            + 4
+            + frontier.len() * FRONTIER_ENTRY_BYTES
+            + 4
+            + emitted.len() * EMITTED_ENTRY_BYTES
+            + 8,
+    );
+    bytes.extend_from_slice(&CURSOR_MAGIC);
+    bytes.push(CURSOR_VERSION);
+    bytes.extend_from_slice(&repo_tag.to_le_bytes());
+    bytes.extend_from_slice(head_id.as_slice());
+    match last_timestamp {
+        Some(timestamp) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&timestamp.to_le_bytes());
+        }
+        None => bytes.push(0),
+    }
+    bytes.extend_from_slice(&(frontier.len() as u32).to_le_bytes());
+    for entry in frontier {
+        bytes.extend_from_slice(entry.id.as_slice());
+        bytes.extend_from_slice(&entry.timestamp.to_le_bytes());
+    }
+    bytes.extend_from_slice(&(emitted.len() as u32).to_le_bytes());
+    for id in &emitted {
+        bytes.extend_from_slice(id.as_slice());
+    }
+    let checksum = fnv1a64(FNV_OFFSET_BASIS, &bytes);
+    bytes.extend_from_slice(&checksum.to_le_bytes());
+    hex_encode(&bytes)
+}
+
+fn decode_cursor(token: &str) -> Result<DecodedCursor, GitError> {
+    let bytes = hex_decode(token)?;
+    if bytes.len() < 8 {
+        return Err(GitError::InvalidCursor("history cursor is truncated"));
+    }
+    let (payload, checksum) = bytes.split_at(bytes.len() - 8);
+    let stored = u64::from_le_bytes(
+        checksum
+            .try_into()
+            .map_err(|_| GitError::InvalidCursor("history cursor is malformed"))?,
+    );
+    if fnv1a64(FNV_OFFSET_BASIS, payload) != stored {
+        return Err(GitError::InvalidCursor(
+            "history cursor checksum does not match",
+        ));
+    }
+
+    let mut rest = payload;
+    let magic = take_bytes(&mut rest, CURSOR_MAGIC.len())?;
+    if magic != CURSOR_MAGIC {
+        return Err(GitError::InvalidCursor(
+            "history cursor has an invalid signature",
+        ));
+    }
+    let version = take_bytes(&mut rest, 1)?[0];
+    if version != CURSOR_VERSION {
+        return Err(GitError::InvalidCursor(
+            "history cursor version is not supported",
+        ));
+    }
+    let repo_tag = u64::from_le_bytes(take_array(&mut rest)?);
+    let head_id = read_oid(&mut rest)?;
+    let last_timestamp = match take_bytes(&mut rest, 1)?[0] {
+        0 => None,
+        1 => Some(i64::from_le_bytes(take_array(&mut rest)?)),
+        _ => {
+            return Err(GitError::InvalidCursor(
+                "history cursor has an invalid timestamp marker",
+            ));
+        }
+    };
+
+    let frontier_count = u32::from_le_bytes(take_array(&mut rest)?) as usize;
+    if frontier_count == 0 {
+        return Err(GitError::InvalidCursor(
+            "history cursor has no continuation",
+        ));
+    }
+    if rest.len() / FRONTIER_ENTRY_BYTES < frontier_count {
+        return Err(GitError::InvalidCursor("history cursor is truncated"));
+    }
+    let mut frontier = Vec::with_capacity(frontier_count);
+    let mut frontier_ids = HashSet::with_capacity(frontier_count);
+    for _ in 0..frontier_count {
+        let id = read_oid(&mut rest)?;
+        let timestamp = i64::from_le_bytes(take_array(&mut rest)?);
+        if !frontier_ids.insert(id) {
+            return Err(GitError::InvalidCursor(
+                "history cursor contains duplicate frontier commits",
+            ));
+        }
+        frontier.push(FrontierEntry { timestamp, id });
+    }
+
+    let emitted_count = u32::from_le_bytes(take_array(&mut rest)?) as usize;
+    if rest.len() / EMITTED_ENTRY_BYTES < emitted_count {
+        return Err(GitError::InvalidCursor("history cursor is truncated"));
+    }
+    let mut emitted = Vec::with_capacity(emitted_count);
+    let mut emitted_ids = HashSet::with_capacity(emitted_count);
+    for _ in 0..emitted_count {
+        let id = read_oid(&mut rest)?;
+        if !emitted_ids.insert(id) {
+            return Err(GitError::InvalidCursor(
+                "history cursor contains duplicate emitted commits",
+            ));
+        }
+        if frontier_ids.contains(&id) {
+            return Err(GitError::InvalidCursor(
+                "history cursor has overlapping frontier and emitted commits",
+            ));
+        }
+        emitted.push(id);
+    }
+    if !rest.is_empty() {
+        return Err(GitError::InvalidCursor("history cursor has trailing data"));
+    }
+    if last_timestamp.is_some() != !emitted.is_empty() {
+        return Err(GitError::InvalidCursor(
+            "history cursor has inconsistent timestamp state",
+        ));
+    }
+
+    Ok(DecodedCursor {
+        repo_tag,
+        head_id,
+        last_timestamp,
+        frontier,
+        emitted_tie: emitted,
+    })
+}
+
+fn take_bytes<'a>(rest: &mut &'a [u8], len: usize) -> Result<&'a [u8], GitError> {
+    if rest.len() < len {
+        return Err(GitError::InvalidCursor("history cursor is truncated"));
+    }
+    let (head, tail) = rest.split_at(len);
+    *rest = tail;
+    Ok(head)
+}
+
+fn take_array<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], GitError> {
+    take_bytes(rest, N)?
+        .try_into()
+        .map_err(|_| GitError::InvalidCursor("history cursor is malformed"))
+}
+
+fn read_oid(rest: &mut &[u8]) -> Result<ObjectId, GitError> {
+    let bytes = take_array::<20>(rest)?;
+    ObjectId::try_from(&bytes[..])
+        .map_err(|_| GitError::InvalidCursor("history cursor contains an invalid commit id"))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode(token: &str) -> Result<Vec<u8>, GitError> {
+    let bytes = token.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+        return Err(GitError::InvalidCursor("history cursor is malformed"));
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let high =
+            hex_nibble(pair[0]).ok_or(GitError::InvalidCursor("history cursor is malformed"))?;
+        let low =
+            hex_nibble(pair[1]).ok_or(GitError::InvalidCursor("history cursor is malformed"))?;
+        out.push((high << 4) | low);
+    }
+    Ok(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn fnv1a64(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
 }
 
 fn short_ref_name(name: &gix::refs::FullNameRef) -> String {
@@ -377,6 +752,56 @@ mod tests {
         )
     }
 
+    fn linear_history(
+        repo: &gix::Repository,
+        count: usize,
+        mut timestamp: impl FnMut(usize) -> i64,
+    ) -> Vec<ObjectId> {
+        let mut ids = Vec::with_capacity(count);
+        for index in 0..count {
+            let parents: Vec<ObjectId> = ids.last().copied().into_iter().collect();
+            ids.push(commit(
+                repo,
+                &format!("commit {index}"),
+                "Alice",
+                "alice@example.com",
+                timestamp(index),
+                &parents,
+            ));
+        }
+        set_branch(repo, "main", *ids.last().unwrap());
+        ids
+    }
+
+    fn collect_history_pages(
+        repo: &Repository,
+        page_size: usize,
+    ) -> (Vec<Commit>, Vec<usize>, Vec<usize>) {
+        assert!(page_size > 0);
+        let mut commits = Vec::new();
+        let mut page_lengths = Vec::new();
+        let mut cursor_lengths = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = repo.history_page(cursor.take(), page_size).unwrap();
+            assert_eq!(page.has_more, page.next_cursor.is_some());
+            page_lengths.push(page.commits.len());
+            if let Some(next) = &page.next_cursor {
+                cursor_lengths.push(next.token().len());
+                cursor = Some(next.clone());
+            }
+            commits.extend(page.commits);
+            if cursor.is_none() {
+                break;
+            }
+            assert!(
+                page_lengths.len() <= 10_000,
+                "history pagination did not terminate"
+            );
+        }
+        (commits, page_lengths, cursor_lengths)
+    }
+
     #[test]
     fn rejects_missing_and_non_repository_paths() {
         let dir = TempDir::new("invalid");
@@ -529,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn equal_timestamps_have_unspecified_relative_order() {
+    fn equal_timestamps_have_deterministic_tie_order() {
         let dir = TempDir::new("ties");
         let git_repo = init_worktree(&dir.path);
         let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
@@ -555,22 +980,28 @@ mod tests {
             .collect();
         assert_eq!(timestamps, vec![300, 200, 200, 100]);
 
-        let actual_ids: BTreeSet<String> = batch
+        let (first, second) = if main.to_string() < feature.to_string() {
+            (main, feature)
+        } else {
+            (feature, main)
+        };
+        let expected_ids = vec![
+            merge.to_string(),
+            first.to_string(),
+            second.to_string(),
+            root.to_string(),
+        ];
+        let actual_ids: Vec<String> = batch
             .commits
             .iter()
             .map(|commit| commit.id.clone())
             .collect();
-        let expected_ids = BTreeSet::from([
-            merge.to_string(),
-            main.to_string(),
-            feature.to_string(),
-            root.to_string(),
-        ]);
         assert_eq!(actual_ids, expected_ids);
 
         let partial = repo.history(2).unwrap();
         assert_eq!(partial.commits.len(), 2);
         assert_eq!(partial.commits[0].id, merge.to_string());
+        assert_eq!(partial.commits[1].id, first.to_string());
         assert!(partial.has_more);
     }
 
@@ -622,6 +1053,17 @@ mod tests {
         );
         assert_eq!(batch.commits.last().unwrap().id, commit_ids[5].to_string());
         assert!(batch.has_more);
+
+        let page = repo.history_page(None, usize::MAX).unwrap();
+        assert_eq!(page.commits.len(), MAX_HISTORY_BATCH);
+        assert!(page.has_more);
+        assert!(page.next_cursor.is_some());
+        let rest = repo.history_page(page.next_cursor, usize::MAX).unwrap();
+        assert_eq!(rest.commits.len(), 5);
+        assert_eq!(rest.commits.first().unwrap().id, commit_ids[4].to_string());
+        assert_eq!(rest.commits.last().unwrap().id, commit_ids[0].to_string());
+        assert!(!rest.has_more);
+        assert!(rest.next_cursor.is_none());
     }
 
     #[test]
@@ -864,6 +1306,15 @@ mod tests {
         let partial = repo.history(2).unwrap();
         assert_eq!(partial.commits.len(), 2);
         assert!(partial.has_more);
+
+        let page = repo.history_page(None, 2).unwrap();
+        assert_eq!(page.commits.len(), 2);
+        assert!(page.has_more);
+        let rest = repo.history_page(page.next_cursor, 2).unwrap();
+        let rest_ids: Vec<&str> = rest.commits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(rest_ids, vec![main_id.as_str(), root_id.as_str()]);
+        assert!(!rest.has_more);
+        assert!(rest.next_cursor.is_none());
     }
 
     #[test]
@@ -907,5 +1358,318 @@ mod tests {
         );
         assert_eq!(overview.latest_commit.unwrap().id, root.to_string());
         assert_eq!(repo.history(10).unwrap().commits.len(), 1);
+    }
+
+    #[test]
+    fn history_page_handles_unborn_worktree_and_empty_bare_repository() {
+        let worktree = TempDir::new("page-unborn-worktree");
+        let _worktree_git = init_worktree(&worktree.path);
+        let worktree_repo = Repository::open(&worktree.path).unwrap();
+        let page = worktree_repo.history_page(None, 10).unwrap();
+        assert!(page.commits.is_empty());
+        assert!(page.next_cursor.is_none());
+        assert!(!page.has_more);
+
+        let bare = TempDir::new("page-unborn-bare");
+        let _bare_git = init_bare(&bare.path);
+        let bare_repo = Repository::open(&bare.path).unwrap();
+        let page = bare_repo.history_page(None, usize::MAX).unwrap();
+        assert!(page.commits.is_empty());
+        assert!(page.next_cursor.is_none());
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn history_page_paginates_linear_history_and_exhausts() {
+        let dir = TempDir::new("page-linear");
+        let git_repo = init_worktree(&dir.path);
+        let ids = linear_history(&git_repo, 7, |index| 100 + index as i64 * 10);
+        drop(git_repo);
+        let repo = Repository::open(&dir.path).unwrap();
+        let expected: Vec<String> = ids.iter().rev().map(ToString::to_string).collect();
+
+        for page_size in [1, 2, 3, 7, 10] {
+            let (commits, lengths, cursor_lengths) = collect_history_pages(&repo, page_size);
+            let actual: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+            assert_eq!(actual, expected, "page size {page_size}");
+            assert_eq!(lengths.iter().sum::<usize>(), ids.len());
+            assert!(lengths.iter().all(|&len| len <= page_size));
+            assert!(
+                lengths[..lengths.len() - 1]
+                    .iter()
+                    .all(|&len| len == page_size)
+            );
+            assert!(lengths.last().copied().unwrap() > 0);
+            assert_eq!(cursor_lengths.len(), lengths.len() - 1);
+            assert!(cursor_lengths.iter().all(|&len| len > 0));
+        }
+
+        let zero = repo.history_page(None, 0).unwrap();
+        assert!(zero.commits.is_empty());
+        assert!(zero.has_more);
+        let cursor = zero.next_cursor.unwrap();
+        let page = repo.history_page(Some(cursor), 3).unwrap();
+        let actual: Vec<String> = page
+            .commits
+            .iter()
+            .map(|commit| commit.id.clone())
+            .collect();
+        assert_eq!(actual, expected[..3]);
+        assert!(page.has_more);
+        let rest = repo.history_page(page.next_cursor, 10).unwrap();
+        let actual: Vec<String> = rest
+            .commits
+            .iter()
+            .map(|commit| commit.id.clone())
+            .collect();
+        assert_eq!(actual, expected[3..]);
+        assert!(!rest.has_more);
+        assert!(rest.next_cursor.is_none());
+    }
+
+    #[test]
+    fn history_page_paginates_merge_commits_and_multiple_parents() {
+        let dir = TempDir::new("page-merge");
+        let (_git_repo, ids) = merge_fixture(&dir.path);
+        let repo = Repository::open(&dir.path).unwrap();
+        let expected = vec![
+            ids.merge.to_string(),
+            ids.feature.to_string(),
+            ids.main.to_string(),
+            ids.root.to_string(),
+        ];
+
+        for page_size in [1, 2, 3, 4, 10] {
+            let (commits, _, _) = collect_history_pages(&repo, page_size);
+            let actual: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+            assert_eq!(actual, expected, "page size {page_size}");
+            assert_eq!(
+                commits[0].parent_ids,
+                vec![ids.main.to_string(), ids.feature.to_string()]
+            );
+            assert_eq!(commits[0].timestamp, 400);
+            assert_eq!(commits[0].message, "merge feature");
+        }
+    }
+
+    #[test]
+    fn history_page_handles_detached_head() {
+        let dir = TempDir::new("page-detached");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        let child = commit(&git_repo, "child", "A", "a@example.com", 200, &[root]);
+        set_branch(&git_repo, "main", child);
+        set_ref(&git_repo, "HEAD", child);
+        drop(git_repo);
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let page = repo.history_page(None, 1).unwrap();
+        assert_eq!(page.commits.len(), 1);
+        assert_eq!(page.commits[0].id, child.to_string());
+        assert!(page.has_more);
+        let page = repo.history_page(page.next_cursor, 1).unwrap();
+        assert_eq!(page.commits.len(), 1);
+        assert_eq!(page.commits[0].id, root.to_string());
+        assert!(!page.has_more);
+        assert!(page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn history_page_tie_breaks_equal_timestamps_by_commit_id() {
+        let dir = TempDir::new("page-ties");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        let branch_a = commit(&git_repo, "branch a", "A", "a@example.com", 200, &[root]);
+        let branch_b = commit(&git_repo, "branch b", "A", "a@example.com", 200, &[root]);
+        let merge = commit(
+            &git_repo,
+            "merge",
+            "A",
+            "a@example.com",
+            300,
+            &[branch_a, branch_b],
+        );
+        set_branch(&git_repo, "main", merge);
+        set_branch(&git_repo, "feature", branch_b);
+        drop(git_repo);
+
+        let (first, second) = if branch_a.to_string() < branch_b.to_string() {
+            (branch_a, branch_b)
+        } else {
+            (branch_b, branch_a)
+        };
+        let expected = vec![
+            merge.to_string(),
+            first.to_string(),
+            second.to_string(),
+            root.to_string(),
+        ];
+        let repo = Repository::open(&dir.path).unwrap();
+        for page_size in [1, 2, 3, 4, 10] {
+            let (commits, _, _) = collect_history_pages(&repo, page_size);
+            let actual: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+            assert_eq!(actual, expected, "page size {page_size}");
+        }
+    }
+
+    #[test]
+    fn history_page_equal_timestamps_across_boundaries_are_deterministic_and_unique() {
+        let dir = TempDir::new("page-all-ties");
+        let git_repo = init_worktree(&dir.path);
+        let ids = linear_history(&git_repo, 8, |_| 100);
+        drop(git_repo);
+        let repo = Repository::open(&dir.path).unwrap();
+        let expected: Vec<String> = ids.iter().rev().map(ToString::to_string).collect();
+        for page_size in [1, 2, 3, 5, 8, 20] {
+            let (commits, _, _) = collect_history_pages(&repo, page_size);
+            let actual: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+            assert_eq!(actual, expected, "page size {page_size}");
+        }
+
+        let dir = TempDir::new("page-tie-merge");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        let feature = commit(&git_repo, "feature", "A", "a@example.com", 100, &[root]);
+        let merge = commit(
+            &git_repo,
+            "merge",
+            "A",
+            "a@example.com",
+            100,
+            &[root, feature],
+        );
+        set_branch(&git_repo, "main", merge);
+        drop(git_repo);
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let full = repo.history_page(None, 10).unwrap();
+        let full_ids: Vec<String> = full
+            .commits
+            .iter()
+            .map(|commit| commit.id.clone())
+            .collect();
+        let set: BTreeSet<String> = full_ids.iter().cloned().collect();
+        assert_eq!(
+            set,
+            BTreeSet::from([merge.to_string(), feature.to_string(), root.to_string()])
+        );
+        for page_size in [1, 2] {
+            let (commits, _, _) = collect_history_pages(&repo, page_size);
+            let actual: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+            assert_eq!(actual, full_ids, "page size {page_size}");
+        }
+    }
+
+    #[test]
+    fn history_page_rejects_invalid_cursors() {
+        let dir = TempDir::new("page-invalid-cursor");
+        let (_git_repo, _ids) = merge_fixture(&dir.path);
+        let repo = Repository::open(&dir.path).unwrap();
+        let page = repo.history_page(None, 1).unwrap();
+        let valid = page.next_cursor.unwrap();
+        let token = valid.token().to_owned();
+
+        let shortcut = token.chars().take(token.len() - 1).collect();
+        let invalid = [
+            String::new(),
+            "not-a-cursor".to_owned(),
+            token[..token.len() - 2].to_owned(),
+            format!("{token}00"),
+            shortcut,
+        ];
+        for token in invalid {
+            match repo.history_page(Some(HistoryCursor::new(token)), 1) {
+                Err(GitError::InvalidCursor(_)) => {}
+                other => panic!("expected InvalidCursor, got {other:?}"),
+            }
+        }
+
+        let mut chars: Vec<char> = token.chars().collect();
+        chars[10] = if chars[10] == '0' { '1' } else { '0' };
+        let tampered: String = chars.into_iter().collect();
+        assert!(matches!(
+            repo.history_page(Some(HistoryCursor::new(tampered)), 1),
+            Err(GitError::InvalidCursor(_))
+        ));
+
+        let head_id = repo.head_commit().unwrap().unwrap().id().detach();
+        let empty_frontier = encode_cursor(
+            repo.repository_tag(),
+            head_id,
+            None,
+            &std::collections::BinaryHeap::new(),
+            &std::collections::HashSet::new(),
+        );
+        assert!(matches!(
+            repo.history_page(Some(HistoryCursor::new(empty_frontier)), 1),
+            Err(GitError::InvalidCursor(_))
+        ));
+    }
+
+    #[test]
+    fn history_page_rejects_other_repository_and_stale_cursors() {
+        let dir_a = TempDir::new("page-cursor-a");
+        let git_a = init_worktree(&dir_a.path);
+        let ids_a = linear_history(&git_a, 4, |index| 100 + index as i64 * 10);
+        let repo_a = Repository::open(&dir_a.path).unwrap();
+        let page = repo_a.history_page(None, 2).unwrap();
+        let cursor = page.next_cursor.unwrap();
+
+        let dir_b = TempDir::new("page-cursor-b");
+        let git_b = init_worktree(&dir_b.path);
+        let _ = linear_history(&git_b, 4, |index| 100 + index as i64 * 10);
+        let repo_b = Repository::open(&dir_b.path).unwrap();
+        assert!(matches!(
+            repo_b.history_page(Some(cursor.clone()), 2),
+            Err(GitError::IncompatibleCursor(_))
+        ));
+
+        set_branch(&git_a, "unrelated", ids_a[0]);
+        let page = repo_a.history_page(Some(cursor.clone()), 2).unwrap();
+        assert_eq!(page.commits.len(), 2);
+        assert_eq!(page.commits[0].id, ids_a[1].to_string());
+        assert_eq!(page.commits[1].id, ids_a[0].to_string());
+
+        let new_head = commit(&git_a, "new head", "A", "a@example.com", 500, &[ids_a[3]]);
+        set_branch(&git_a, "main", new_head);
+        assert!(matches!(
+            repo_a.history_page(Some(cursor.clone()), 2),
+            Err(GitError::IncompatibleCursor(_))
+        ));
+
+        fs::write(dir_a.path.join(".git/HEAD"), "ref: refs/heads/unborn\n").unwrap();
+        assert!(matches!(
+            repo_a.history_page(Some(cursor), 2),
+            Err(GitError::IncompatibleCursor(_))
+        ));
+    }
+
+    #[test]
+    fn history_page_large_linear_history_stays_bounded() {
+        const COUNT: usize = 1000;
+        const PAGE: usize = 37;
+        let dir = TempDir::new("page-large");
+        let git_repo = init_worktree(&dir.path);
+        let ids = linear_history(&git_repo, COUNT, |index| 1_000 + index as i64);
+        drop(git_repo);
+        let repo = Repository::open(&dir.path).unwrap();
+        let (commits, lengths, cursor_lengths) = collect_history_pages(&repo, PAGE);
+
+        let expected: Vec<String> = ids.iter().rev().map(ToString::to_string).collect();
+        let actual: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+        assert_eq!(actual, expected);
+        assert_eq!(lengths.len(), COUNT.div_ceil(PAGE));
+        assert!(lengths[..lengths.len() - 1].iter().all(|&len| len == PAGE));
+        let last = COUNT % PAGE;
+        assert_eq!(
+            lengths.last().copied(),
+            Some(if last == 0 { PAGE } else { last })
+        );
+        assert!(cursor_lengths.iter().all(|&len| len <= 512));
+        assert!(
+            commits
+                .windows(2)
+                .all(|pair| pair[0].timestamp > pair[1].timestamp)
+        );
     }
 }

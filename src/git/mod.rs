@@ -5,7 +5,9 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use model::{Branch, BranchKind, Commit, CommitBatch, Head, RepositoryOverview};
+pub use model::{
+    Branch, BranchKind, Commit, CommitBatch, CommitPage, Head, HistoryCursor, RepositoryOverview,
+};
 pub use repository::Repository;
 
 #[derive(Debug)]
@@ -13,6 +15,8 @@ pub enum GitError {
     PathNotFound(PathBuf),
     NotARepository(PathBuf),
     UnsupportedObjectFormat(String),
+    InvalidCursor(&'static str),
+    IncompatibleCursor(&'static str),
     Read {
         context: &'static str,
         source: Box<dyn Error + Send + Sync>,
@@ -32,6 +36,10 @@ impl fmt::Display for GitError {
                 f,
                 "unsupported Git object format '{format}'; only SHA-1 repositories are supported"
             ),
+            Self::InvalidCursor(reason) => write!(f, "invalid history cursor: {reason}"),
+            Self::IncompatibleCursor(reason) => {
+                write!(f, "incompatible history cursor: {reason}")
+            }
             Self::Read { context, source } => write!(f, "{context}: {source}"),
         }
     }

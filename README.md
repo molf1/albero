@@ -9,9 +9,9 @@ M1: read-only local Git integration. Enter a path to a Git repository
 worktree/Git directory, HEAD state, local and remote branches, and latest
 commit. All Git access is read-only and limited to SHA-1 repositories.
 
-Commit history is exposed internally as a bounded newest-first batch
-(maximum 200 commits, with `has_more`); pagination and tree visualization
-are not implemented yet.
+Commit history is exposed internally as bounded, cursor-based newest-first
+pages (maximum 200 commits per page); history UI and tree visualization are
+not implemented yet.
 
 ## Requirements
 
