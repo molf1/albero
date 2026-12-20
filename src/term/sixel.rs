@@ -2,7 +2,7 @@ pub const MAX_LEVELS: usize = 48;
 
 pub struct SixelPalette {
     pub levels: usize,
-    percents: Vec<u8>,
+    pub(crate) percents: Vec<u8>,
     lut: [u8; 256],
 }
 
@@ -154,6 +154,115 @@ pub fn encode(
                 masks[idx * w + x] |= bit;
                 present[idx] = true;
                 last_x[idx] = x;
+            }
+        }
+        let mut first_color = true;
+        for idx in 0..colors {
+            if !present[idx] {
+                continue;
+            }
+            if !first_color {
+                out.push(b'$');
+            }
+            first_color = false;
+            out.push(b'#');
+            push_usize(out, idx);
+            let base = idx * w;
+            let end = last_x[idx];
+            let mut x = 0usize;
+            while x <= end {
+                let ch = 63 + masks[base + x];
+                let mut run = 1usize;
+                while x + run <= end && 63 + masks[base + x + run] == ch {
+                    run += 1;
+                }
+                push_rle(out, ch, run);
+                x += run;
+            }
+        }
+        if band + 1 < bands {
+            out.push(b'-');
+        }
+    }
+    out.extend_from_slice(b"\x1b\\");
+}
+
+/// Transparent partial update: only pixels inside (x0..x1, y0..y1) are drawn;
+/// the rest of the full-width image stays transparent so the previous frame
+/// shows through. The image is `w` pixels wide and `h` pixels tall.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_partial(
+    out: &mut Vec<u8>,
+    rgb: &[u8],
+    stride_px: usize,
+    bg: [u8; 3],
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    w: usize,
+    h: usize,
+    palette: &SixelPalette,
+) {
+    if w == 0 || h == 0 || x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let x0 = x0.min(w);
+    let x1 = x1.min(w);
+    let y0 = y0.min(h);
+    let y1 = y1.min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let colors = palette.levels + 1;
+    out.extend_from_slice(b"\x1bP0;1;0q");
+    out.extend_from_slice(b"\"1;1;");
+    push_usize(out, w);
+    out.push(b';');
+    push_usize(out, h);
+    out.extend_from_slice(b"#0;2;");
+    for (i, &c) in bg.iter().enumerate() {
+        if i > 0 {
+            out.push(b';');
+        }
+        push_usize(out, ((c as usize * 100 + 127) / 255).min(100));
+    }
+    for (i, &p) in palette.percents.iter().enumerate() {
+        out.push(b'#');
+        push_usize(out, i + 1);
+        out.extend_from_slice(b";2;");
+        push_usize(out, p as usize);
+        out.push(b';');
+        push_usize(out, p as usize);
+        out.push(b';');
+        push_usize(out, p as usize);
+    }
+
+    let mut masks = vec![0u8; colors * w];
+    let mut present = vec![false; colors];
+    let mut last_x = vec![0usize; colors];
+    let bands = h.div_ceil(6);
+    for band in 0..bands {
+        masks.fill(0);
+        present.fill(false);
+        let band_y0 = band * 6;
+        let band_y1 = (band_y0 + 6).min(h);
+        if band_y1 > y0 && band_y0 < y1 {
+            let rows = band_y1 - band_y0;
+            for row in 0..rows {
+                let yy = band_y0 + row;
+                if yy < y0 || yy >= y1 {
+                    continue;
+                }
+                let row_base = (yy * stride_px + x0) * 3;
+                let bit = 1u8 << row;
+                for x in x0..x1 {
+                    let p = row_base + (x - x0) * 3;
+                    let idx = palette.palette_index(rgb[p], rgb[p + 1], rgb[p + 2], bg) as usize;
+                    masks[idx * w + x] |= bit;
+                    present[idx] = true;
+                    last_x[idx] = x;
+                }
             }
         }
         let mut first_color = true;

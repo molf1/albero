@@ -17,7 +17,9 @@ patches, branch operations, and write actions are not implemented.
 
 - Stable Rust 1.95 or newer
 - OpenGL-capable desktop environment (for the separate window fallback)
-- Windows Terminal 1.22+ (Sixel) or Kitty for inline terminal rendering
+- Windows Terminal 1.22+ (Sixel) or Kitty for inline terminal rendering; terminals
+  that support the Kitty graphics protocol (Kitty, or Windows Terminal builds with
+  Kitty graphics support) are detected automatically and use it before Sixel
 - On Windows with the GNU toolchain: GNU binutils (`as`, `dlltool`) on `PATH`
 - For tests: Git CLI on `PATH` (one test creates a real repository)
 

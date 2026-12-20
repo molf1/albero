@@ -31,9 +31,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if !force_window {
+        let forced_backend = force_backend.is_some();
         let backend = force_backend.or_else(term::detect_from_env);
         if let Some(backend) = backend {
-            match term::run(backend, |ctx| AlberoApp::new_with_ctx(ctx, false)) {
+            match term::run(backend, !forced_backend, |ctx| {
+                AlberoApp::new_with_ctx(ctx, false)
+            }) {
                 Ok(Outcome::Completed) => return Ok(()),
                 Ok(Outcome::Unsupported(message)) => {
                     if force_backend.is_some() {

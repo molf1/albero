@@ -54,6 +54,7 @@ enum TermEvent {
     MouseMove { x: u32, y: u32 },
     Wheel { dir: i32, x: u32, y: u32 },
     Da1(String),
+    KittyOk,
     TextArea { w: usize, h: usize },
     CellSize { w: usize, h: usize },
 }
@@ -133,6 +134,31 @@ impl Parser {
                         }
                         if let Some(e) = end {
                             self.buf.drain(..e);
+                        } else {
+                            break;
+                        }
+                    }
+                    b'_' => {
+                        let mut end = None;
+                        for i in 2..self.buf.len() {
+                            if self.buf[i] == 0x1b && self.buf.get(i + 1) == Some(&b'\\') {
+                                end = Some(i + 2);
+                                break;
+                            }
+                        }
+                        if let Some(e) = end {
+                            let body: Vec<u8> = self.buf[1..e - 2].to_vec();
+                            self.buf.drain(..e);
+                            if body.starts_with(b"_G") {
+                                let rest = &body[2..];
+                                if let Some(semi) = rest.iter().position(|&c| c == b';') {
+                                    let payload =
+                                        std::str::from_utf8(&rest[semi + 1..]).unwrap_or("");
+                                    if payload == "OK" || payload.starts_with("OK") {
+                                        self.events.push(TermEvent::KittyOk);
+                                    }
+                                }
+                            }
                         } else {
                             break;
                         }
@@ -243,11 +269,11 @@ struct Session {
 }
 
 impl Session {
-    fn enter(backend: Backend) -> io::Result<Self> {
+    fn enter(backend: Backend, pixel_mouse: bool) -> io::Result<Self> {
         let guard = sys::RawGuard::enable()?;
         let mut out = io::stdout().lock();
         out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
-        if backend == Backend::Kitty {
+        if backend == Backend::Kitty && pixel_mouse {
             out.write_all(b"\x1b[?1016h")?;
         }
         out.write_all(b"\x1b[2J\x1b[H")?;
@@ -304,6 +330,7 @@ struct Metrics {
     cell_h: f32,
     content_w: usize,
     content_h: usize,
+    pixel_mouse: bool,
 }
 
 impl Metrics {
@@ -331,6 +358,7 @@ impl Metrics {
             cell_h,
             content_w,
             content_h,
+            pixel_mouse: false,
         }
     }
 
@@ -344,14 +372,13 @@ impl Metrics {
         self.content_h = (rows as f32 * self.cell_h).round() as usize;
     }
 
-    fn map_mouse(&self, backend: Backend, x: u32, y: u32) -> Pos2 {
-        let (px, py) = match backend {
-            Backend::Kitty => (x as f32 - 1.0, y as f32 - 1.0),
-            Backend::Sixel => {
-                let cw = self.content_w as f32 / self.cols.max(1) as f32;
-                let ch = self.content_h as f32 / self.rows.max(1) as f32;
-                ((x as f32 - 0.5) * cw, (y as f32 - 0.5) * ch)
-            }
+    fn map_mouse(&self, _backend: Backend, x: u32, y: u32) -> Pos2 {
+        let (px, py) = if self.pixel_mouse {
+            (x as f32 - 1.0, y as f32 - 1.0)
+        } else {
+            let cw = self.content_w as f32 / self.cols.max(1) as f32;
+            let ch = self.content_h as f32 / self.rows.max(1) as f32;
+            ((x as f32 - 0.5) * cw, (y as f32 - 0.5) * ch)
         };
         Pos2::new(px / UI_SCALE, py / UI_SCALE)
     }
@@ -380,13 +407,16 @@ fn da1_has_sixel(params: &str) -> bool {
 }
 
 pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
-    backend: Backend,
+    mut backend: Backend,
+    probe_kitty: bool,
     make_app: F,
 ) -> io::Result<Outcome> {
     if !sys::is_tty() {
         return Ok(Outcome::Unsupported("stdout is not a terminal".to_owned()));
     }
-    let session = match Session::enter(backend) {
+    let is_wt = std::env::var_os("WT_SESSION").is_some();
+    let pixel_mouse = backend == Backend::Kitty && !is_wt;
+    let session = match Session::enter(backend, pixel_mouse) {
         Ok(session) => session,
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {
             return Ok(Outcome::Unsupported(err.to_string()));
@@ -400,9 +430,37 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         ));
     }
 
-    let start = Instant::now();
     let mut parser = Parser::new();
     let mut out = io::stdout().lock();
+
+    if probe_kitty && backend == Backend::Sixel {
+        out.write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")?;
+        out.flush()?;
+        let mut kitty_ok = false;
+        let deadline = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < deadline {
+            drain_rx(&rx, &mut parser);
+            let mut index = 0;
+            while index < parser.events.len() {
+                match parser.events[index] {
+                    TermEvent::KittyOk => {
+                        kitty_ok = true;
+                        parser.events.remove(index);
+                        break;
+                    }
+                    _ => index += 1,
+                }
+            }
+            if kitty_ok {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if kitty_ok {
+            backend = Backend::Kitty;
+            parser.events.clear();
+        }
+    }
 
     if backend == Backend::Sixel {
         out.write_all(b"\x1b[c")?;
@@ -463,13 +521,18 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     }
     let (cols, rows) = sys::size_cells().unwrap_or((110, 32));
     let mut metrics = Metrics::new(cols, rows, cell_reply, area_reply);
+    metrics.pixel_mouse = backend == Backend::Kitty && !is_wt;
     if metrics.content_w < 64 || metrics.content_h < 64 {
         metrics = Metrics::new(cols, rows, Some((9, 18)), None);
     }
+    parser.buf.clear();
+    parser.events.clear();
+    parser.esc_since = None;
     let env_seconds = std::env::var("ALBERO_TEST_SECONDS")
         .ok()
         .and_then(|v| v.parse::<f64>().ok());
     let mut stats = Stats::default();
+    let clock_start = Instant::now();
     let result = frame_loop(
         &rx,
         &mut parser,
@@ -477,13 +540,13 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         backend,
         make_app,
         &mut metrics,
-        &start,
+        &clock_start,
         env_seconds,
         &mut stats,
     );
 
     drop(out);
-    let exit_time = start.elapsed();
+    let exit_time = clock_start.elapsed();
     let sent_fps = stats.frames as f64 / exit_time.as_secs_f64().max(1e-6);
     let loop_fps = stats.ticks as f64 / exit_time.as_secs_f64().max(1e-6);
     let report = format!(
@@ -715,7 +778,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                         metrics.cell_h = h as f32;
                     }
                 }
-                TermEvent::Da1(_) => {}
+                TermEvent::Da1(_) | TermEvent::KittyOk => {}
             }
         }
         if metric_dirty {
@@ -759,20 +822,58 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         let mut sent_frame = false;
         match backend {
             Backend::Sixel => {
-                if raster.dirty_bbox().is_some() {
-                    out_buf.extend_from_slice(b"\x1b[?2026h");
-                    if reset_screen {
-                        out_buf.extend_from_slice(
-                            b"\x1b[?1049l\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b[H",
-                        );
-                        reset_screen = false;
-                        clear_needed = false;
-                    } else if clear_needed {
-                        out_buf.extend_from_slice(b"\x1b[2J");
-                        clear_needed = false;
+                if let Some((bx0, by0, bx1, by1)) = raster.dirty_bbox() {
+                    let full = reset_screen || clear_needed || !raster.has_prev;
+                    let mut partial = None;
+                    if !full {
+                        let c0 = bx0 * metrics.cols / w.max(1);
+                        let c1 = ((bx1 * metrics.cols + w - 1) / w.max(1)).min(metrics.cols);
+                        let r0 = by0 * metrics.rows / h.max(1);
+                        let r1 = ((by1 * metrics.rows + h - 1) / h.max(1)).min(metrics.rows);
+                        let x0 = c0 * w / metrics.cols.max(1);
+                        let x1 = c1 * w / metrics.cols.max(1);
+                        let y0 = r0 * h / metrics.rows.max(1);
+                        let y1 = r1 * h / metrics.rows.max(1);
+                        if x1 > x0 && y1 > y0 {
+                            let area = (x1 - x0) * (y1 - y0);
+                            if area * 100 < w * h * 62 {
+                                partial = Some((x0, y0, x1, y1));
+                            }
+                        }
                     }
-                    out_buf.extend_from_slice(b"\x1b[H");
-                    sixel::encode(&mut out_buf, &raster.rgb, w, bg, 0, 0, w, h, &palette);
+                    out_buf.extend_from_slice(b"\x1b[?2026h");
+                    if full {
+                        if reset_screen {
+                            out_buf.extend_from_slice(
+                                b"\x1b[?1049l\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b[H",
+                            );
+                            reset_screen = false;
+                            clear_needed = false;
+                        } else if clear_needed {
+                            out_buf.extend_from_slice(b"\x1b[2J");
+                            clear_needed = false;
+                        }
+                        out_buf.extend_from_slice(b"\x1b[H");
+                        sixel::encode(&mut out_buf, &raster.rgb, w, bg, 0, 0, w, h, &palette);
+                    } else if let Some((x0, y0, x1, y1)) = partial {
+                        out_buf.extend_from_slice(b"\x1b[H");
+                        sixel::encode_partial(
+                            &mut out_buf,
+                            &raster.rgb,
+                            w,
+                            bg,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            w,
+                            y1,
+                            &palette,
+                        );
+                    } else {
+                        out_buf.extend_from_slice(b"\x1b[H");
+                        sixel::encode(&mut out_buf, &raster.rgb, w, bg, 0, 0, w, h, &palette);
+                    }
                     out_buf.extend_from_slice(b"\x1b[?2026l");
                     let t_phase3 = Instant::now();
                     out.write_all(&out_buf)?;
@@ -820,7 +921,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
             stats.bytes += out_buf.len() as u64;
         }
         if backend == Backend::Sixel && stats.frames > 0 && stats.frames % 30 == 0 {
-            if avg_work_ms > 17.2 && levels > 8 {
+            if avg_work_ms > 17.2 && levels > 12 {
                 levels -= 2;
                 palette = SixelPalette::new(levels);
                 stats.level_changes += 1;
@@ -840,4 +941,28 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_detects_kitty_graphics_probe_reply() {
+        let mut parser = Parser::new();
+        parser.feed(b"\x1b_Gi=31;OK\x1b\\");
+        assert!(
+            parser
+                .events
+                .iter()
+                .any(|event| matches!(event, TermEvent::KittyOk))
+        );
+    }
+
+    #[test]
+    fn parser_ignores_unsupported_kitty_reply() {
+        let mut parser = Parser::new();
+        parser.feed(b"\x1b_Gi=31;ENOENT:unknown\x1b\\");
+        assert!(parser.events.is_empty());
+    }
 }
