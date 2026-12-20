@@ -3,6 +3,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, St
 use crate::git::{GraphEdgeKind, GraphNodeKind};
 
 use super::canvas::CanvasCamera;
+use super::decor::Decor;
 use super::tree_layout::{NODE_RADIUS, TreeBranch, TreeBranchRoute, TreeLayout, TreePoint};
 
 const BRANCH_FIRST: Color32 = Color32::from_rgb(132, 138, 134);
@@ -28,12 +29,17 @@ pub(crate) fn paint_scene(
     hovered_commit_id: Option<&str>,
     reveal: f32,
     motion_time: f32,
+    time: f32,
+    decor: Option<&Decor>,
     branch_scratch: &mut Vec<usize>,
 ) {
     let painter = ui.painter().with_clip_rect(viewport);
     let reveal = reveal.clamp(0.0, 1.0);
     if reveal <= 0.001 {
         return;
+    }
+    if let Some(decor) = decor {
+        decor.paint_ground(&painter, camera, viewport);
     }
     let to_screen = |point: TreePoint| camera.world_to_screen(point, viewport);
     let visible = camera
@@ -50,8 +56,12 @@ pub(crate) fn paint_scene(
             viewport,
             reveal,
             selected_commit_id,
+            decor,
             &to_screen,
         );
+    }
+    if let Some(decor) = decor {
+        decor.paint_foliage(&painter, camera, viewport, time);
     }
 
     let node_range = layout.nodes_in_y_range(visible.min_y, visible.max_y);
@@ -181,6 +191,7 @@ fn paint_branch(
     viewport: Rect,
     reveal: f32,
     selected_commit_id: Option<&str>,
+    decor: Option<&Decor>,
     to_screen: &impl Fn(TreePoint) -> Pos2,
 ) {
     let base_color = match branch.route {
@@ -224,14 +235,37 @@ fn paint_branch(
         0.58
     } else {
         match branch.depth {
-            0 => 5.5,
-            1 => 1.8,
-            _ => 1.2,
+            0 => 11.0,
+            1 => 2.8,
+            _ => 1.7,
         }
     };
-    let zoom_factor = (0.5 + camera.zoom * 0.55) * width_scale * connector_scale;
-    let start_width = (branch.start_width * zoom_factor).clamp(min_width, max_width);
-    let end_width = (branch.end_width * zoom_factor).clamp(min_width, max_width);
+    let depth_boost = if branch.is_connector {
+        1.0
+    } else if branch.depth == 0 {
+        (0.55 / camera.zoom).clamp(1.0, 6.0)
+    } else if branch.depth == 1 {
+        (0.30 / camera.zoom).clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    let (start_width, end_width) = match decor {
+        Some(decor) if !branch.is_connector && branch.route == TreeBranchRoute::Direct => (
+            (decor.branch_screen_width(branch.depth, branch.start_width, camera.zoom)
+                * width_scale)
+                .clamp(min_width, max_width),
+            (decor.branch_screen_width(branch.depth, branch.end_width, camera.zoom) * width_scale)
+                .clamp(min_width, max_width),
+        ),
+        _ => {
+            let zoom_factor =
+                (0.5 + camera.zoom * 0.55) * width_scale * connector_scale * depth_boost;
+            (
+                (branch.start_width * zoom_factor).clamp(min_width, max_width),
+                (branch.end_width * zoom_factor).clamp(min_width, max_width),
+            )
+        }
+    };
     let depth_fade = match branch.depth {
         0 => 1.0,
         1 => 0.94,

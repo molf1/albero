@@ -1,4 +1,5 @@
 mod canvas;
+mod decor;
 mod tree_layout;
 mod tree_renderer;
 
@@ -49,6 +50,7 @@ pub(crate) enum UiAction {
 pub(crate) struct HistoryCache {
     layout_key: Option<(u64, usize, usize)>,
     layout: Option<TreeLayout>,
+    decor: Option<decor::Decor>,
     canvas: CanvasState,
     visible_branches: Vec<usize>,
     #[cfg(test)]
@@ -60,6 +62,7 @@ impl Default for HistoryCache {
         Self {
             layout_key: None,
             layout: None,
+            decor: None,
             canvas: CanvasState::default(),
             visible_branches: Vec::new(),
             #[cfg(test)]
@@ -77,6 +80,14 @@ impl HistoryCache {
         );
         if self.layout_key != Some(key) {
             self.layout = Some(TreeLayout::build(state.pages(), state.graph_state()));
+            let head_id = state
+                .repository()
+                .and_then(|repo| head_commit_id(&repo.head))
+                .map(ToOwned::to_owned);
+            self.decor = self
+                .layout
+                .as_ref()
+                .map(|layout| decor::Decor::build(layout, head_id.as_deref()));
             self.layout_key = Some(key);
             #[cfg(test)]
             {
@@ -290,12 +301,14 @@ fn canvas_screen(
         .as_deref()
         .and_then(|id| layout.node(id))
         .map(|node| node.position);
-    cache.canvas.ensure_initialized(
-        state.generation(),
-        &layout.bounds,
-        viewport,
-        selected_position,
-    );
+    let fit_bounds = cache
+        .decor
+        .as_ref()
+        .map(|decor| decor.fit_bounds())
+        .unwrap_or(layout.bounds);
+    cache
+        .canvas
+        .ensure_initialized(state.generation(), &fit_bounds, viewport, selected_position);
     let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.1);
     if cache.canvas.advance(dt) {
         ctx.request_repaint();
@@ -425,6 +438,7 @@ fn canvas_screen(
         motion_time(&ctx, 0.5),
     );
     let current_selected = state.selected_commit_id().map(ToOwned::to_owned);
+    let time = ui.input(|input| input.time) as f32;
     tree_renderer::paint_scene(
         ui,
         layout,
@@ -435,6 +449,8 @@ fn canvas_screen(
         hovered_id.as_deref(),
         reveal,
         motion,
+        time,
+        cache.decor.as_ref(),
         &mut cache.visible_branches,
     );
 
