@@ -98,9 +98,11 @@ impl eframe::App for AlberoApp {
         self.drain_responses();
         self.sync_inspector_requests();
         let mut actions = Vec::new();
-        egui::CentralPanel::default().show(ui, |ui| {
-            actions = ui::render(ui, &mut self.state, &mut self.cache);
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(ui::BACKGROUND))
+            .show(ui, |ui| {
+                actions = ui::render(ui, &mut self.state, &mut self.cache);
+            });
         let had_actions = !actions.is_empty();
         self.apply_actions(actions);
         let submitted_inspector = self.sync_inspector_requests();

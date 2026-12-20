@@ -1,12 +1,19 @@
-mod graph;
+mod canvas;
+mod tree_layout;
+mod tree_renderer;
 
-use eframe::egui::{self, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+};
 
 use crate::git::{
     Commit, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineKind, FileChangeKind,
     FileDiff, Head,
 };
 use crate::history_state::{ErrorRecovery, HistoryState, LoadingState};
+
+use canvas::{CanvasState, hit_test_node};
+use tree_layout::TreeLayout;
 
 pub(crate) const BACKGROUND: Color32 = Color32::from_rgb(11, 15, 12);
 const PRIMARY: Color32 = Color32::from_rgb(232, 239, 233);
@@ -19,7 +26,16 @@ const ERROR_BG: Color32 = Color32::from_rgb(26, 16, 15);
 const NOTICE_BG: Color32 = Color32::from_rgb(16, 21, 17);
 const ADDITION: Color32 = Color32::from_rgb(132, 190, 138);
 const DELETION: Color32 = Color32::from_rgb(212, 132, 128);
-const WIDE_LAYOUT_MIN_WIDTH: f32 = 780.0;
+const HUD_BG: Color32 = Color32::from_rgb(13, 17, 14);
+const HUD_BORDER: Color32 = Color32::from_rgb(36, 43, 38);
+const INSPECTOR_BG: Color32 = Color32::from_rgb(12, 16, 13);
+const INSPECTOR_BORDER: Color32 = Color32::from_rgb(48, 56, 50);
+const CANVAS_MARGIN: f32 = 12.0;
+const INSPECTOR_MARGIN: f32 = 16.0;
+const NARROW_LAYOUT_MIN_WIDTH: f32 = 700.0;
+const INSPECTOR_MIN_WIDTH: f32 = 280.0;
+const INSPECTOR_MAX_WIDTH: f32 = 380.0;
+const INSPECTOR_MAX_HEIGHT: f32 = 620.0;
 
 pub(crate) enum UiAction {
     Refresh,
@@ -31,52 +47,70 @@ pub(crate) enum UiAction {
 }
 
 pub(crate) struct HistoryCache {
-    scene_key: Option<(u64, usize, usize)>,
-    scene: graph::GraphScene,
-    inspector_collapsed: bool,
+    layout_key: Option<(u64, usize, usize)>,
+    layout: Option<TreeLayout>,
+    canvas: CanvasState,
+    visible_branches: Vec<usize>,
     #[cfg(test)]
-    pub(crate) scene_builds: u64,
+    pub(crate) layout_builds: u64,
 }
 
 impl Default for HistoryCache {
     fn default() -> Self {
         Self {
-            scene_key: None,
-            scene: graph::GraphScene::default(),
-            inspector_collapsed: false,
+            layout_key: None,
+            layout: None,
+            canvas: CanvasState::default(),
+            visible_branches: Vec::new(),
             #[cfg(test)]
-            scene_builds: 0,
+            layout_builds: 0,
         }
     }
 }
 
 impl HistoryCache {
-    fn scene_for<'a>(&'a mut self, state: &HistoryState) -> &'a graph::GraphScene {
-        let total_rows = state.commit_count();
-        let key = (state.generation(), state.pages().len(), total_rows);
-        if self.scene_key != Some(key) {
-            self.scene =
-                graph::GraphScene::from_pages_with_continuation(state.pages(), state.graph_state());
-            self.scene_key = Some(key);
+    fn ensure_layout(&mut self, state: &HistoryState) {
+        let key = (
+            state.generation(),
+            state.pages().len(),
+            state.commit_count(),
+        );
+        if self.layout_key != Some(key) {
+            self.layout = Some(TreeLayout::build(state.pages(), state.graph_state()));
+            self.layout_key = Some(key);
             #[cfg(test)]
             {
-                self.scene_builds += 1;
+                self.layout_builds += 1;
             }
         }
-        &self.scene
     }
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BACKGROUND;
-    visuals.window_fill = BACKGROUND;
+    visuals.window_fill = HUD_BG;
     visuals.selection.bg_fill = Color32::from_rgb(44, 54, 47);
     visuals.selection.stroke.color = SELECTED_TEXT;
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(28, 35, 30);
     visuals.widgets.active.bg_fill = Color32::from_rgb(38, 46, 40);
+    visuals.window_stroke = Stroke::new(1.0, HUD_BORDER);
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_visuals(visuals);
+    ctx.all_styles_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, FontId::monospace(11.5));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, FontId::monospace(10.5));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, FontId::monospace(10.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Monospace, FontId::monospace(11.0));
+    });
 }
 
 pub(crate) fn render(
@@ -85,65 +119,20 @@ pub(crate) fn render(
     cache: &mut HistoryCache,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
-    ui.add_space(8.0);
-    let narrow = ui.available_width() < WIDE_LAYOUT_MIN_WIDTH;
-    header(ui, state, &mut actions, narrow, cache);
-    banners(ui, state, &mut actions);
-
     if state.repository().is_none() {
+        ui.add_space(8.0);
+        banners(ui, state, &mut actions);
         welcome(ui, state);
-    } else if state.commit_count() == 0 {
-        loading_or_empty(ui, state);
-    } else {
-        main_content(ui, state, &mut actions, cache);
+        return actions;
     }
+    if state.commit_count() == 0 {
+        ui.add_space(8.0);
+        banners(ui, state, &mut actions);
+        loading_or_empty(ui, state);
+        return actions;
+    }
+    canvas_screen(ui, state, cache, &mut actions);
     actions
-}
-
-fn header(
-    ui: &mut Ui,
-    state: &HistoryState,
-    actions: &mut Vec<UiAction>,
-    narrow: bool,
-    cache: &mut HistoryCache,
-) {
-    let Some(repo) = state.repository() else {
-        return;
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(repo.display_name())
-                .monospace()
-                .strong()
-                .size(13.0)
-                .color(PRIMARY),
-        );
-        ui.label(
-            RichText::new(head_summary(&repo.head))
-                .monospace()
-                .size(11.5)
-                .color(SECONDARY),
-        );
-        if ui
-            .add_enabled(!state.is_loading(), egui::Button::new("Refresh"))
-            .clicked()
-        {
-            actions.push(UiAction::Refresh);
-        }
-        if narrow {
-            let label = if cache.inspector_collapsed {
-                "Show inspector"
-            } else {
-                "Hide inspector"
-            };
-            if ui.button(label).clicked() {
-                cache.inspector_collapsed = !cache.inspector_collapsed;
-                ui.ctx().request_repaint();
-            }
-        }
-    });
-    ui.add_space(4.0);
-    ui.separator();
 }
 
 fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
@@ -276,259 +265,457 @@ fn loading_or_empty(ui: &mut Ui, state: &HistoryState) {
     });
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum MainLayout {
-    Wide {
-        history_width: f32,
-        inspector_width: f32,
-    },
-    Narrow {
-        history_height: f32,
-        inspector_height: f32,
-    },
-    NarrowInspectorHidden,
-}
-
-fn main_layout(width: f32, height: f32, spacing: f32, inspector_collapsed: bool) -> MainLayout {
-    if width >= WIDE_LAYOUT_MIN_WIDTH {
-        let inspector_width = (width * 0.36)
-            .clamp(300.0, 400.0)
-            .min((width - 300.0).max(260.0));
-        let history_width = (width - inspector_width - spacing).max(240.0);
-        MainLayout::Wide {
-            history_width,
-            inspector_width,
-        }
-    } else if inspector_collapsed {
-        MainLayout::NarrowInspectorHidden
-    } else {
-        let history_height = (height * 0.56).clamp(130.0, (height - 110.0).max(130.0));
-        let inspector_height = (height - history_height - 6.0).max(0.0);
-        MainLayout::Narrow {
-            history_height,
-            inspector_height,
-        }
-    }
-}
-
-fn main_content(
+fn canvas_screen(
     ui: &mut Ui,
     state: &mut HistoryState,
-    actions: &mut Vec<UiAction>,
     cache: &mut HistoryCache,
-) {
-    let width = ui.available_width();
-    let height = ui.available_height();
-    match main_layout(
-        width,
-        height,
-        ui.spacing().item_spacing.x,
-        cache.inspector_collapsed,
-    ) {
-        MainLayout::Wide {
-            history_width,
-            inspector_width,
-        } => {
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(history_width, height),
-                    Layout::top_down(egui::Align::Min),
-                    |ui| history_panel(ui, state, actions, cache),
-                );
-                ui.separator();
-                ui.allocate_ui_with_layout(
-                    Vec2::new(inspector_width, height),
-                    Layout::top_down(egui::Align::Min),
-                    |ui| inspector_panel(ui, state, actions),
-                );
-            });
-        }
-        MainLayout::NarrowInspectorHidden => {
-            ui.allocate_ui_with_layout(
-                Vec2::new(width, height),
-                Layout::top_down(egui::Align::Min),
-                |ui| history_panel(ui, state, actions, cache),
-            );
-        }
-        MainLayout::Narrow {
-            history_height,
-            inspector_height,
-        } => {
-            ui.vertical(|ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(width, history_height),
-                    Layout::top_down(egui::Align::Min),
-                    |ui| history_panel(ui, state, actions, cache),
-                );
-                ui.add_space(3.0);
-                ui.separator();
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), inspector_height),
-                    Layout::top_down(egui::Align::Min),
-                    |ui| inspector_panel(ui, state, actions),
-                );
-            });
-        }
-    }
-}
-
-fn history_panel(
-    ui: &mut Ui,
-    state: &mut HistoryState,
     actions: &mut Vec<UiAction>,
-    cache: &mut HistoryCache,
 ) {
-    let total_rows = state.commit_count();
-    if total_rows == 0 {
-        return;
-    }
+    let viewport = ui.available_rect_before_wrap();
+    let ctx = ui.ctx().clone();
 
-    let scene = cache.scene_for(state);
+    cache.ensure_layout(state);
+    let layout = cache
+        .layout
+        .as_ref()
+        .expect("layout built for non-empty history");
     let selected_id = state.selected_commit_id().map(ToOwned::to_owned);
-    let footer_height = 28.0;
-    let list_height = (ui.available_height() - footer_height).max(48.0);
-    let list_width = ui.available_width();
+    let head_id = state
+        .repository()
+        .and_then(|repo| head_commit_id(&repo.head))
+        .map(ToOwned::to_owned);
+    let selected_position = selected_id
+        .as_deref()
+        .and_then(|id| layout.node(id))
+        .map(|node| node.position);
+    cache.canvas.ensure_initialized(
+        state.generation(),
+        &layout.bounds,
+        viewport,
+        selected_position,
+    );
+    let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.1);
+    if cache.canvas.advance(dt) {
+        ctx.request_repaint();
+    }
+    let selected_screen =
+        selected_position.map(|position| cache.canvas.camera.world_to_screen(position, viewport));
+    let motion = motion_time(&ctx, 0.16);
+    let open_t = if selected_id.is_some() {
+        ctx.animate_bool_with_time(egui::Id::unique("albero-inspector-open"), true, motion)
+    } else {
+        0.0
+    };
 
-    let mut clicked_commit = None;
-    let mut near_bottom = false;
+    let hud_rect = top_hud_overlay(&ctx, viewport, state, actions);
+    let banner_rect = banners_overlay(&ctx, viewport, hud_rect, state, actions);
+    let inspector_rect = inspector_overlay(&ctx, viewport, state, actions, selected_screen, open_t);
+    let status_rect = status_hud_overlay(
+        &ctx,
+        viewport,
+        inspector_rect,
+        state,
+        actions,
+        cache.canvas.camera.zoom,
+    );
+    let mut overlays = Vec::with_capacity(4);
+    overlays.push(hud_rect);
+    if let Some(rect) = banner_rect {
+        overlays.push(rect);
+    }
+    overlays.push(status_rect);
+    if let Some(rect) = inspector_rect {
+        overlays.push(rect);
+    }
 
-    ui.allocate_ui_with_layout(
-        Vec2::new(list_width, list_height),
-        Layout::top_down(egui::Align::Min),
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let output = egui::ScrollArea::vertical()
-                .id_salt(("history-scroll", state.generation()))
-                .auto_shrink([false, false])
-                .show_rows(ui, graph::ROW_HEIGHT, total_rows, |ui, row_range| {
-                    let content_top =
-                        ui.max_rect().top() - row_range.start as f32 * graph::ROW_HEIGHT;
-                    let content_left = ui.max_rect().left();
-                    let mut row_clicked = None;
+    let (canvas_rect, response) =
+        ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let pointer_pos = ui.input(|input| input.pointer.interact_pos());
+    let pointer_in_overlay = pointer_pos.is_some_and(|pos| pointer_overlay(pos, &overlays));
+    let hover_pos = response.hover_pos();
+    let hovered_id = if pointer_in_overlay {
+        None
+    } else {
+        hover_pos
+            .and_then(|pos| hit_test_node(layout, &cache.canvas.camera, canvas_rect, pos))
+            .map(|node| node.commit_id.clone())
+    };
 
-                    for row_index in row_range {
-                        let Some(row) = row_for_index(state.pages(), row_index) else {
-                            continue;
-                        };
-                        let commit = &row.commit;
-                        let (rect, response) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), graph::ROW_HEIGHT),
-                            Sense::click(),
-                        );
-                        let is_selected = selected_id.as_deref() == Some(commit.id.as_str());
-                        let anim_time = ui.ctx().global_style().animation_time.clamp(0.0, 0.08);
-                        let selected_t = ui.ctx().animate_bool_with_time(
-                            ui.scope_id().with(("history-select", commit.id.as_str())),
-                            is_selected,
-                            anim_time,
-                        );
-                        let hovered = response.hovered();
-                        let alpha =
-                            (selected_t * 0.11 + if hovered { 0.035 } else { 0.0 }).min(0.16);
-                        let painter = ui.painter().with_clip_rect(rect);
-                        if alpha > 0.0 {
-                            painter.rect_filled(
-                                rect,
-                                0.0,
-                                Color32::from_rgba_unmultiplied(
-                                    255,
-                                    255,
-                                    255,
-                                    (alpha * 255.0).round() as u8,
-                                ),
-                            );
-                        }
-                        if response.clicked() {
-                            row_clicked = Some(commit.id.clone());
-                        }
-                        if hovered {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
+    if !pointer_in_overlay {
+        if response.dragged() {
+            let delta = response.drag_delta();
+            if delta != Vec2::ZERO {
+                cache.canvas.pan_screen(delta);
+                ctx.request_repaint();
+            }
+        }
+        if response.hovered() {
+            let (scroll_y, zoom_delta) =
+                ui.input(|input| (input.smooth_scroll_delta.y, input.zoom_delta()));
+            if let Some(pointer) = hover_pos {
+                if scroll_y.abs() > 0.01 {
+                    let factor = (scroll_y * 0.0018).exp();
+                    cache.canvas.zoom_around(pointer, canvas_rect, factor);
+                    ctx.request_repaint();
+                } else if (zoom_delta - 1.0).abs() > 0.001 {
+                    cache.canvas.zoom_around(pointer, canvas_rect, zoom_delta);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+    if response.dragged() {
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if hovered_id.is_some() && !pointer_in_overlay {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 
-                        let subject_color = if is_selected { SELECTED_TEXT } else { PRIMARY };
-                        paint_row_text(ui, &painter, rect, scene.width, commit, subject_color);
+    if response.double_clicked() || response.clicked() {
+        if let Some(pointer) = response.interact_pointer_pos().or(pointer_pos) {
+            match canvas_click(
+                response.double_clicked(),
+                pointer,
+                &overlays,
+                layout,
+                &cache.canvas.camera,
+                canvas_rect,
+            ) {
+                CanvasClick::None => {}
+                CanvasClick::Select(commit_id) => {
+                    if state.select_commit(&commit_id) {
+                        ctx.request_repaint();
                     }
+                }
+                CanvasClick::Focus(commit_id) => {
+                    let target = layout.node(&commit_id).map(|node| node.position);
+                    if state.select_commit(&commit_id) {
+                        ctx.request_repaint();
+                    }
+                    if let Some(position) = target {
+                        let zoom = cache.canvas.camera.zoom.max(0.85);
+                        cache
+                            .canvas
+                            .focus_on(position, zoom, motion_time(&ctx, 0.22));
+                        ctx.request_repaint();
+                    }
+                }
+                CanvasClick::Clear => {
+                    if state.clear_selection() {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+    }
 
-                    let clip = ui.clip_rect();
-                    let graph_clip = Rect::from_min_max(
-                        Pos2::new(content_left, clip.top()),
-                        Pos2::new(
-                            (content_left + scene.width).min(clip.right()),
-                            clip.bottom(),
-                        ),
-                    );
-                    graph::paint_scene(
-                        ui.painter(),
-                        &scene,
-                        Pos2::new(content_left, content_top),
-                        graph_clip,
-                        selected_id.as_deref(),
-                    );
-
-                    row_clicked
-                });
-
-            near_bottom = total_rows > 0
-                && output.content_size.y > 0.0
-                && output.state.clamped_offset().y + output.inner_rect.height()
-                    >= output.content_size.y - graph::ROW_HEIGHT * 4.0;
-            clicked_commit = output.inner;
-        },
+    let background_painter = ui.painter().with_clip_rect(canvas_rect);
+    background_painter.rect_filled(canvas_rect, 0.0, BACKGROUND);
+    drop(background_painter);
+    let reveal = ctx.animate_bool_with_time(
+        egui::Id::unique(("albero-tree-reveal", state.generation())),
+        true,
+        motion_time(&ctx, 0.5),
+    );
+    let current_selected = state.selected_commit_id().map(ToOwned::to_owned);
+    tree_renderer::paint_scene(
+        ui,
+        layout,
+        &cache.canvas.camera,
+        canvas_rect,
+        current_selected.as_deref(),
+        head_id.as_deref(),
+        hovered_id.as_deref(),
+        reveal,
+        motion,
+        &mut cache.visible_branches,
     );
 
-    if let Some(commit_id) = clicked_commit {
-        if state.select_commit(&commit_id) {
-            ui.ctx().request_repaint();
-        }
-    }
-
-    let mut manual_load_more = false;
-    ui.horizontal(|ui| {
-        if state.loading() == LoadingState::More {
-            ui.add(egui::Spinner::new().size(11.0).color(MUTED));
-            ui.label(
-                RichText::new("Loading more commits…")
-                    .monospace()
-                    .size(11.0)
-                    .color(SECONDARY),
-            );
-        } else if state.error().is_some() {
-            ui.label(
-                RichText::new("History loading paused")
-                    .monospace()
-                    .size(11.0)
-                    .color(MUTED),
-            );
-        } else if state.end_of_history() {
-            ui.label(
-                RichText::new("End of history")
-                    .monospace()
-                    .size(11.0)
-                    .color(MUTED),
-            );
-        } else {
-            if ui.small_button("Load more").clicked() {
-                actions.push(UiAction::LoadMore);
-                manual_load_more = true;
-            }
-            ui.label(
-                RichText::new("Scroll for more")
-                    .monospace()
-                    .size(10.5)
-                    .color(MUTED),
-            );
-        }
-    });
-
+    let near_bottom = cache.canvas.camera.visible_world_bounds(canvas_rect).max_y
+        >= layout.bounds.max_y - tree_layout::ROW_SPACING * 4.0;
     if near_bottom
-        && !manual_load_more
         && !state.end_of_history()
         && !state.is_loading()
         && state.error().is_none()
         && state.cursor().is_some()
+        && !actions
+            .iter()
+            .any(|action| matches!(action, UiAction::LoadMore))
     {
         actions.push(UiAction::LoadMore);
     }
+}
+
+fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {
+    if ctx.global_style().animation_time <= 0.0 {
+        0.0
+    } else {
+        seconds
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CanvasClick {
+    None,
+    Select(String),
+    Focus(String),
+    Clear,
+}
+
+fn pointer_overlay(pointer: Pos2, overlays: &[Rect]) -> bool {
+    overlays.iter().any(|rect| rect.contains(pointer))
+}
+
+fn canvas_click(
+    double_clicked: bool,
+    pointer: Pos2,
+    overlays: &[Rect],
+    layout: &TreeLayout,
+    camera: &canvas::CanvasCamera,
+    viewport: Rect,
+) -> CanvasClick {
+    if pointer_overlay(pointer, overlays) {
+        return CanvasClick::None;
+    }
+    match hit_test_node(layout, camera, viewport, pointer) {
+        Some(node) if double_clicked => CanvasClick::Focus(node.commit_id.clone()),
+        Some(node) => CanvasClick::Select(node.commit_id.clone()),
+        None if double_clicked => CanvasClick::None,
+        None => CanvasClick::Clear,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InspectorDock {
+    Left,
+    Right,
+}
+
+fn inspector_layout(viewport: Rect, selected_screen: Option<Pos2>) -> (Rect, InspectorDock) {
+    let narrow = viewport.width() < NARROW_LAYOUT_MIN_WIDTH;
+    let width = if narrow {
+        let max_for_tree = (viewport.width() - 220.0).max(150.0);
+        (viewport.width() * 0.44)
+            .clamp(200.0, 340.0)
+            .min(max_for_tree)
+            .min(viewport.width() - CANVAS_MARGIN * 2.0)
+    } else {
+        (viewport.width() * 0.34)
+            .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH)
+            .min((viewport.width() * 0.42).max(220.0))
+    };
+    let top = viewport.top() + if narrow { 56.0 } else { 52.0 };
+    let max_height = (viewport.bottom() - INSPECTOR_MARGIN - top).max(80.0);
+    let height = max_height.min(INSPECTOR_MAX_HEIGHT);
+    let dock = if selected_screen.is_some_and(|point| point.x > viewport.center().x) {
+        InspectorDock::Left
+    } else {
+        InspectorDock::Right
+    };
+    let x = match dock {
+        InspectorDock::Left => viewport.left() + INSPECTOR_MARGIN,
+        InspectorDock::Right => viewport.right() - INSPECTOR_MARGIN - width,
+    };
+    (
+        Rect::from_min_size(Pos2::new(x, top), Vec2::new(width, height)),
+        dock,
+    )
+}
+
+fn top_hud_overlay(
+    ctx: &egui::Context,
+    viewport: Rect,
+    state: &HistoryState,
+    actions: &mut Vec<UiAction>,
+) -> Rect {
+    let inner_max = (viewport.width() - CANVAS_MARGIN * 2.0 - 16.0).clamp(120.0, 560.0);
+    let area = egui::Area::new(egui::Id::unique("albero-top-hud"))
+        .order(egui::Order::Middle)
+        .fixed_pos(Pos2::new(
+            viewport.left() + CANVAS_MARGIN,
+            viewport.top() + CANVAS_MARGIN,
+        ))
+        .constrain(false)
+        .show(ctx, |ui| {
+            egui::Frame::default()
+                .fill(HUD_BG)
+                .stroke(Stroke::new(1.0, HUD_BORDER))
+                .corner_radius(5)
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_max_width(inner_max);
+                    ui.horizontal_wrapped(|ui| {
+                        let Some(repo) = state.repository() else {
+                            return;
+                        };
+                        ui.label(
+                            RichText::new(repo.display_name())
+                                .monospace()
+                                .strong()
+                                .size(12.0)
+                                .color(PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(head_summary(&repo.head))
+                                .monospace()
+                                .size(10.5)
+                                .color(SECONDARY),
+                        );
+                        if ui
+                            .add_enabled(
+                                !state.is_loading(),
+                                egui::Button::new(
+                                    RichText::new("Refresh")
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(SECONDARY),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::Refresh);
+                        }
+                    });
+                });
+        });
+    area.response.rect
+}
+
+fn banners_overlay(
+    ctx: &egui::Context,
+    viewport: Rect,
+    hud_rect: Rect,
+    state: &mut HistoryState,
+    actions: &mut Vec<UiAction>,
+) -> Option<Rect> {
+    if state.error().is_none() && state.notice().is_none() {
+        return None;
+    }
+    let top = (hud_rect.bottom() + 8.0).min((viewport.bottom() - 48.0).max(viewport.top()));
+    let max_width = (viewport.width() - CANVAS_MARGIN * 2.0).clamp(160.0, 620.0);
+    let area = egui::Area::new(egui::Id::unique("albero-banners"))
+        .order(egui::Order::Middle)
+        .fixed_pos(Pos2::new(viewport.left() + CANVAS_MARGIN, top))
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_max_width(max_width);
+            banners(ui, state, actions);
+        });
+    Some(area.response.rect)
+}
+
+fn status_hud_overlay(
+    ctx: &egui::Context,
+    viewport: Rect,
+    inspector_rect: Option<Rect>,
+    state: &HistoryState,
+    actions: &mut Vec<UiAction>,
+    zoom: f32,
+) -> Rect {
+    let (align, offset) = match inspector_rect {
+        Some(rect) if rect.left() < viewport.left() + 40.0 => (
+            Align2::RIGHT_BOTTOM,
+            Vec2::new(-CANVAS_MARGIN, -CANVAS_MARGIN),
+        ),
+        Some(_) => (
+            Align2::LEFT_BOTTOM,
+            Vec2::new(CANVAS_MARGIN, -CANVAS_MARGIN),
+        ),
+        None => (Align2::CENTER_BOTTOM, Vec2::new(0.0, -CANVAS_MARGIN)),
+    };
+    let area = egui::Area::new(egui::Id::unique("albero-status-hud"))
+        .order(egui::Order::Middle)
+        .anchor(align, offset)
+        .constrain(false)
+        .show(ctx, |ui| {
+            egui::Frame::default()
+                .fill(HUD_BG)
+                .stroke(Stroke::new(1.0, HUD_BORDER))
+                .corner_radius(5)
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if state.loading() == LoadingState::More {
+                            ui.add(egui::Spinner::new().size(10.0).color(MUTED));
+                            ui.label(
+                                RichText::new("loading more…")
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(SECONDARY),
+                            );
+                        } else if state.error().is_some() {
+                            ui.label(
+                                RichText::new("history paused")
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(MUTED),
+                            );
+                        } else if state.end_of_history() {
+                            ui.label(
+                                RichText::new("end of history")
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(MUTED),
+                            );
+                        } else if ui
+                            .small_button(
+                                RichText::new("Load more")
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(SECONDARY),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::LoadMore);
+                        }
+                        ui.label(RichText::new("·").monospace().size(10.0).color(MUTED));
+                        ui.label(
+                            RichText::new(format!("{:.0}%", zoom * 100.0))
+                                .monospace()
+                                .size(10.0)
+                                .color(MUTED),
+                        );
+                    });
+                });
+        });
+    area.response.rect
+}
+
+fn inspector_overlay(
+    ctx: &egui::Context,
+    viewport: Rect,
+    state: &mut HistoryState,
+    actions: &mut Vec<UiAction>,
+    selected_screen: Option<Pos2>,
+    open_t: f32,
+) -> Option<Rect> {
+    if state.selected_commit_id().is_none() {
+        return None;
+    }
+    let (rect, dock) = inspector_layout(viewport, selected_screen);
+    let slide = (1.0 - open_t.clamp(0.0, 1.0)) * 10.0;
+    let position = match dock {
+        InspectorDock::Left => rect.min + Vec2::new(-slide, 0.0),
+        InspectorDock::Right => rect.min + Vec2::new(slide, 0.0),
+    };
+    let inner_width = (rect.width() - 20.0).max(120.0);
+    let inner_height = (rect.height() - 16.0).max(80.0);
+    let area = egui::Area::new(egui::Id::unique("albero-inspector"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(position)
+        .constrain(false)
+        .show(ctx, |ui| {
+            egui::Frame::default()
+                .fill(INSPECTOR_BG)
+                .stroke(Stroke::new(1.0, INSPECTOR_BORDER))
+                .corner_radius(6)
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_min_size(Vec2::new(inner_width, inner_height));
+                    ui.set_max_size(Vec2::new(inner_width, inner_height));
+                    inspector_panel(ui, state, actions);
+                });
+        });
+    Some(area.response.rect)
 }
 
 fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
@@ -569,7 +756,32 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
         None => return,
     };
 
-    ui.add_space(4.0);
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let mut close_clicked = false;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("commit {}", short_id(&commit_id)))
+                .monospace()
+                .strong()
+                .size(10.5)
+                .color(SECONDARY),
+        );
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("x").monospace().size(12.0).color(SECONDARY))
+                        .frame(false),
+                )
+                .clicked()
+            {
+                close_clicked = true;
+            }
+        });
+    });
+    if close_clicked {
+        state.clear_selection();
+        return;
+    }
     let subject = if subject.is_empty() {
         "(no commit message)".to_owned()
     } else {
@@ -580,21 +792,16 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
             RichText::new(subject)
                 .monospace()
                 .strong()
-                .size(12.5)
+                .size(12.0)
                 .color(PRIMARY),
         )
         .wrap(),
     );
     ui.label(
-        RichText::new(format!(
-            "{}  {}  {}",
-            short_id(&commit_id),
-            author,
-            format_date(timestamp)
-        ))
-        .monospace()
-        .size(10.5)
-        .color(SECONDARY),
+        RichText::new(format!("{author}  {}", format_date(timestamp)))
+            .monospace()
+            .size(10.0)
+            .color(SECONDARY),
     );
 
     let mut clicked_parent = None;
@@ -654,20 +861,20 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
         }
     });
 
-    ui.add_space(4.0);
+    ui.add_space(2.0);
     section_title(ui, "Changed files");
     let remaining = ui.available_height().max(0.0);
-    let files_height = (remaining * 0.32)
-        .clamp(52.0, 160.0)
-        .min((remaining - 44.0).max(40.0));
+    let files_height = (remaining * 0.34)
+        .clamp(30.0, 150.0)
+        .min((remaining - 24.0).max(20.0));
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), files_height),
         Layout::top_down(egui::Align::Min),
         |ui| changed_files_panel(ui, state, actions),
     );
-    ui.add_space(3.0);
+    ui.add_space(2.0);
     ui.separator();
-    let diff_height = ui.available_height().max(48.0);
+    let diff_height = ui.available_height().max(24.0);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), diff_height),
         Layout::top_down(egui::Align::Min),
@@ -1222,93 +1429,6 @@ fn push_escaped_chars(out: &mut String, value: &str) {
     }
 }
 
-fn paint_row_text(
-    ui: &Ui,
-    painter: &egui::Painter,
-    rect: Rect,
-    graph_width: f32,
-    commit: &Commit,
-    subject_color: Color32,
-) {
-    let font_subject = FontId::monospace(12.0);
-    let font_meta = FontId::monospace(10.5);
-    let left = rect.left() + graph_width + 6.0;
-    let right = rect.right() - 6.0;
-    let sha_width = 54.0;
-    let date_width = 78.0;
-    let author_width = (rect.width() * 0.18).clamp(50.0, 110.0);
-    let sha_left = right - sha_width;
-    let date_left = sha_left - date_width;
-    let author_left = date_left - author_width;
-    let subject_left = left.max(rect.left() + 4.0);
-    let subject_right = (author_left - 8.0).max(subject_left);
-
-    if subject_right > subject_left {
-        let subject = commit.message.lines().next().unwrap_or("").trim();
-        let subject = if subject.is_empty() {
-            "(no commit message)"
-        } else {
-            subject
-        };
-        let elided = elide_text(
-            ui,
-            subject,
-            &font_subject,
-            subject_color,
-            subject_right - subject_left,
-        );
-        painter.text(
-            Pos2::new(subject_left, rect.center().y),
-            Align2::LEFT_CENTER,
-            elided,
-            font_subject,
-            subject_color,
-        );
-    }
-
-    let author = if commit.author_name.is_empty() {
-        "(unknown)"
-    } else {
-        commit.author_name.as_str()
-    };
-    let author_text = elide_text(
-        ui,
-        author,
-        &font_meta,
-        SECONDARY,
-        (author_width - 8.0).max(0.0),
-    );
-    painter.text(
-        Pos2::new(author_left, rect.center().y),
-        Align2::LEFT_CENTER,
-        author_text,
-        font_meta.clone(),
-        SECONDARY,
-    );
-    painter.text(
-        Pos2::new(date_left, rect.center().y),
-        Align2::LEFT_CENTER,
-        format_date(commit.timestamp),
-        font_meta.clone(),
-        SECONDARY,
-    );
-    painter.text(
-        Pos2::new(sha_left, rect.center().y),
-        Align2::LEFT_CENTER,
-        short_id(&commit.id),
-        font_meta,
-        SECONDARY,
-    );
-}
-
-fn row_for_index(pages: &[crate::git::GraphPage], row: usize) -> Option<&crate::git::GraphRow> {
-    let page_index =
-        pages.partition_point(|page| page.rows.last().is_some_and(|last_row| last_row.row < row));
-    let page = pages.get(page_index)?;
-    let first_row = page.rows.first()?.row;
-    page.rows.get(row.checked_sub(first_row)?)
-}
-
 fn elide_text(ui: &Ui, text: &str, font: &FontId, color: Color32, max_width: f32) -> String {
     if max_width <= 0.0 {
         return String::new();
@@ -1375,6 +1495,13 @@ fn section_title(ui: &mut Ui, title: &str) {
             .color(SECONDARY),
     );
     ui.add_space(2.0);
+}
+
+fn head_commit_id(head: &Head) -> Option<&str> {
+    match head {
+        Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit),
+        Head::Unborn { .. } => None,
+    }
 }
 
 fn head_summary(head: &Head) -> String {
@@ -1476,79 +1603,72 @@ mod tests {
         state
     }
 
+    fn changes_payload() -> CommitChanges {
+        CommitChanges {
+            commit_id: "M".to_owned(),
+            comparison: DiffComparison::Parent {
+                index: 0,
+                parent_id: "P1".to_owned(),
+            },
+            files: vec![ChangedFile {
+                path: b"file.txt".to_vec(),
+                change_kind: FileChangeKind::Modified,
+                old_mode: Some(0o100644),
+                new_mode: Some(0o100644),
+                old_oid: Some("old".to_owned()),
+                new_oid: Some("new".to_owned()),
+                old_size: Some(1),
+                new_size: Some(2),
+            }],
+            total_files: 1,
+            truncated: false,
+        }
+    }
+
+    fn viewport() -> Rect {
+        Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(900.0, 600.0))
+    }
+
     #[test]
-    fn scene_cache_is_not_rebuilt_for_selection_parent_file_or_diff_updates() {
+    fn layout_cache_is_not_rebuilt_for_selection_parent_file_diff_or_camera_updates() {
         let mut state = loaded_state();
         let mut cache = HistoryCache::default();
-        let first = cache.scene_for(&state) as *const graph::GraphScene;
-        assert_eq!(cache.scene_builds, 1);
+        cache.ensure_layout(&state);
+        let first = cache.layout.as_ref().unwrap() as *const TreeLayout;
+        let bounds = cache.layout.as_ref().unwrap().bounds;
+        cache
+            .canvas
+            .ensure_initialized(state.generation(), &bounds, viewport(), None);
+        assert_eq!(cache.layout_builds, 1);
         assert_eq!(state.selected_commit_id(), Some("M"));
 
         assert!(state.select_commit("P1"));
-        let second = cache.scene_for(&state) as *const graph::GraphScene;
-        assert_eq!(first, second);
-        assert_eq!(cache.scene_builds, 1);
+        cache.ensure_layout(&state);
+        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(cache.layout_builds, 1);
 
         assert!(state.select_commit("M"));
         let changes_request = state.request_selected_changes().unwrap();
-        let changes = CommitChanges {
-            commit_id: "M".to_owned(),
-            comparison: DiffComparison::Parent {
-                index: 0,
-                parent_id: "P1".to_owned(),
-            },
-            files: vec![ChangedFile {
-                path: b"file.txt".to_vec(),
-                change_kind: FileChangeKind::Modified,
-                old_mode: Some(0o100644),
-                new_mode: Some(0o100644),
-                old_oid: Some("old".to_owned()),
-                new_oid: Some("new".to_owned()),
-                old_size: Some(1),
-                new_size: Some(2),
-            }],
-            total_files: 1,
-            truncated: false,
-        };
         state.apply_response(WorkerResponse {
             generation: changes_request.generation,
             request_id: changes_request.request_id,
-            outcome: LoadOutcome::CommitChanges(Ok(changes)),
+            outcome: LoadOutcome::CommitChanges(Ok(changes_payload())),
         });
-        let after_changes = cache.scene_for(&state) as *const graph::GraphScene;
-        assert_eq!(first, after_changes);
-        assert_eq!(cache.scene_builds, 1);
+        cache.ensure_layout(&state);
+        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(cache.layout_builds, 1);
 
         assert!(state.select_parent(1));
-        let after_parent = cache.scene_for(&state) as *const graph::GraphScene;
-        assert_eq!(first, after_parent);
-        assert_eq!(cache.scene_builds, 1);
+        cache.ensure_layout(&state);
+        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(cache.layout_builds, 1);
 
         assert!(state.select_parent(0));
         let changes_request = state.request_selected_changes().unwrap();
-        let changes = CommitChanges {
-            commit_id: "M".to_owned(),
-            comparison: DiffComparison::Parent {
-                index: 0,
-                parent_id: "P1".to_owned(),
-            },
-            files: vec![ChangedFile {
-                path: b"file.txt".to_vec(),
-                change_kind: FileChangeKind::Modified,
-                old_mode: Some(0o100644),
-                new_mode: Some(0o100644),
-                old_oid: Some("old".to_owned()),
-                new_oid: Some("new".to_owned()),
-                old_size: Some(1),
-                new_size: Some(2),
-            }],
-            total_files: 1,
-            truncated: false,
-        };
         state.apply_response(WorkerResponse {
             generation: changes_request.generation,
             request_id: changes_request.request_id,
-            outcome: LoadOutcome::CommitChanges(Ok(changes)),
+            outcome: LoadOutcome::CommitChanges(Ok(changes_payload())),
         });
         assert!(state.select_file(b"file.txt"));
         let diff_request = state.request_selected_file_diff().unwrap();
@@ -1574,9 +1694,126 @@ mod tests {
             request_id: diff_request.request_id,
             outcome: LoadOutcome::FileDiff(Ok(diff)),
         });
-        let after_diff = cache.scene_for(&state) as *const graph::GraphScene;
-        assert_eq!(first, after_diff);
-        assert_eq!(cache.scene_builds, 1);
+        cache.ensure_layout(&state);
+        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(cache.layout_builds, 1);
+
+        cache.canvas.pan_screen(Vec2::new(30.0, -18.0));
+        cache
+            .canvas
+            .zoom_around(Pos2::new(650.0, 220.0), viewport(), 1.4);
+        cache.ensure_layout(&state);
+        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(cache.layout_builds, 1);
+    }
+
+    #[test]
+    fn inspector_opens_on_selection_ignores_inside_clicks_and_closes_on_empty_click() {
+        let mut state = loaded_state();
+        assert_eq!(state.selected_commit_id(), Some("M"));
+        let mut cache = HistoryCache::default();
+        cache.ensure_layout(&state);
+        let layout = cache.layout.as_ref().unwrap();
+        let viewport = viewport();
+        let camera = canvas::initial_camera(&layout.bounds, viewport, None);
+        let merge_screen = camera.world_to_screen(layout.node("M").unwrap().position, viewport);
+        let (inspector_rect, _) = inspector_layout(viewport, Some(merge_screen));
+
+        assert_eq!(
+            canvas_click(
+                false,
+                inspector_rect.center(),
+                &[inspector_rect],
+                layout,
+                &camera,
+                viewport,
+            ),
+            CanvasClick::None
+        );
+        assert_eq!(state.selected_commit_id(), Some("M"));
+
+        let p1_screen = camera.world_to_screen(layout.node("P1").unwrap().position, viewport);
+        assert_eq!(
+            canvas_click(
+                false,
+                p1_screen,
+                &[inspector_rect],
+                layout,
+                &camera,
+                viewport,
+            ),
+            CanvasClick::Select("P1".to_owned())
+        );
+        assert!(state.select_commit("P1"));
+        assert_eq!(state.selected_commit_id(), Some("P1"));
+
+        let focus_screen = camera.world_to_screen(layout.node("P1").unwrap().position, viewport);
+        assert_eq!(
+            canvas_click(
+                true,
+                focus_screen,
+                &[inspector_rect],
+                layout,
+                &camera,
+                viewport,
+            ),
+            CanvasClick::Focus("P1".to_owned())
+        );
+
+        let mut empty = None;
+        for x in [viewport.left() + 4.0, viewport.right() - 4.0] {
+            for y in [viewport.top() + 4.0, viewport.bottom() - 4.0] {
+                let candidate = Pos2::new(x, y);
+                if !inspector_rect.contains(candidate)
+                    && hit_test_node(layout, &camera, viewport, candidate).is_none()
+                {
+                    empty = Some(candidate);
+                    break;
+                }
+            }
+        }
+        let empty = empty.expect("empty canvas corner");
+        assert_eq!(
+            canvas_click(false, empty, &[inspector_rect], layout, &camera, viewport,),
+            CanvasClick::Clear
+        );
+        assert!(state.clear_selection());
+        assert_eq!(state.selected_commit_id(), None);
+        assert!(state.selected_commit().is_none());
+        assert!(state.changes().is_none());
+        assert!(state.selected_file_path().is_none());
+        assert!(state.diff().is_none());
+    }
+
+    #[test]
+    fn inspector_avoids_selected_commit_and_tree_stays_dominant_on_narrow_windows() {
+        let wide = viewport();
+        let right_node = Pos2::new(wide.right() - 60.0, wide.center().y);
+        let (rect, dock) = inspector_layout(wide, Some(right_node));
+        assert_eq!(dock, InspectorDock::Left);
+        assert!(!rect.contains(right_node));
+        assert!(rect.width() >= INSPECTOR_MIN_WIDTH && rect.width() <= INSPECTOR_MAX_WIDTH);
+        assert!(rect.left() >= wide.left() && rect.right() <= wide.right());
+        assert!(rect.top() > wide.top() && rect.bottom() <= wide.bottom());
+
+        let left_node = Pos2::new(wide.left() + 60.0, wide.center().y);
+        let (rect, dock) = inspector_layout(wide, Some(left_node));
+        assert_eq!(dock, InspectorDock::Right);
+        assert!(!rect.contains(left_node));
+
+        let narrow = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(600.0, 500.0));
+        let node = Pos2::new(narrow.right() - 50.0, narrow.center().y);
+        let (rect, dock) = inspector_layout(narrow, Some(node));
+        assert_eq!(dock, InspectorDock::Left);
+        assert!(!rect.contains(node));
+        assert!(narrow.width() - rect.width() > rect.width());
+        assert!(rect.height() > 300.0);
+        assert!(rect.right() <= narrow.center().x);
+
+        let other = Pos2::new(narrow.left() + 40.0, narrow.center().y);
+        let (rect, dock) = inspector_layout(narrow, Some(other));
+        assert_eq!(dock, InspectorDock::Right);
+        assert!(!rect.contains(other));
     }
 
     #[test]
@@ -1587,46 +1824,10 @@ mod tests {
         );
         assert_eq!(display_path_bytes(b"bad\xffname\n"), "bad\\xffname\\n");
         assert_eq!(format_hunk_header(1, 1, 1, 1), "@@ -1 +1 @@");
-        assert_eq!(format_hunk_header(0, 0, 1, 3), "@@ -0,0 +1,3 @@");
+        assert_eq!(format_hunk_header(325, 0, 325, 3), "@@ -325,0 +325,3 @@");
         assert_eq!(format_hunk_header(15, 6, 15, 6), "@@ -15,6 +15,6 @@");
         assert_eq!(format_mode(0o100644), "100644");
         assert_eq!(format_mode(0o120000), "120000");
-    }
-
-    #[test]
-    fn narrow_inspector_is_collapsible_and_tree_stays_dominant() {
-        let wide = main_layout(900.0, 600.0, 8.0, false);
-        match wide {
-            MainLayout::Wide {
-                history_width,
-                inspector_width,
-            } => {
-                assert!(history_width > inspector_width);
-                assert!(inspector_width >= 300.0 && inspector_width <= 400.0);
-            }
-            other => panic!("expected wide layout, got {other:?}"),
-        }
-
-        let narrow = main_layout(600.0, 500.0, 8.0, false);
-        match narrow {
-            MainLayout::Narrow {
-                history_height,
-                inspector_height,
-            } => {
-                assert!(history_height > inspector_height);
-                assert!(history_height > 0.0 && inspector_height > 0.0);
-            }
-            other => panic!("expected narrow layout, got {other:?}"),
-        }
-        assert_eq!(
-            main_layout(600.0, 500.0, 8.0, true),
-            MainLayout::NarrowInspectorHidden
-        );
-        assert_eq!(
-            main_layout(520.0, 360.0, 8.0, true),
-            MainLayout::NarrowInspectorHidden
-        );
-        assert!(!HistoryCache::default().inspector_collapsed);
         assert_eq!(
             oversized_message(DiffLimit::OutputBytes { limit: 1024 * 1024 }),
             "Diff unavailable: output exceeds the 1.0 MiB limit."

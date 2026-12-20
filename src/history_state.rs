@@ -320,6 +320,16 @@ impl HistoryState {
         true
     }
 
+    pub fn clear_selection(&mut self) -> bool {
+        if self.selected_commit_id.is_none() {
+            return false;
+        }
+        self.selected_commit_id = None;
+        self.selected_parent_index = None;
+        self.reset_inspector();
+        true
+    }
+
     pub fn select_parent(&mut self, parent_index: usize) -> bool {
         let parent_count = match self.selected_commit() {
             Some(commit) => commit.parent_ids.len(),
