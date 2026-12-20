@@ -117,6 +117,7 @@ pub(crate) fn render(
     ui: &mut Ui,
     state: &mut HistoryState,
     cache: &mut HistoryCache,
+    window_chrome: bool,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
     if state.repository().is_none() {
@@ -131,7 +132,7 @@ pub(crate) fn render(
         loading_or_empty(ui, state);
         return actions;
     }
-    canvas_screen(ui, state, cache, &mut actions);
+    canvas_screen(ui, state, cache, &mut actions, window_chrome);
     actions
 }
 
@@ -270,6 +271,7 @@ fn canvas_screen(
     state: &mut HistoryState,
     cache: &mut HistoryCache,
     actions: &mut Vec<UiAction>,
+    window_chrome: bool,
 ) {
     let viewport = ui.available_rect_before_wrap();
     let ctx = ui.ctx().clone();
@@ -332,6 +334,12 @@ fn canvas_screen(
         ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let pointer_pos = ui.input(|input| input.pointer.interact_pos());
     let pointer_in_overlay = pointer_pos.is_some_and(|pos| pointer_overlay(pos, &overlays));
+    let title_gesture = window_chrome
+        && ui
+            .input(|input| input.pointer.press_origin())
+            .is_some_and(|pos| {
+                pos.y - canvas_rect.top() < 24.0 && pos.x < canvas_rect.right() - 60.0
+            });
     let hover_pos = response.hover_pos();
     let hovered_id = if pointer_in_overlay {
         None
@@ -341,7 +349,7 @@ fn canvas_screen(
             .map(|node| node.commit_id.clone())
     };
 
-    if !pointer_in_overlay {
+    if !pointer_in_overlay && !title_gesture {
         if response.dragged() {
             let delta = response.drag_delta();
             if delta != Vec2::ZERO {
@@ -370,7 +378,7 @@ fn canvas_screen(
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    if response.double_clicked() || response.clicked() {
+    if !title_gesture && (response.double_clicked() || response.clicked()) {
         if let Some(pointer) = response.interact_pointer_pos().or(pointer_pos) {
             match canvas_click(
                 response.double_clicked(),

@@ -13,6 +13,8 @@ pub struct AlberoApp {
     loader: HistoryLoader,
     receiver: Receiver<WorkerResponse>,
     ctx: egui::Context,
+    window_chrome: bool,
+    title_dragging: bool,
 }
 
 fn start_session(
@@ -25,11 +27,15 @@ fn start_session(
 
 impl AlberoApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        ui::apply_theme(&cc.egui_ctx);
+        Self::new_with_ctx(cc.egui_ctx.clone(), true)
+    }
+
+    pub fn new_with_ctx(ctx: egui::Context, window_chrome: bool) -> Self {
+        ui::apply_theme(&ctx);
         let (sender, receiver) = mpsc::channel();
         let mut state = HistoryState::new();
         let initial_request = start_session(&mut state, std::env::current_dir());
-        let loader = HistoryLoader::new(sender, cc.egui_ctx.clone());
+        let loader = HistoryLoader::new(sender, ctx.clone());
         if let Some(request) = initial_request {
             loader.submit(request);
         }
@@ -38,8 +44,119 @@ impl AlberoApp {
             cache: ui::HistoryCache::default(),
             loader,
             receiver,
-            ctx: cc.egui_ctx.clone(),
+            ctx,
+            window_chrome,
+            title_dragging: false,
         }
+    }
+
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        self.drain_responses();
+        self.sync_inspector_requests();
+        let mut actions = Vec::new();
+        let mut viewport = egui::Rect::NOTHING;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(ui::BACKGROUND))
+            .show(ui, |ui| {
+                viewport = ui.available_rect_before_wrap();
+                actions = ui::render(ui, &mut self.state, &mut self.cache, self.window_chrome);
+            });
+        let had_actions = !actions.is_empty();
+        self.apply_actions(actions);
+        let submitted_inspector = self.sync_inspector_requests();
+        if had_actions || submitted_inspector {
+            self.ctx.request_repaint();
+        }
+        if self.window_chrome {
+            self.window_chrome_ui(ui.ctx(), viewport);
+        }
+    }
+
+    fn window_chrome_ui(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
+        let (press_origin, dragging, pressed) = ctx.input(|i| {
+            (
+                i.pointer.press_origin(),
+                i.pointer.is_decidedly_dragging(),
+                i.pointer.primary_down(),
+            )
+        });
+        let in_title =
+            |pos: egui::Pos2| pos.y - viewport.top() < 24.0 && pos.x < viewport.right() - 60.0;
+        if let Some(origin) = press_origin {
+            if dragging && in_title(origin) && !self.title_dragging {
+                self.title_dragging = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+        if !pressed {
+            self.title_dragging = false;
+        }
+        let double_click_title = ctx.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+                && i.pointer.interact_pos().is_some_and(in_title)
+        });
+        if double_click_title {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        let idle = egui::Color32::from_rgb(104, 115, 107);
+        let hot_color = egui::Color32::from_rgb(232, 239, 233);
+        egui::Area::new(egui::Id::unique("albero-window-chrome"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::new(
+                viewport.right() - 52.0,
+                viewport.top() + 4.0,
+            ))
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.horizontal(|ui| {
+                    for minimize in [true, false] {
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+                        let hot = response.hovered();
+                        let color = if hot { hot_color } else { idle };
+                        let center = rect.center();
+                        let stroke = egui::Stroke::new(1.15, color);
+                        if minimize {
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(center.x - 3.8, center.y + 0.8),
+                                    egui::Pos2::new(center.x + 3.8, center.y + 0.8),
+                                ],
+                                stroke,
+                            );
+                        } else {
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(center.x - 3.6, center.y - 3.6),
+                                    egui::Pos2::new(center.x + 3.6, center.y + 3.6),
+                                ],
+                                stroke,
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(center.x + 3.6, center.y - 3.6),
+                                    egui::Pos2::new(center.x - 3.6, center.y + 3.6),
+                                ],
+                                stroke,
+                            );
+                        }
+                        if hot {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if response.clicked() {
+                            let command = if minimize {
+                                egui::ViewportCommand::Minimized(true)
+                            } else {
+                                egui::ViewportCommand::Close
+                            };
+                            ui.ctx().send_viewport_cmd(command);
+                        }
+                    }
+                });
+            });
     }
 
     fn spawn(&self, request: Option<WorkerRequest>) {
@@ -95,24 +212,22 @@ impl AlberoApp {
 
 impl eframe::App for AlberoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.drain_responses();
-        self.sync_inspector_requests();
-        let mut actions = Vec::new();
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(ui::BACKGROUND))
-            .show(ui, |ui| {
-                actions = ui::render(ui, &mut self.state, &mut self.cache);
-            });
-        let had_actions = !actions.is_empty();
-        self.apply_actions(actions);
-        let submitted_inspector = self.sync_inspector_requests();
-        if had_actions || submitted_inspector {
-            self.ctx.request_repaint();
-        }
+        self.frame(ui);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         ui::BACKGROUND.to_normalized_gamma_f32()
+    }
+}
+
+impl crate::term::TerminalApp for AlberoApp {
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        AlberoApp::frame(self, ui);
+    }
+
+    fn background(&self) -> [u8; 3] {
+        let background = ui::BACKGROUND;
+        [background.r(), background.g(), background.b()]
     }
 }
 

@@ -7,4 +7,11 @@ publish = false
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow"] }
+flate2 = "1.1"
 gix = { version = "0.91.0", default-features = false, features = ["sha1"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

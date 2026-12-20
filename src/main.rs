@@ -2,14 +2,56 @@ mod app;
 mod git;
 mod history_state;
 mod loader;
+mod term;
 mod ui;
+
+use std::io;
 
 use app::AlberoApp;
 use eframe::egui;
+use term::{Backend, Outcome};
 
-fn main() -> eframe::Result {
+fn main() {
+    if let Err(err) = run() {
+        eprintln!("albero: {err}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut force_window = false;
+    let mut force_backend: Option<Backend> = None;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--window" => force_window = true,
+            "--sixel" => force_backend = Some(Backend::Sixel),
+            "--kitty" => force_backend = Some(Backend::Kitty),
+            _ => {}
+        }
+    }
+
+    if !force_window {
+        let backend = force_backend.or_else(term::detect_from_env);
+        if let Some(backend) = backend {
+            match term::run(backend, |ctx| AlberoApp::new_with_ctx(ctx, false)) {
+                Ok(Outcome::Completed) => return Ok(()),
+                Ok(Outcome::Unsupported(message)) => {
+                    if force_backend.is_some() {
+                        return Err(message.into());
+                    }
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+
+    run_window().map_err(|err| io::Error::other(err.to_string()).into())
+}
+
+fn run_window() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_decorations(false)
             .with_inner_size([900.0, 600.0])
             .with_min_inner_size([520.0, 360.0]),
         ..Default::default()

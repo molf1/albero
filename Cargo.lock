@@ -36,7 +36,10 @@ name = "albero"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "flate2",
  "gix",
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

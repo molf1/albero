@@ -16,7 +16,8 @@ patches, branch operations, and write actions are not implemented.
 ## Requirements
 
 - Stable Rust 1.95 or newer
-- OpenGL-capable desktop environment
+- OpenGL-capable desktop environment (for the separate window fallback)
+- Windows Terminal 1.22+ (Sixel) or Kitty for inline terminal rendering
 - On Windows with the GNU toolchain: GNU binutils (`as`, `dlltool`) on `PATH`
 - For tests: Git CLI on `PATH` (one test creates a real repository)
 
@@ -33,6 +34,15 @@ Albero automatically detects the repository from the current working
 directory. Launching outside a repository displays the welcome screen. To
 inspect another repository, close Albero and relaunch it from that
 repository's directory.
+
+In Windows Terminal or Kitty, Albero renders inline in the current tab and
+delegates window controls to the terminal. In unsupported terminals, or when
+launched without one (for example from Explorer), it opens a separate
+borderless window that is dragged from the top edge and closed with the subtle
+controls in the top-right corner.
+
+Use `--window` to force the separate window, or `--sixel` / `--kitty` to force
+a terminal backend.
 
 For local development, run `cargo run` from the Albero project directory or
 invoke the built binary from a repository directory.
