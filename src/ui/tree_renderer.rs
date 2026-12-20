@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke};
+use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use crate::git::{GraphEdgeKind, GraphNodeKind};
 
@@ -39,7 +39,7 @@ pub(crate) fn paint_scene(
         return;
     }
     if let Some(decor) = decor {
-        decor.paint_ground(&painter, camera, viewport);
+        decor.paint_ground(&painter, camera, viewport, time);
     }
     let to_screen = |point: TreePoint| camera.world_to_screen(point, viewport);
     let visible = camera
@@ -100,7 +100,20 @@ pub(crate) fn paint_scene(
         } else {
             Color32::from_rgb(tone, tone, tone)
         };
-        paint_curved_twig(&painter, anchor, tip, width, fade(color, reveal * 0.94));
+        let phase = node.commit_id.bytes().fold(0u32, |acc, byte| {
+            acc.wrapping_mul(31).wrapping_add(byte as u32)
+        }) as f32
+            * 0.019;
+        let sway =
+            ((time * 1.15 + phase).sin() * 0.65 + (time * 0.47 + phase * 1.7).sin() * 0.35) * 0.032;
+        paint_curved_twig(
+            &painter,
+            anchor,
+            tip,
+            width,
+            fade(color, reveal * 0.94),
+            sway,
+        );
     }
     if let Some(decor) = decor {
         decor.paint_foliage(&painter, camera, viewport, time);
@@ -148,18 +161,23 @@ pub(crate) fn paint_scene(
             select_t,
         );
 
+        let pulse = (time * 3.1).sin();
         if select_t > 0.01 {
-            let halo_radius = base_radius + 4.2;
+            let halo_radius = base_radius + 4.2 + pulse * 0.7 * select_t;
             painter.circle_stroke(
                 screen,
                 halo_radius,
-                Stroke::new(1.35, fade(NODE_SELECTED, reveal * select_t * 0.9)),
+                Stroke::new(
+                    1.35,
+                    fade(NODE_SELECTED, reveal * select_t * (0.78 + 0.14 * pulse)),
+                ),
             );
         }
         if is_hovered && !is_selected {
+            let hover_wave = (time * 4.6).sin() * 0.45;
             painter.circle_stroke(
                 screen,
-                base_radius + 3.0,
+                base_radius + 3.0 + hover_wave,
                 Stroke::new(1.0, fade(NODE_NORMAL, reveal * 0.55)),
             );
         }
@@ -261,17 +279,28 @@ pub(crate) fn paint_scene(
     }
 }
 
-fn paint_curved_twig(painter: &Painter, anchor: Pos2, tip: Pos2, width: f32, color: Color32) {
+fn paint_curved_twig(
+    painter: &Painter,
+    anchor: Pos2,
+    tip: Pos2,
+    width: f32,
+    color: Color32,
+    sway: f32,
+) {
     let delta = tip - anchor;
     let length = delta.length();
     if length < 0.8 || !length.is_finite() {
         return;
     }
     let lift = (delta.x.abs() * 0.20).min(length * 0.34);
-    let control1 = Pos2::new(anchor.x + delta.x * 0.34, anchor.y + delta.y * 0.34 - lift);
+    let wave = sway * length;
+    let control1 = Pos2::new(
+        anchor.x + delta.x * 0.34 + wave * 0.35,
+        anchor.y + delta.y * 0.34 - lift - wave,
+    );
     let control2 = Pos2::new(
-        anchor.x + delta.x * 0.68,
-        anchor.y + delta.y * 0.68 - lift * 0.72,
+        anchor.x + delta.x * 0.68 + wave * 0.65,
+        anchor.y + delta.y * 0.68 - lift * 0.72 - wave * 0.8,
     );
     let segments = 7usize;
     let mut previous = anchor;
@@ -360,6 +389,93 @@ fn paint_limb(
             painter.circle_filled(points[index], radius, fade(color, reveal));
             if index + 1 == segments {
                 painter.circle_filled(points[index + 1], radius, fade(color, reveal));
+            }
+        }
+    }
+    let mut normals: Vec<Vec2> = Vec::with_capacity(points.len());
+    for index in 0..points.len() {
+        let prev = points[index.saturating_sub(1)];
+        let next = points[(index + 1).min(points.len() - 1)];
+        let tangent = next - prev;
+        let length = tangent.length().max(0.001);
+        normals.push(Vec2::new(-tangent.y / length, tangent.x / length));
+    }
+    let width_at = |index: usize| {
+        let t = index as f32 / (points.len() - 1).max(1) as f32;
+        start_width + (end_width - start_width) * t
+    };
+    let highlight_color = fade(mix(color, NODE_SELECTED, 0.18), reveal * 0.22);
+    let mut previous: Option<Pos2> = None;
+    for index in 0..points.len() {
+        let width = width_at(index);
+        let point = points[index] + normals[index] * (-0.16 * width);
+        if let Some(prev) = previous {
+            if width > 1.6 {
+                painter.line_segment(
+                    [prev, point],
+                    Stroke::new((width * 0.30).max(0.55), highlight_color),
+                );
+            }
+        }
+        previous = Some(point);
+    }
+    let groove_count = if limb.depth == 0 {
+        4
+    } else if limb.depth == 1 && start_width > 2.0 {
+        2
+    } else {
+        0
+    };
+    let groove_fracs = [-0.34f32, -0.12, 0.10, 0.32];
+    let groove_color = Color32::from_rgba_unmultiplied(11, 15, 12, 165);
+    for groove in 0..groove_count {
+        let frac = if limb.depth == 0 {
+            groove_fracs[groove % 4]
+        } else if groove == 0 {
+            -0.26
+        } else {
+            0.24
+        };
+        let mut prev: Option<Pos2> = None;
+        for index in 0..points.len() {
+            let width = width_at(index);
+            if width < 2.1 {
+                prev = None;
+                continue;
+            }
+            let wave = (index as f32 * 0.37 + groove as f32 * 1.3 + limb.fork_level).sin() * 0.10;
+            let point = points[index] + normals[index] * ((frac + wave) * width);
+            let salt = index * 5 + groove * 3 + limb.depth * 7;
+            let visible = salt % 13 > 1;
+            if let (Some(prev), true) = (prev, visible) {
+                painter.line_segment(
+                    [prev, point],
+                    Stroke::new((width * 0.15).clamp(0.55, 1.7), fade(groove_color, reveal)),
+                );
+            }
+            prev = Some(point);
+        }
+    }
+    if limb.depth == 0 && points.len() > 10 {
+        for (knot, t) in [0.34f32, 0.66].iter().enumerate() {
+            let index = ((*t * (points.len() - 1) as f32) as usize).min(points.len() - 1);
+            let width = width_at(index);
+            if width > 3.0 {
+                let center = points[index]
+                    + normals[index] * ((if knot == 0 { -0.12 } else { 0.15 }) * width);
+                let radius = (width * 0.20).max(1.2);
+                let knot_color = Color32::from_rgba_unmultiplied(11, 15, 12, 170);
+                painter.circle_stroke(
+                    center,
+                    radius,
+                    Stroke::new((width * 0.11).clamp(0.6, 1.4), fade(knot_color, reveal)),
+                );
+                painter.circle_stroke(
+                    center,
+                    radius * 0.55,
+                    Stroke::new((width * 0.10).clamp(0.55, 1.2), fade(knot_color, reveal)),
+                );
+                painter.circle_filled(center, (radius * 0.24).max(0.6), fade(knot_color, reveal));
             }
         }
     }

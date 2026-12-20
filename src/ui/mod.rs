@@ -410,7 +410,7 @@ fn canvas_screen(
         if response.dragged() {
             let delta = response.drag_delta();
             if delta != Vec2::ZERO {
-                cache.canvas.pan_screen(delta);
+                cache.canvas.pan_drag(delta);
                 ctx.request_repaint();
             }
         }
@@ -420,10 +420,14 @@ fn canvas_screen(
             if let Some(pointer) = hover_pos {
                 if scroll_y.abs() > 0.01 {
                     let factor = (scroll_y * 0.0018).exp();
-                    cache.canvas.zoom_around(pointer, canvas_rect, factor);
+                    cache
+                        .canvas
+                        .smooth_zoom_around(pointer, canvas_rect, factor);
                     ctx.request_repaint();
                 } else if (zoom_delta - 1.0).abs() > 0.001 {
-                    cache.canvas.zoom_around(pointer, canvas_rect, zoom_delta);
+                    cache
+                        .canvas
+                        .smooth_zoom_around(pointer, canvas_rect, zoom_delta);
                     ctx.request_repaint();
                 }
             }

@@ -161,6 +161,7 @@ struct Core {
     side: f32,
     reach: f32,
     rise: f32,
+    sway: f32,
     depth: usize,
     origin_x: f32,
 }
@@ -214,16 +215,14 @@ fn root_cluster_offset(cluster: usize, half_width: f32) -> f32 {
     }
 }
 
-fn trunk_sway(t: f32, half_width: f32) -> f32 {
-    half_width * (0.070 * (t * 3.0 + 0.5).sin() + 0.026 * (t * 6.4 + 1.2).sin())
-}
-
 fn core_point(cores: &[Core], branch: usize, level: f32, max_level: f32) -> TreePoint {
     let core = cores[branch];
     if core.parent.is_none() {
         let span = max_level.max(1.0);
+        let t = level / span;
         TreePoint {
-            x: core.origin_x + trunk_sway(level / span, 24.0) * 0.35,
+            x: core.origin_x
+                + core.sway * (0.58 * (t * 2.5 + 0.6).sin() + 0.30 * (t * 5.1 + 1.7).sin()),
             y: (max_level - level) * ROW_SPACING,
         }
     } else {
@@ -477,6 +476,7 @@ impl TreeLayout {
                 side: 0.0,
                 reach: 0.0,
                 rise: 0.0,
+                sway: 0.0,
                 depth: 0,
                 origin_x: 0.0,
             };
@@ -511,6 +511,11 @@ impl TreeLayout {
                     side: 0.0,
                     reach: 0.0,
                     rise: 0.0,
+                    sway: if branch_index == 0 {
+                        half_width * 0.14
+                    } else {
+                        half_width * 0.05
+                    },
                     depth: 0,
                     origin_x,
                 };
@@ -556,6 +561,7 @@ impl TreeLayout {
                     side,
                     reach,
                     rise,
+                    sway: 0.0,
                     depth,
                     origin_x: 0.0,
                 };
@@ -588,7 +594,7 @@ impl TreeLayout {
                 core.tip_level
             };
             let span_levels = (end_level - start_level).max(1.0);
-            let samples = ((span_levels * 2.0).ceil() as usize).clamp(10, 72);
+            let samples = ((span_levels * 1.6).ceil() as usize).clamp(8, 48);
             for sample in 0..=samples {
                 let t = sample as f32 / samples as f32;
                 path.push(core_point(
@@ -605,7 +611,7 @@ impl TreeLayout {
             };
             let commit_count = branch.commits.len() as f32;
             let (girth_start, girth_end) = if main_like {
-                (5.8, 3.0)
+                (6.4, 2.7)
             } else {
                 let base = (3.2 - 0.55 * (depth.saturating_sub(1)) as f32).max(1.25);
                 let size = 0.78 + 0.12 * commit_count.sqrt().min(1.8);
@@ -646,12 +652,18 @@ impl TreeLayout {
                         let canopy = (0.42
                             + 0.58 * (std::f32::consts::PI * t).sin().max(0.0).powf(0.8))
                         .clamp(0.42, 1.0);
-                        let pattern = [0.72f32, 0.98, 0.82, 1.0, 0.78][step % 5];
-                        let side = if step % 2 == 1 { -1.0 } else { 1.0 };
-                        let twig_len = half_width * canopy * pattern * 0.94;
+                        let variation = 0.55 + 0.45 * hash_unit(&commit_id, 31);
+                        let side = (if step % 2 == 1 { -1.0 } else { 1.0 })
+                            * if hash_unit(&commit_id, 13) > 0.84 {
+                                -1.0
+                            } else {
+                                1.0
+                            };
+                        let twig_len = half_width * canopy * variation * 0.98;
+                        let lift = ROW_SPACING * (0.18 + 0.30 * hash_unit(&commit_id, 47)) * canopy;
                         TreePoint {
                             x: anchor.x + side * twig_len,
-                            y: anchor.y - 0.32 * ROW_SPACING * canopy * pattern,
+                            y: anchor.y - lift,
                         }
                     }
                 } else {
@@ -671,8 +683,9 @@ impl TreeLayout {
                     }
                     let alt = if step % 2 == 1 { 1.0 } else { -1.0 };
                     let twig_len = ROW_SPACING
-                        * 0.40
-                        * (0.72 + 0.28 * (std::f32::consts::PI * p).sin().max(0.0));
+                        * 0.38
+                        * (0.72 + 0.28 * (std::f32::consts::PI * p).sin().max(0.0))
+                        * (0.72 + 0.44 * hash_unit(&commit_id, 17));
                     TreePoint {
                         x: anchor.x + nx * alt * twig_len,
                         y: anchor.y + ny * alt * twig_len,

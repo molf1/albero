@@ -47,6 +47,7 @@ impl CanvasCamera {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pan_screen(&mut self, delta: Vec2) {
         if !delta.x.is_finite() || !delta.y.is_finite() {
             return;
@@ -66,6 +67,7 @@ impl CanvasCamera {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
         if !factor.is_finite() || factor <= 0.0 {
             return;
@@ -123,6 +125,9 @@ struct CameraAnimation {
 pub(crate) struct CanvasState {
     pub camera: CanvasCamera,
     animation: Option<CameraAnimation>,
+    zoom_goal: Option<(f32, Pos2, Rect)>,
+    pan_target: Option<TreePoint>,
+    pan_velocity: Vec2,
     initialized_generation: Option<u64>,
 }
 
@@ -137,11 +142,17 @@ impl CanvasState {
         if self.initialized_generation != Some(generation) {
             self.camera = initial_camera(bounds, viewport, selected);
             self.animation = None;
+            self.zoom_goal = None;
+            self.pan_target = None;
+            self.pan_velocity = Vec2::ZERO;
             self.initialized_generation = Some(generation);
         }
     }
 
     pub(crate) fn focus_on(&mut self, world: TreePoint, zoom: f32, duration: f32) {
+        self.zoom_goal = None;
+        self.pan_target = None;
+        self.pan_velocity = Vec2::ZERO;
         let target = CanvasCamera::new(world, zoom);
         if duration <= 0.0
             || ((target.center.x - self.camera.center.x).abs() < 0.1
@@ -161,6 +172,57 @@ impl CanvasState {
     }
 
     pub(crate) fn advance(&mut self, dt: f32) -> bool {
+        let dt = dt.max(0.0);
+        if let Some((target, anchor, viewport)) = self.zoom_goal {
+            let diff = target - self.camera.zoom;
+            if diff.abs() < 0.0006 {
+                self.camera.zoom = target;
+                self.zoom_goal = None;
+            } else {
+                let world_at_anchor = self.camera.screen_to_world(anchor, viewport);
+                let alpha = 1.0 - (-dt * 18.0).exp();
+                self.camera.zoom += diff * alpha;
+                let center = viewport.center();
+                self.camera.center = TreePoint {
+                    x: world_at_anchor.x - (anchor.x - center.x) / self.camera.zoom,
+                    y: world_at_anchor.y - (anchor.y - center.y) / self.camera.zoom,
+                };
+                return true;
+            }
+        }
+        if let Some(target) = self.pan_target {
+            let alpha = 1.0 - (-dt.max(0.001) * 24.0).exp();
+            let old = self.camera.center;
+            let next = TreePoint {
+                x: old.x + (target.x - old.x) * alpha,
+                y: old.y + (target.y - old.y) * alpha,
+            };
+            let step_dt = dt.max(0.001);
+            self.pan_velocity = Vec2::new(
+                (next.x - old.x) * self.camera.zoom / step_dt * 0.75 + self.pan_velocity.x * 0.25,
+                (next.y - old.y) * self.camera.zoom / step_dt * 0.75 + self.pan_velocity.y * 0.25,
+            );
+            self.camera.center = next;
+            let remaining = ((target.x - next.x).powi(2) + (target.y - next.y).powi(2)).sqrt();
+            if remaining < 0.04 {
+                self.camera.center = target;
+                self.pan_target = None;
+            }
+            return true;
+        }
+        if self.pan_velocity.length() > 0.9 {
+            let decay = (-dt * 5.5).exp();
+            let delta = self.pan_velocity * dt;
+            self.camera.pan_screen(delta);
+            self.pan_velocity *= decay;
+            if self.pan_velocity.length() <= 0.9 {
+                self.pan_velocity = Vec2::ZERO;
+            }
+            return true;
+        }
+        if self.animation.is_none() {
+            return false;
+        }
         let Some(mut animation) = self.animation.take() else {
             return false;
         };
@@ -189,12 +251,20 @@ impl CanvasState {
     #[cfg(test)]
     pub(crate) fn is_animating(&self) -> bool {
         self.animation.is_some()
+            || self.zoom_goal.is_some()
+            || self.pan_target.is_some()
+            || self.pan_velocity.length() > 0.9
     }
 
+    #[allow(dead_code)]
     pub(crate) fn cancel_animation(&mut self) {
         self.animation = None;
+        self.zoom_goal = None;
+        self.pan_target = None;
+        self.pan_velocity = Vec2::ZERO;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pan_screen(&mut self, delta: Vec2) {
         if delta == Vec2::ZERO {
             return;
@@ -203,9 +273,39 @@ impl CanvasState {
         self.camera.pan_screen(delta);
     }
 
+    pub(crate) fn pan_drag(&mut self, delta: Vec2) {
+        if delta == Vec2::ZERO || !delta.x.is_finite() || !delta.y.is_finite() {
+            return;
+        }
+        self.animation = None;
+        self.zoom_goal = None;
+        self.pan_velocity = Vec2::ZERO;
+        let target = self.pan_target.unwrap_or(self.camera.center);
+        self.pan_target = Some(TreePoint {
+            x: target.x - delta.x / self.camera.zoom,
+            y: target.y - delta.y / self.camera.zoom,
+        });
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
         self.cancel_animation();
         self.camera.zoom_around(anchor, viewport, factor);
+    }
+
+    pub(crate) fn smooth_zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        self.animation = None;
+        self.pan_target = None;
+        self.pan_velocity = Vec2::ZERO;
+        let base = self
+            .zoom_goal
+            .map(|goal| goal.0)
+            .unwrap_or(self.camera.zoom);
+        let target = (base * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom_goal = Some((target, anchor, viewport));
     }
 }
 

@@ -387,12 +387,12 @@ fn draw_leaf_shape(
     if len < 1.25 {
         return;
     }
-    let n = if len < 13.0 {
+    let n = if len < 15.0 {
+        3
+    } else if len < 28.0 {
         4
-    } else if len < 24.0 {
-        6
     } else {
-        9
+        6
     };
     let local = leaf_local_polygon(len, width_ratio, bend, n);
     let poly: Vec<Pos2> = local
@@ -458,13 +458,9 @@ fn draw_leaf_shape(
         }
         LeafStyle::Outlined => {
             painter.add(egui::Shape::convex_polygon(
-                poly.clone(),
-                Color32::from_rgba_unmultiplied(11, 15, 12, 185),
-                Stroke::NONE,
-            ));
-            painter.add(egui::Shape::closed_line(
                 poly,
-                Stroke::new(line_width, color),
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 54),
+                Stroke::NONE,
             ));
             if let Some(v) = vein.filter(|_| len >= 5.2) {
                 draw_leaf_vein(
@@ -705,7 +701,7 @@ fn draw_world_stroke(
     );
 }
 
-fn draw_ground(painter: &Painter, camera: &Camera, rect: Rect, ground: &GroundDecor) {
+fn draw_ground(painter: &Painter, camera: &Camera, rect: Rect, ground: &GroundDecor, time: f32) {
     let fill_points: Vec<Pos2> = ground
         .fill
         .iter()
@@ -743,12 +739,29 @@ fn draw_ground(painter: &Painter, camera: &Camera, rect: Rect, ground: &GroundDe
         let radius = (pebble.radius * camera.zoom).max(0.65);
         painter.circle_filled(screen, radius, gray(pebble.tone));
     }
-    for blade in &ground.grass {
+    for (index, blade) in ground.grass.iter().enumerate() {
+        if blade.path.len() < 2 {
+            continue;
+        }
+        let base_y = blade.path[0].y;
+        let height = (base_y - blade.path[blade.path.len() - 1].y).abs().max(1.0);
+        let phase = index as f32 * 0.83 + blade.path[0].x * 0.017;
+        let sway = (time * 1.45 + phase).sin() * 0.15 + (time * 0.63 + phase * 1.7).sin() * 0.07;
+        let count = blade.path.len();
+        let path: Vec<GP> = blade
+            .path
+            .iter()
+            .enumerate()
+            .map(|(step, point)| {
+                let t = step as f32 / (count - 1) as f32;
+                GP::new(point.x + sway * height * t * t, point.y)
+            })
+            .collect();
         draw_world_stroke(
             painter,
             camera,
             rect,
-            &blade.path,
+            &path,
             blade.width_start,
             blade.width_end,
             blade.color,
@@ -907,14 +920,10 @@ fn draw_falling_leaves(
         let angle = leaf.start_angle
             + leaf.spin * (u * 2.5 + 0.35 * (u * TAU * 1.55 + leaf.phase * 4.0).sin())
             + 0.20 * (time * 0.8 + leaf.phase * 6.0).sin();
-        let fade = if u < 0.07 {
-            u / 0.07
-        } else if u > 0.90 {
-            (1.0 - u) / 0.10
-        } else {
-            1.0
-        };
-        if fade <= 0.02 {
+        let fade_in = (u / 0.10).min(1.0);
+        let fade_out = ((1.0 - u) / 0.14).min(1.0);
+        let fade = fade_in.min(fade_out).clamp(0.0, 1.0);
+        if fade <= 0.10 {
             continue;
         }
         let base = camera.world_to_screen(GP::new(x, y), rect);
@@ -928,12 +937,13 @@ fn draw_falling_leaves(
         let alpha = (fade.clamp(0.0, 1.0) * 255.0) as u8;
         let color = Color32::from_rgba_unmultiplied(leaf.tone, leaf.tone, leaf.tone, alpha);
         let line_width = (0.8 * zoom).clamp(0.5, 1.4);
+        let flutter = 0.58 + 0.42 * (time * 1.7 + leaf.phase * 6.0).sin().abs();
         draw_leaf_shape(
             painter,
             base,
             angle,
             len,
-            leaf.width_ratio,
+            leaf.width_ratio * flutter,
             leaf.bend,
             color,
             LeafStyle::Filled,
@@ -1432,12 +1442,18 @@ pub(crate) struct Decor {
 }
 
 impl Decor {
-    pub(crate) fn paint_ground(&self, painter: &Painter, camera: &CanvasCamera, rect: Rect) {
+    pub(crate) fn paint_ground(
+        &self,
+        painter: &Painter,
+        camera: &CanvasCamera,
+        rect: Rect,
+        time: f32,
+    ) {
         let camera = Camera {
             center: GP::new(camera.center.x, camera.center.y),
             zoom: camera.zoom,
         };
-        draw_ground(painter, &camera, rect, &self.ground);
+        draw_ground(painter, &camera, rect, &self.ground, time);
     }
 
     pub(crate) fn paint_foliage(
@@ -1871,6 +1887,83 @@ impl Decor {
                 });
                 limb_tip_positions.push(tip);
             }
+            for (limb_index, limb) in layout.limbs.iter().enumerate() {
+                let path = &limb.path;
+                if path.len() < 3 {
+                    continue;
+                }
+                if limb_index == 0 {
+                    let cluster_count: usize = match stage {
+                        Stage::Mature => {
+                            if dense < 1.0 {
+                                4
+                            } else {
+                                6
+                            }
+                        }
+                        _ => 3,
+                    };
+                    for j in 0..cluster_count {
+                        let t = 0.20
+                            + 0.72 * (j as f32 / cluster_count.saturating_sub(1).max(1) as f32);
+                        let idx =
+                            ((t * (path.len() - 1) as f32).round() as usize).min(path.len() - 1);
+                        let core = GP::from_tree(path[idx]);
+                        let side = if j % 2 == 0 { -1.0 } else { 1.0 };
+                        clusters.push(LeafCluster {
+                            anchor: core,
+                            center: core + GP::new(side * 9.0 * k, -5.0 * k),
+                            rx: 12.0 * k,
+                            ry: 9.0 * k,
+                            count: if stage == Stage::Mature {
+                                ((8.0 * dense).round() as usize).max(5)
+                            } else {
+                                7
+                            },
+                            primary: false,
+                            crown: false,
+                            sprig: true,
+                            fan_center: if side < 0.0 { -pi + 0.6 } else { -0.6 },
+                            fan_spread: 1.65,
+                            twig_count: if dense < 1.0 { 2 } else { 3 },
+                            twig_len_min: 10.0 * k,
+                            twig_len_max: 18.0 * k,
+                        });
+                    }
+                } else {
+                    let cluster_count: usize = if dense < 1.0 { 2 } else { 3 };
+                    for j in 0..cluster_count {
+                        let t = 0.26 + 0.56 * ((j as f32 + 0.5) / cluster_count as f32);
+                        let idx =
+                            ((t * (path.len() - 1) as f32).round() as usize).min(path.len() - 1);
+                        let core = GP::from_tree(path[idx]);
+                        let side = if limb.side.abs() < 0.01 {
+                            if (limb_index + j) % 2 == 0 { -1.0 } else { 1.0 }
+                        } else {
+                            limb.side.signum()
+                        };
+                        clusters.push(LeafCluster {
+                            anchor: core,
+                            center: core + GP::new(side * 8.0 * k, -5.0 * k),
+                            rx: 11.5 * k,
+                            ry: 8.5 * k,
+                            count: if stage == Stage::Mature {
+                                ((8.0 * dense).round() as usize).max(5)
+                            } else {
+                                6
+                            },
+                            primary: false,
+                            crown: false,
+                            sprig: true,
+                            fan_center: if side < 0.0 { -pi + 0.55 } else { -0.55 },
+                            fan_spread: 1.7,
+                            twig_count: if dense < 1.0 { 2 } else { 3 },
+                            twig_len_min: 10.0 * k,
+                            twig_len_max: 17.0 * k,
+                        });
+                    }
+                }
+            }
             let (rx, ry, count, twigs, len_min, len_max, center_off) = if stage == Stage::Mature {
                 (
                     31.0,
@@ -1936,9 +2029,12 @@ impl Decor {
                         dir = dir.normalized();
                     }
                     let fan_center = dir.y.atan2(dir.x);
-                    let center = pos + dir * (7.0 * k) + GP::new(0.0, -3.5 * k);
+                    let twig_span = pos - anchor;
+                    let sprout = anchor + twig_span * 0.62;
+                    let center =
+                        anchor + twig_span * 0.70 + dir * (2.5 * k) + GP::new(0.0, -3.0 * k);
                     clusters.push(LeafCluster {
-                        anchor: pos,
+                        anchor: sprout,
                         center,
                         rx: 13.5 * k,
                         ry: 9.5 * k,
@@ -2074,8 +2170,7 @@ impl Decor {
             Stage::Sapling => 8,
             Stage::Mature => 24,
         };
-        let fall_clusters: Vec<&LeafCluster> =
-            clusters.iter().filter(|cluster| !cluster.sprig).collect();
+        let fall_clusters: Vec<&LeafCluster> = clusters.iter().collect();
         let mut falling = Vec::new();
         for i in 0..falling_count {
             let anchor = if stage == Stage::Embryo || fall_clusters.is_empty() {
