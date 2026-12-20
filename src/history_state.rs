@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use crate::git::{
-    Commit, CommitChanges, DiffComparison, FileDiff, GraphPage, GraphState, Head, HistoryCursor,
+    Branch, Commit, CommitChanges, DiffComparison, FileDiff, GraphPage, GraphState, Head,
+    HistoryCursor,
 };
 
 pub const INITIAL_PAGE_SIZE: usize = 100;
@@ -14,6 +15,7 @@ pub struct RepositoryInfo {
     pub git_dir: PathBuf,
     pub is_bare: bool,
     pub head: Head,
+    pub branches: Vec<Branch>,
 }
 
 impl RepositoryInfo {
@@ -124,6 +126,7 @@ pub struct ViewError {
     pub recovery: ErrorRecovery,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FirstLoadMode {
     Open,
@@ -482,6 +485,7 @@ impl HistoryState {
         Some(self.begin_first_load(plan))
     }
 
+    #[allow(dead_code)]
     pub fn refresh(&mut self) -> Option<WorkerRequest> {
         let repo = self.repository.as_ref()?;
         let plan = FirstLoadPlan {
@@ -873,6 +877,7 @@ mod tests {
                     branch: "main".to_owned(),
                 },
             },
+            branches: Vec::new(),
         }
     }
 

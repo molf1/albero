@@ -28,6 +28,8 @@ pub enum Outcome {
     Unsupported(String),
 }
 
+const UI_SCALE: f32 = 1.2;
+
 pub fn detect_from_env() -> Option<Backend> {
     let lookup = |name: &str| std::env::var(name).unwrap_or_default();
     let term = lookup("TERM").to_ascii_lowercase();
@@ -343,14 +345,15 @@ impl Metrics {
     }
 
     fn map_mouse(&self, backend: Backend, x: u32, y: u32) -> Pos2 {
-        match backend {
-            Backend::Kitty => Pos2::new(x as f32 - 1.0, y as f32 - 1.0),
+        let (px, py) = match backend {
+            Backend::Kitty => (x as f32 - 1.0, y as f32 - 1.0),
             Backend::Sixel => {
                 let cw = self.content_w as f32 / self.cols.max(1) as f32;
                 let ch = self.content_h as f32 / self.rows.max(1) as f32;
-                Pos2::new((x as f32 - 0.5) * cw, (y as f32 - 0.5) * ch)
+                ((x as f32 - 0.5) * cw, (y as f32 - 0.5) * ch)
             }
-        }
+        };
+        Pos2::new(px / UI_SCALE, py / UI_SCALE)
     }
 }
 
@@ -575,7 +578,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     stats: &mut Stats,
 ) -> io::Result<()> {
     let ctx = egui::Context::default();
-    ctx.set_pixels_per_point(1.0);
+    ctx.set_pixels_per_point(UI_SCALE);
     let mut app = make_app(ctx.clone());
     let bg = app.background();
     let mut raster = Rasterizer::new(bg);
@@ -725,7 +728,10 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(Rect::from_min_size(
             Pos2::ZERO,
-            Vec2::new(metrics.content_w as f32, metrics.content_h as f32),
+            Vec2::new(
+                metrics.content_w as f32 / UI_SCALE,
+                metrics.content_h as f32 / UI_SCALE,
+            ),
         ));
         raw.time = Some(elapsed.as_secs_f64());
         raw.predicted_dt = 1.0 / 60.0;
@@ -735,11 +741,11 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         raster.apply_textures(&output.textures_delta);
         output.textures_delta.clear();
         let t_run_end = Instant::now();
-        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let primitives = ctx.tessellate(output.shapes, UI_SCALE);
         let t_phase1 = Instant::now();
         stats.t_run += t_run_end - t_phase0;
         stats.t_tess += t_phase1 - t_run_end;
-        raster.render(&primitives);
+        raster.render(&primitives, UI_SCALE);
         stats.tris = raster.stat_tris;
         stats.px = raster.stat_px;
         stats.text_px = raster.stat_text_px;

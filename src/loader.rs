@@ -386,6 +386,7 @@ fn load_first_page(
             git_dir: overview.git_dir,
             is_bare: overview.is_bare,
             head: overview.head,
+            branches: overview.branches,
         },
         page: graph_page,
     })

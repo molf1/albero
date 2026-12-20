@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::ops::{Add, Mul, Sub};
 
@@ -592,13 +591,13 @@ fn add_cluster_sprig(
             let tangent = (ahead - behind).normalized();
             let tangent_angle = tangent.y.atan2(tangent.x);
             let (leaf_angle, len_min, len_max) = if t > 0.995 {
-                (tangent_angle + rng.range(-0.34, 0.34), 8.8 * k, 13.4 * k)
+                (tangent_angle + rng.range(-0.34, 0.34), 9.6 * k, 14.6 * k)
             } else {
                 let side_sign = if j % 2 == 0 { 1.0 } else { -1.0 };
                 (
                     tangent_angle + side_sign * rng.range(0.62, 1.0),
-                    7.4 * k,
-                    12.4 * k,
+                    8.2 * k,
+                    13.6 * k,
                 )
             };
             let base = p + tangent * (0.25 * size_factor * k);
@@ -627,8 +626,8 @@ fn add_cluster_sprig(
             rng,
             base,
             angle,
-            7.8 * k,
-            12.8 * k,
+            8.6 * k,
+            14.2 * k,
             size_factor,
             tone_boost,
         ));
@@ -765,10 +764,12 @@ fn draw_leaves(painter: &Painter, camera: &Camera, rect: Rect, leaves: &[Leaf], 
         if !rect.expand(44.0).contains(base) {
             continue;
         }
+        let wind = (time * 0.55 + leaf.base.x * 0.012 + leaf.base.y * 0.006).sin();
         let angle = leaf.angle
             + leaf.sway
-                * (0.058 * (time * 0.85 + leaf.phase).sin()
-                    + 0.032 * (time * 0.37 + leaf.phase * 1.7).sin());
+                * (0.050 * (time * 0.85 + leaf.phase).sin()
+                    + 0.028 * (time * 0.37 + leaf.phase * 1.7).sin()
+                    + 0.040 * wind);
         let len = leaf.len * zoom;
         if len < 1.15 {
             continue;
@@ -1323,6 +1324,98 @@ fn branch_point(branch: &super::tree_layout::TreeBranch, t: f32) -> GP {
     )
 }
 
+#[derive(Clone, Copy, Default)]
+struct RootExtent {
+    min_x: f32,
+    max_x: f32,
+    max_y: f32,
+}
+
+impl RootExtent {
+    fn include(&mut self, point: GP) {
+        self.min_x = self.min_x.min(point.x);
+        self.max_x = self.max_x.max(point.x);
+        self.max_y = self.max_y.max(point.y);
+    }
+}
+
+fn grow_root(
+    rng: &mut Rng,
+    start: GP,
+    angle: f32,
+    length: f32,
+    width: f32,
+    depth: usize,
+    max_depth: usize,
+    k: f32,
+    out: &mut Vec<StrokeSpec>,
+    extent: &mut RootExtent,
+) {
+    let segments = 7usize;
+    let dir = GP::new(angle.cos(), angle.sin());
+    let perp = GP::new(-dir.y, dir.x);
+    let curve = rng.signed() * 0.55;
+    let mut pts: Vec<GP> = Vec::with_capacity(segments + 1);
+    pts.push(start);
+    for i in 1..=segments {
+        let t = i as f32 / segments as f32;
+        let bend = (t * std::f32::consts::PI * 0.9).sin() * curve * length * 0.30;
+        let droop = GP::new(0.0, t * t * length * 0.11);
+        let point = start + dir * (length * t) + perp * bend + droop;
+        extent.include(point);
+        pts.push(point);
+    }
+    extent.include(start);
+    let color = if depth == 0 {
+        Color32::from_rgb(174, 164, 144)
+    } else if depth == 1 {
+        Color32::from_rgb(154, 148, 132)
+    } else {
+        Color32::from_rgb(132, 132, 120)
+    };
+    out.push(StrokeSpec {
+        path: pts.clone(),
+        width_start: width,
+        width_end: (width * 0.22).max(0.35 * k),
+        color,
+    });
+    if depth >= max_depth {
+        return;
+    }
+    let child_count = if depth == 0 {
+        3
+    } else if rng.unit() < 0.62 {
+        2
+    } else {
+        1
+    };
+    for child in 0..child_count {
+        let t = 0.30 + 0.55 * ((child as f32 + rng.range(0.15, 0.85)) / child_count as f32);
+        let idx = ((t * segments as f32).round() as usize).clamp(1, segments);
+        let from = pts[idx];
+        let prev = pts[idx - 1];
+        let tan = from - prev;
+        let tangent_angle = tan.y.atan2(tan.x);
+        let spread = if child % 2 == 0 { 1.0 } else { -1.0 };
+        let child_angle = (tangent_angle + spread * rng.range(0.34, 0.72))
+            .clamp(0.10, std::f32::consts::PI - 0.10);
+        let child_len = length * rng.range(0.34, 0.56);
+        let child_width = width * rng.range(0.46, 0.62);
+        grow_root(
+            rng,
+            from,
+            child_angle,
+            child_len,
+            child_width,
+            depth + 1,
+            max_depth,
+            k,
+            out,
+            extent,
+        );
+    }
+}
+
 pub(crate) struct Decor {
     stage: Stage,
     ground: GroundDecor,
@@ -1404,6 +1497,21 @@ impl Decor {
         design * profile * (self.unit_k * zoom).clamp(0.35, 3.2)
     }
 
+    pub(crate) fn twig_screen_width(&self, depth: usize, zoom: f32) -> f32 {
+        let design = match (self.stage, depth) {
+            (Stage::Mature, 0) => 2.2,
+            (Stage::Sapling, 0) => 1.8,
+            (Stage::Embryo, 0) => 1.4,
+            (Stage::Mature, 1) => 1.6,
+            (Stage::Sapling, 1) => 1.3,
+            (Stage::Embryo, 1) => 1.0,
+            (Stage::Mature, _) => 1.25,
+            (Stage::Sapling, _) => 1.0,
+            (Stage::Embryo, _) => 0.85,
+        };
+        (design * (self.unit_k * zoom).clamp(0.45, 2.4)).clamp(0.7, 4.5)
+    }
+
     pub(crate) fn fit_bounds(&self) -> super::tree_layout::TreeBounds {
         let bounds = &self.frame_bounds;
         super::tree_layout::TreeBounds {
@@ -1418,6 +1526,7 @@ impl Decor {
         use crate::git::{GraphEdgeKind, GraphNodeKind};
 
         let stage = Stage::from_commits(layout.nodes.len());
+        let dense: f32 = if layout.nodes.len() > 50 { 0.50 } else { 1.0 };
         if layout.nodes.is_empty() {
             let bounds = layout.bounds;
             let ground = GroundDecor {
@@ -1466,7 +1575,7 @@ impl Decor {
         let fit_zoom = ((900.0 - 112.0) / width)
             .min((600.0 - 112.0) / height)
             .clamp(0.06, 3.0);
-        let k = (0.9 / fit_zoom).clamp(0.45, 10.0);
+        let k = (0.9 / fit_zoom).clamp(0.45, 10.0) * 1.35;
 
         let head_node = head_id
             .and_then(|id| layout.node(id))
@@ -1480,8 +1589,15 @@ impl Decor {
         let root_node = layout
             .nodes
             .iter()
-            .filter(|node| node.kind == GraphNodeKind::Root)
+            .filter(|node| node.branch_index == 0)
             .max_by(|a, b| a.position.y.total_cmp(&b.position.y))
+            .or_else(|| {
+                layout
+                    .nodes
+                    .iter()
+                    .filter(|node| node.kind == GraphNodeKind::Root)
+                    .max_by(|a, b| a.position.y.total_cmp(&b.position.y))
+            })
             .or_else(|| {
                 layout
                     .nodes
@@ -1513,7 +1629,15 @@ impl Decor {
             best.position.x
         };
 
-        // Ground, roots, grass and pebbles.
+        // Ground and a procedural root system whose size and branching follow the tree.
+        let tree_height = (layout.bounds.max_y - layout.bounds.min_y).max(1.0);
+        let commits = layout.nodes.len();
+        let root_ratio = match stage {
+            Stage::Embryo => 0.14,
+            Stage::Sapling => 0.26,
+            Stage::Mature => 0.32 + 0.28 * ((commits as f32 - 20.0) / 60.0).clamp(0.0, 1.0),
+        };
+        let root_depth = (tree_height * root_ratio).max(18.0 * k);
         let soil_scale = match stage {
             Stage::Embryo => 0.21,
             Stage::Sapling => 0.50,
@@ -1527,9 +1651,76 @@ impl Decor {
         };
         let root_half_width = 15.8 * trunk_scale * 0.5 * k;
         let ground_y = root.y + 0.78 * root_half_width;
-        let hw = 108.0 * soil;
+        let thick = match stage {
+            Stage::Embryo => 0.72,
+            Stage::Sapling => 0.82,
+            Stage::Mature => 1.0,
+        };
+        let root_base_width = 4.9
+            * k
+            * match stage {
+                Stage::Embryo => 0.48,
+                Stage::Sapling => 0.76,
+                Stage::Mature => 1.0,
+            }
+            * (0.88 + 0.10 * (commits as f32).sqrt().min(2.4));
+        let root_max_depth = match stage {
+            Stage::Embryo => 1,
+            Stage::Sapling => 2,
+            Stage::Mature => {
+                if commits >= 60 {
+                    4
+                } else {
+                    3
+                }
+            }
+        };
+        let primary_count = match stage {
+            Stage::Embryo => 2,
+            Stage::Sapling => 3,
+            _ => 5,
+        };
+        let mut root_specs: Vec<StrokeSpec> = Vec::new();
+        let mut root_extent = RootExtent {
+            min_x: root.x,
+            max_x: root.x,
+            max_y: ground_y,
+        };
+        for index in 0..primary_count {
+            let u = if primary_count <= 1 {
+                0.5
+            } else {
+                index as f32 / (primary_count - 1) as f32
+            };
+            let angle = (0.28 + u * (std::f32::consts::PI - 0.56)) + rng.signed() * 0.08;
+            let length = root_depth
+                * rng.range(0.68, 1.0)
+                * (0.82 + 0.30 * (std::f32::consts::PI * u).sin());
+            let start = GP::new(
+                root.x + (u - 0.5) * 14.0 * k + rng.signed() * 2.5 * k,
+                ground_y + 0.5 * soil,
+            );
+            let width = root_base_width * rng.range(0.78, 1.06);
+            grow_root(
+                &mut rng,
+                start,
+                angle.clamp(0.18, std::f32::consts::PI - 0.18),
+                length,
+                width,
+                0,
+                root_max_depth,
+                k,
+                &mut root_specs,
+                &mut root_extent,
+            );
+        }
+        let root_reach = (root.x - root_extent.min_x)
+            .max(root_extent.max_x - root.x)
+            .max(root_depth * 0.55);
+        let hw = (root_reach * 0.62).max(108.0 * soil).max(52.0 * k);
         let top_y = |u: f32| ground_y - 1.2 * soil + 1.8 * soil * u * u;
-        let bottom_y = |u: f32| ground_y + 0.6 * soil + 12.5 * soil * (1.0 - u.powi(4));
+        let mound_depth = (12.5 * soil).max(root_depth * 0.085).max(6.0 * k);
+        let bottom_y = |u: f32| ground_y + 0.6 * soil + mound_depth * (1.0 - u.powi(4));
         let ridge = Curve::new(
             &(-12..=12)
                 .map(|i| {
@@ -1540,92 +1731,22 @@ impl Decor {
         )
         .range(0.0, 1.0);
         let mut fill: Vec<GP> = Vec::new();
-        for i in 0..=16 {
-            let u = -1.0 + 2.0 * i as f32 / 16.0;
+        for i in 0..=20 {
+            let u = -1.0 + 2.0 * i as f32 / 20.0;
             fill.push(GP::new(root.x + u * hw, top_y(u)));
         }
-        for i in (0..=16).rev() {
-            let u = -1.0 + 2.0 * i as f32 / 16.0;
-            if i == 16 || i == 0 {
+        for i in (0..=20).rev() {
+            let u = -1.0 + 2.0 * i as f32 / 20.0;
+            if i == 20 || i == 0 {
                 continue;
             }
             fill.push(GP::new(root.x + u * hw, bottom_y(u)));
-        }
-        let thick = match stage {
-            Stage::Embryo => 0.72,
-            Stage::Sapling => 0.82,
-            Stage::Mature => 1.0,
-        };
-        let root_color_shallow = Color32::from_rgb(182, 172, 150);
-        let root_color_deep = Color32::from_rgb(154, 152, 135);
-        let root_line =
-            |offsets: &[(f32, f32)], width_start: f32, width_end: f32, color: Color32| {
-                let pts: Vec<GP> = offsets
-                    .iter()
-                    .map(|&(ux, uy)| GP::new(root.x + ux * hw, ground_y + uy * soil))
-                    .collect();
-                StrokeSpec {
-                    path: Curve::new(&pts).range(0.0, 1.0),
-                    width_start: width_start * thick * k,
-                    width_end: width_end * thick * k,
-                    color,
-                }
-            };
-        let mut root_specs = vec![
-            root_line(
-                &[
-                    (-0.05, 1.2),
-                    (-0.17, 3.6),
-                    (-0.36, 5.4),
-                    (-0.58, 6.4),
-                    (-0.77, 6.2),
-                    (-0.91, 3.6),
-                ],
-                3.0,
-                0.5,
-                root_color_shallow,
-            ),
-            root_line(
-                &[
-                    (0.05, 1.2),
-                    (0.18, 3.4),
-                    (0.38, 5.2),
-                    (0.60, 6.2),
-                    (0.79, 6.0),
-                    (0.91, 3.8),
-                ],
-                2.8,
-                0.5,
-                root_color_shallow,
-            ),
-        ];
-        if stage != Stage::Embryo {
-            root_specs.push(root_line(
-                &[(-0.03, 1.5), (-0.07, 5.0), (-0.15, 8.6), (-0.26, 10.8)],
-                2.2,
-                0.42,
-                root_color_deep,
-            ));
-            root_specs.push(root_line(
-                &[(0.03, 1.5), (0.08, 4.8), (0.17, 8.2), (0.28, 10.4)],
-                2.1,
-                0.42,
-                root_color_deep,
-            ));
-        }
-        if stage == Stage::Mature {
-            root_specs.push(root_line(
-                &[(0.0, 1.6), (0.03, 5.0), (0.07, 8.6), (0.11, 11.0)],
-                1.6,
-                0.35,
-                root_color_deep,
-            ));
         }
         let mut grass = Vec::new();
         let blade_count = match stage {
             Stage::Embryo => 3,
             Stage::Sapling => 5,
-            Stage::Mature => 7,
+            Stage::Mature => 9,
         };
         for i in 0..blade_count {
             let side = if i % 2 == 0 { -1.0f32 } else { 1.0 };
@@ -1657,10 +1778,10 @@ impl Decor {
         let pebble_count = match stage {
             Stage::Embryo => 2,
             Stage::Sapling => 4,
-            Stage::Mature => 7,
+            Stage::Mature => 10,
         };
         for _ in 0..pebble_count {
-            let u = rng.range(-0.82, 0.82);
+            let u = rng.range(-0.88, 0.88);
             let x = root.x + u * hw;
             let low = top_y(u) + 1.0 * soil;
             let high = (bottom_y(u) - 1.0 * soil).max(low + 0.2 * soil);
@@ -1684,79 +1805,58 @@ impl Decor {
             pebbles,
         };
 
-        // Leaf clusters at branch tips, a crown over HEAD, and small twiglets along the tree.
+        // Leaf clusters: crown over HEAD, clusters at every side-limb tip, and
+        // small leafy sprigs around commit twigs so the canopy follows the real branches.
         let pi = std::f32::consts::PI;
         let half_pi = std::f32::consts::FRAC_PI_2;
         let mut clusters: Vec<LeafCluster> = Vec::new();
-        let mut tip_positions: Vec<GP> = Vec::new();
+        let mut limb_tip_positions: Vec<GP> = Vec::new();
         if stage != Stage::Embryo {
-            let mut child_count: HashMap<&str, usize> = HashMap::new();
-            let mut additional_targets: HashSet<&str> = HashSet::new();
-            for branch in &layout.branches {
-                *child_count
-                    .entry(branch.target_parent_id.as_str())
-                    .or_default() += 1;
-                if branch.kind == GraphEdgeKind::AdditionalParent
-                    && branch.route != TreeBranchRoute::Continuation
-                {
-                    additional_targets.insert(branch.target_parent_id.as_str());
-                }
-            }
-            let mut candidates: Vec<&TreeLayoutNode> = layout
-                .nodes
+            let mut child_tips: Vec<(GP, f32)> = layout
+                .limbs
                 .iter()
-                .filter(|node| {
-                    node.commit_id != head_node.commit_id
-                        && node.commit_id != root_node.commit_id
-                        && (child_count
-                            .get(node.commit_id.as_str())
-                            .copied()
-                            .unwrap_or(0)
-                            == 0
-                            || additional_targets.contains(node.commit_id.as_str()))
+                .enumerate()
+                .filter(|(index, limb)| *index != 0 && limb.parent.is_some())
+                .filter_map(|(_, limb)| {
+                    let tip = limb.path.last()?;
+                    Some((GP::from_tree(*tip), limb.side))
                 })
                 .collect();
-            candidates.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
-            let mut tips: Vec<&TreeLayoutNode> = Vec::new();
-            for node in candidates {
-                if tips.iter().any(|tip| {
-                    ((tip.position.x - node.position.x).powi(2)
-                        + (tip.position.y - node.position.y).powi(2))
-                    .sqrt()
-                        < 8.0 * k
-                }) {
-                    continue;
-                }
-                tips.push(node);
-            }
+            child_tips.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
             let max_tips = match stage {
                 Stage::Sapling => 8,
-                _ => 14,
+                _ if dense < 1.0 => 12,
+                _ => 16,
             };
-            if tips.len() > max_tips {
-                let last = tips.len() - 1;
-                tips = (0..max_tips)
-                    .map(|i| tips[i * last / (max_tips - 1).max(1)])
+            if child_tips.len() > max_tips {
+                let last = child_tips.len() - 1;
+                child_tips = (0..max_tips)
+                    .map(|i| child_tips[i * last / (max_tips - 1).max(1)])
                     .collect();
             }
-            for (index, node) in tips.iter().enumerate() {
-                let tip = GP::from_tree(node.position);
-                let dx = tip.x - trunk_x_at(tip.y);
-                let side_left = if dx.abs() < 6.0 * k {
-                    index % 2 == 0
+            for (index, (tip, raw_side)) in child_tips.into_iter().enumerate() {
+                let side = if raw_side == 0.0 {
+                    if index % 2 == 0 { -1.0 } else { 1.0 }
                 } else {
-                    dx < 0.0
+                    raw_side.signum()
                 };
-                let fan_center = if side_left { pi } else { 0.0 };
-                let side = if side_left { -1.0f32 } else { 1.0 };
+                let fan_center = if side < 0.0 { pi } else { 0.0 };
                 let (rx, ry, count, twigs, len_min, len_max, outward) = if stage == Stage::Mature {
-                    (30.0, 24.0, 38, 8, 21.0, 33.0, 6.5)
+                    (
+                        30.0,
+                        23.0,
+                        ((40.0 * dense).round() as usize).max(18),
+                        ((8.0 * dense).round() as usize).max(4),
+                        20.0,
+                        33.0,
+                        6.0,
+                    )
                 } else {
-                    (26.0, 21.0, 36, 7, 18.0, 28.0, 5.5)
+                    (25.0, 20.0, 32, 7, 17.0, 27.0, 5.5)
                 };
                 clusters.push(LeafCluster {
                     anchor: tip,
-                    center: tip + GP::new(side * outward * k, -3.5 * k),
+                    center: tip + GP::new(side * outward * k, -3.0 * k),
                     rx: rx * k,
                     ry: ry * k,
                     count,
@@ -1769,10 +1869,18 @@ impl Decor {
                     twig_len_min: len_min * k,
                     twig_len_max: len_max * k,
                 });
-                tip_positions.push(tip);
+                limb_tip_positions.push(tip);
             }
             let (rx, ry, count, twigs, len_min, len_max, center_off) = if stage == Stage::Mature {
-                (31.0, 24.0, 44, 9, 21.0, 34.5, 4.0)
+                (
+                    31.0,
+                    24.0,
+                    ((44.0 * dense).round() as usize).max(24),
+                    ((9.0 * dense).round() as usize).max(5),
+                    21.0,
+                    34.5,
+                    4.0,
+                )
             } else {
                 (23.0, 19.0, 40, 8, 16.0, 26.0, 3.0)
             };
@@ -1791,59 +1899,63 @@ impl Decor {
                 twig_len_min: len_min * k,
                 twig_len_max: len_max * k,
             });
-            let max_sprigs = if stage == Stage::Mature { 14 } else { 0 };
-            if layout.nodes.len() > 4 && max_sprigs > 0 {
-                let mut sprig_nodes: Vec<&TreeLayoutNode> = layout
-                    .nodes
-                    .iter()
-                    .filter(|node| {
-                        node.commit_id != head_node.commit_id
-                            && node.commit_id != root_node.commit_id
-                    })
-                    .filter(|node| {
-                        let pos = GP::from_tree(node.position);
-                        !tip_positions
-                            .iter()
-                            .any(|tip| (*tip - pos).len() < 20.0 * k)
-                    })
-                    .collect();
-                sprig_nodes.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
-                let len = sprig_nodes.len();
-                if len > 0 {
-                    let stride = (len / max_sprigs).max(1);
-                    let mut picked: Vec<&TreeLayoutNode> = Vec::new();
-                    let mut idx = stride / 2;
-                    while idx < len && picked.len() < max_sprigs {
-                        picked.push(sprig_nodes[idx]);
-                        idx += stride;
+            let max_sprigs = match stage {
+                Stage::Mature => ((28.0 * dense).round() as usize).max(12),
+                _ => 10,
+            };
+            let mut sprig_nodes: Vec<&TreeLayoutNode> = layout
+                .nodes
+                .iter()
+                .filter(|node| {
+                    node.commit_id != head_node.commit_id && node.commit_id != root_node.commit_id
+                })
+                .filter(|node| {
+                    let pos = GP::from_tree(node.position);
+                    !limb_tip_positions
+                        .iter()
+                        .any(|tip| (*tip - pos).len() < 18.0 * k)
+                })
+                .collect();
+            sprig_nodes.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
+            let len = sprig_nodes.len();
+            if len > 0 {
+                let stride = (len / max_sprigs).max(1);
+                let mut picked: Vec<&TreeLayoutNode> = Vec::new();
+                let mut idx = stride / 2;
+                while idx < len && picked.len() < max_sprigs {
+                    picked.push(sprig_nodes[idx]);
+                    idx += stride;
+                }
+                for node in picked {
+                    let pos = GP::from_tree(node.position);
+                    let anchor = GP::from_tree(node.twig_anchor);
+                    let mut dir = pos - anchor;
+                    if dir.len() < 1.0 * k {
+                        dir = GP::new(0.0, -1.0);
+                    } else {
+                        dir = dir.normalized();
                     }
-                    for (i, node) in picked.iter().enumerate() {
-                        let pos = GP::from_tree(node.position);
-                        let dx = pos.x - trunk_x_at(pos.y);
-                        let side = if node.graph_position.lane != 0 && dx.abs() > 2.0 * k {
-                            dx.signum()
-                        } else if i % 2 == 0 {
-                            -1.0
+                    let fan_center = dir.y.atan2(dir.x);
+                    let center = pos + dir * (7.0 * k) + GP::new(0.0, -3.5 * k);
+                    clusters.push(LeafCluster {
+                        anchor: pos,
+                        center,
+                        rx: 13.5 * k,
+                        ry: 9.5 * k,
+                        count: if stage == Stage::Mature {
+                            ((9.0 * dense).round() as usize).max(5)
                         } else {
-                            1.0
-                        };
-                        let fan_center = if side < 0.0 { -pi + 0.55 } else { -0.55 };
-                        clusters.push(LeafCluster {
-                            anchor: pos,
-                            center: pos + GP::new(side * 10.0 * k, -4.0 * k),
-                            rx: 12.5 * k,
-                            ry: 8.5 * k,
-                            count: if stage == Stage::Mature { 12 } else { 9 },
-                            primary: false,
-                            crown: false,
-                            sprig: true,
-                            fan_center,
-                            fan_spread: 1.55,
-                            twig_count: 3,
-                            twig_len_min: 13.0 * k,
-                            twig_len_max: 22.0 * k,
-                        });
-                    }
+                            7
+                        },
+                        primary: false,
+                        crown: false,
+                        sprig: true,
+                        fan_center,
+                        fan_spread: 1.8,
+                        twig_count: if dense < 1.0 { 2 } else { 3 },
+                        twig_len_min: 12.0 * k,
+                        twig_len_max: 20.0 * k,
+                    });
                 }
             }
         }

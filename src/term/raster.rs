@@ -167,7 +167,7 @@ impl Rasterizer {
         }
     }
 
-    pub fn render(&mut self, primitives: &[ClippedPrimitive]) {
+    pub fn render(&mut self, primitives: &[ClippedPrimitive], pixels_per_point: f32) {
         let w = self.w;
         let h = self.h;
         if w == 0 || h == 0 {
@@ -183,7 +183,8 @@ impl Rasterizer {
         self.stat_px = 0;
         self.stat_text_px = 0;
         let bg_color = Color32::from_rgb(bg[0], bg[1], bg[2]);
-        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(w as f32, h as f32));
+        let ppp = pixels_per_point.max(0.1);
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(w as f32 / ppp, h as f32 / ppp));
 
         let mut entries: Vec<Entry<'_>> = Vec::new();
         let mut texs: Vec<&Texture> = Vec::new();
@@ -206,10 +207,10 @@ impl Rasterizer {
                     (texs.len() - 1) as u16
                 }
             };
-            let cx0 = clip.min.x.floor().max(0.0) as i32;
-            let cy0 = clip.min.y.floor().max(0.0) as i32;
-            let cx1 = clip.max.x.ceil().min(w as f32) as i32;
-            let cy1 = clip.max.y.ceil().min(h as f32) as i32;
+            let cx0 = (clip.min.x * ppp).floor().max(0.0) as i32;
+            let cy0 = (clip.min.y * ppp).floor().max(0.0) as i32;
+            let cx1 = (clip.max.x * ppp).ceil().min(w as f32) as i32;
+            let cy1 = (clip.max.y * ppp).ceil().min(h as f32) as i32;
             if cx0 >= cx1 || cy0 >= cy1 {
                 continue;
             }
@@ -246,7 +247,7 @@ impl Rasterizer {
         let texs_ref: &[&Texture] = &texs;
 
         if single {
-            prepare_range(entries_ref, 0, prep, uvpool, bg_color);
+            prepare_range(entries_ref, 0, prep, uvpool, bg_color, ppp);
             let (px, text_px) = raster_band(rgb, w, 0, h as i32, prep, uvpool, texs_ref, bg);
             self.stat_px = px;
             self.stat_text_px = text_px;
@@ -292,7 +293,7 @@ impl Rasterizer {
                         };
                         let (_, uv_chunk) = uv_full.split_at_mut(ts);
                         let uv_chunk = &mut uv_chunk[..te - ts];
-                        prepare_range(entries_c, ts, prep_chunk, uv_chunk, bg_color);
+                        prepare_range(entries_c, ts, prep_chunk, uv_chunk, bg_color, ppp);
                     }
                     b.wait();
                     if r1 > r0 {
@@ -354,11 +355,11 @@ struct V {
 
 impl V {
     #[inline]
-    fn new(v: &Vertex) -> Self {
+    fn new(v: &Vertex, ppp: f32) -> Self {
         let [r, g, b, a] = v.color.to_array();
         Self {
-            x: v.pos.x,
-            y: v.pos.y,
+            x: v.pos.x * ppp,
+            y: v.pos.y * ppp,
             u: v.uv.x,
             v: v.uv.y,
             r,
@@ -387,6 +388,7 @@ fn prepare_range(
     prep_chunk: &mut [PTri],
     uv_chunk: &mut [[f32; 6]],
     bg_color: Color32,
+    ppp: f32,
 ) {
     let global_end = global_start + prep_chunk.len();
     for entry in entries {
@@ -410,6 +412,7 @@ fn prepare_range(
                 entry.tex,
                 g as u32,
                 bg_color,
+                ppp,
             );
             let pos = g - global_start;
             if (pt.flags & F_VALID) != 0 && (pt.flags & F_WHITE) == 0 {
@@ -428,6 +431,7 @@ fn prepare_triangle(
     tex: u16,
     global_idx: u32,
     bg_color: Color32,
+    ppp: f32,
 ) -> (PTri, [f32; 6]) {
     let mut out = PTri::default();
     out.tex = tex;
@@ -436,9 +440,9 @@ fn prepare_triangle(
     if white_uv && a.color == bg_color && b.color == bg_color && c.color == bg_color {
         return (out, uvs);
     }
-    let va = V::new(a);
-    let mut vb = V::new(b);
-    let mut vc = V::new(c);
+    let va = V::new(a, ppp);
+    let mut vb = V::new(b, ppp);
+    let mut vc = V::new(c, ppp);
     let mut area = cross(va.x, va.y, vb.x, vb.y, vc.x, vc.y);
     if area == 0.0 {
         return (out, uvs);

@@ -7,8 +7,8 @@ Albero visualizes the history of a Git repository as a living tree.
 Read-only local Git history viewer. Albero automatically detects and opens
 the Git repository from the process working directory, then browses
 paginated commit history with a deterministic commit graph and inspects
-selected commits, changed files, and unified diffs. Use Refresh to reload
-the current HEAD snapshot.
+selected commits, changed files, and unified diffs. Select a commit to open
+its details.
 
 All Git access is read-only and limited to SHA-1 repositories. Formatted
 patches, branch operations, and write actions are not implemented.

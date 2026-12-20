@@ -4,7 +4,7 @@ use crate::git::{GraphEdgeKind, GraphNodeKind};
 
 use super::canvas::CanvasCamera;
 use super::decor::Decor;
-use super::tree_layout::{NODE_RADIUS, TreeBranch, TreeBranchRoute, TreeLayout, TreePoint};
+use super::tree_layout::{Limb, NODE_RADIUS, TreeBranch, TreeBranchRoute, TreeLayout, TreePoint};
 
 const BRANCH_FIRST: Color32 = Color32::from_rgb(132, 138, 134);
 const BRANCH_ADDITIONAL: Color32 = Color32::from_rgb(86, 92, 88);
@@ -46,6 +46,18 @@ pub(crate) fn paint_scene(
         .visible_world_bounds(viewport)
         .expand(32.0 / camera.zoom.max(0.001));
 
+    for limb in &layout.limbs {
+        paint_limb(
+            &painter,
+            limb,
+            camera,
+            viewport,
+            reveal,
+            selected_commit_id,
+            decor,
+            &to_screen,
+        );
+    }
     layout.branches_in_bounds(&visible, branch_scratch);
     for &index in branch_scratch.iter() {
         let branch = &layout.branches[index];
@@ -56,9 +68,39 @@ pub(crate) fn paint_scene(
             viewport,
             reveal,
             selected_commit_id,
-            decor,
             &to_screen,
         );
+    }
+    let twig_node_range = layout.nodes_in_y_range(visible.min_y, visible.max_y);
+    for node in &layout.nodes[twig_node_range.clone()] {
+        let anchor = to_screen(node.twig_anchor);
+        let tip = to_screen(node.position);
+        if anchor.distance(tip) < 0.8 {
+            continue;
+        }
+        let limb = layout.limbs.get(node.branch_index);
+        let depth = limb.map(|limb| limb.depth).unwrap_or(0);
+        let base_width = decor
+            .map(|decor| decor.twig_screen_width(depth, camera.zoom))
+            .unwrap_or(1.2);
+        let highlighted = selected_commit_id == Some(node.commit_id.as_str())
+            || head_commit_id == Some(node.commit_id.as_str());
+        let width = if highlighted {
+            base_width * 1.18
+        } else {
+            base_width
+        };
+        let tone = match depth {
+            0 => 118u8,
+            1 => 102,
+            _ => 88,
+        };
+        let color = if highlighted {
+            mix(Color32::from_rgb(tone, tone, tone), NODE_SELECTED, 0.28)
+        } else {
+            Color32::from_rgb(tone, tone, tone)
+        };
+        paint_curved_twig(&painter, anchor, tip, width, fade(color, reveal * 0.94));
     }
     if let Some(decor) = decor {
         decor.paint_foliage(&painter, camera, viewport, time);
@@ -182,6 +224,145 @@ pub(crate) fn paint_scene(
             );
         }
     }
+    for (index, limb) in layout.limbs.iter().enumerate() {
+        if index == 0 {
+            continue;
+        }
+        let Some(name) = &limb.name else {
+            continue;
+        };
+        let Some(&tip) = limb.path.last() else {
+            continue;
+        };
+        let screen = to_screen(tip);
+        if !viewport.expand(90.0).contains(screen) {
+            continue;
+        }
+        let side = if limb.side < 0.0 { -1.0 } else { 1.0 };
+        let label_color = Color32::from_rgb(158, 170, 162);
+        let galley = painter.layout_no_wrap(
+            name.clone(),
+            FontId::monospace(9.5),
+            fade(label_color, reveal),
+        );
+        let size = galley.size();
+        let pos = if side < 0.0 {
+            Pos2::new(screen.x - 10.0 - size.x, screen.y - 18.0)
+        } else {
+            Pos2::new(screen.x + 10.0, screen.y - 18.0)
+        };
+        let rect = Rect::from_min_size(pos, size).expand(2.5);
+        painter.rect_filled(
+            rect,
+            3.0,
+            fade(Color32::from_rgb(13, 17, 14), reveal * 0.86),
+        );
+        painter.galley(pos, galley, fade(label_color, reveal));
+    }
+}
+
+fn paint_curved_twig(painter: &Painter, anchor: Pos2, tip: Pos2, width: f32, color: Color32) {
+    let delta = tip - anchor;
+    let length = delta.length();
+    if length < 0.8 || !length.is_finite() {
+        return;
+    }
+    let lift = (delta.x.abs() * 0.20).min(length * 0.34);
+    let control1 = Pos2::new(anchor.x + delta.x * 0.34, anchor.y + delta.y * 0.34 - lift);
+    let control2 = Pos2::new(
+        anchor.x + delta.x * 0.68,
+        anchor.y + delta.y * 0.68 - lift * 0.72,
+    );
+    let segments = 7usize;
+    let mut previous = anchor;
+    for step in 1..=segments {
+        let t = step as f32 / segments as f32;
+        let u = 1.0 - t;
+        let point = Pos2::new(
+            u * u * u * anchor.x
+                + 3.0 * u * u * t * control1.x
+                + 3.0 * u * t * t * control2.x
+                + t * t * t * tip.x,
+            u * u * u * anchor.y
+                + 3.0 * u * u * t * control1.y
+                + 3.0 * u * t * t * control2.y
+                + t * t * t * tip.y,
+        );
+        let segment_width = width * (1.0 - 0.32 * t);
+        painter.line_segment(
+            [previous, point],
+            Stroke::new(segment_width.max(0.6), color),
+        );
+        previous = point;
+    }
+    painter.circle_filled(anchor, (width * 0.48).max(0.6), color);
+    painter.circle_filled(tip, (width * 0.42).max(0.5), color);
+}
+
+fn paint_limb(
+    painter: &Painter,
+    limb: &Limb,
+    camera: &CanvasCamera,
+    viewport: Rect,
+    reveal: f32,
+    selected_commit_id: Option<&str>,
+    decor: Option<&Decor>,
+    to_screen: &impl Fn(TreePoint) -> Pos2,
+) {
+    if limb.path.len() < 2 {
+        return;
+    }
+    let points: Vec<Pos2> = limb.path.iter().map(|&point| to_screen(point)).collect();
+    let bounds = Rect::from_min_max(
+        Pos2::new(
+            points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min),
+            points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min),
+        ),
+        Pos2::new(
+            points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max),
+            points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max),
+        ),
+    )
+    .expand(24.0);
+    if !viewport.intersects(bounds) {
+        return;
+    }
+    let base_color = match limb.depth {
+        0 => BRANCH_FIRST,
+        1 => mix(BRANCH_FIRST, BRANCH_ADDITIONAL, 0.35),
+        _ => BRANCH_ADDITIONAL,
+    };
+    let selected_here =
+        selected_commit_id.is_some_and(|commit_id| limb.name.as_deref() == Some(commit_id));
+    let color = if selected_here {
+        mix(base_color, NODE_SELECTED, 0.2)
+    } else {
+        base_color
+    };
+    let start_width = decor
+        .map(|decor| decor.branch_screen_width(limb.depth, limb.girth_start, camera.zoom))
+        .unwrap_or((limb.girth_start * camera.zoom).clamp(0.8, 8.0));
+    let end_width = decor
+        .map(|decor| decor.branch_screen_width(limb.depth, limb.girth_end, camera.zoom))
+        .unwrap_or((limb.girth_end * camera.zoom).clamp(0.6, 6.0));
+    let segments = points.len() - 1;
+    for index in 0..segments {
+        let t0 = index as f32 / segments as f32;
+        let t1 = (index + 1) as f32 / segments as f32;
+        let tm = (t0 + t1) * 0.5;
+        let width = start_width + (end_width - start_width) * tm;
+        painter.line_segment(
+            [points[index], points[index + 1]],
+            Stroke::new(width.max(0.7), fade(color, reveal)),
+        );
+        if width > 1.6 {
+            let radius = width * 0.5;
+            painter.circle_filled(points[index], radius, fade(color, reveal));
+            if index + 1 == segments {
+                painter.circle_filled(points[index + 1], radius, fade(color, reveal));
+            }
+        }
+    }
 }
 
 fn paint_branch(
@@ -191,9 +372,14 @@ fn paint_branch(
     viewport: Rect,
     reveal: f32,
     selected_commit_id: Option<&str>,
-    decor: Option<&Decor>,
     to_screen: &impl Fn(TreePoint) -> Pos2,
 ) {
+    if !branch.is_connector
+        && branch.kind == GraphEdgeKind::FirstParent
+        && branch.route == TreeBranchRoute::Direct
+    {
+        return;
+    }
     let base_color = match branch.route {
         TreeBranchRoute::Continuation => BRANCH_CONTINUATION,
         TreeBranchRoute::Backward => BRANCH_BACKWARD,
@@ -214,58 +400,11 @@ fn paint_branch(
     } else {
         base_color
     };
-    let kind_scale = if branch.kind == GraphEdgeKind::FirstParent {
-        1.0
-    } else {
-        0.86
-    };
-    let highlight_scale = if highlighted { 1.14 } else { 1.0 };
-    let width_scale = kind_scale * highlight_scale;
-    let connector_scale = if branch.is_connector { 0.52 } else { 1.0 };
-    let min_width = if branch.is_connector {
-        0.24
-    } else {
-        match branch.depth {
-            0 => 2.0,
-            1 => 0.58,
-            _ => 0.4,
-        }
-    };
-    let max_width = if branch.is_connector {
-        0.58
-    } else {
-        match branch.depth {
-            0 => 11.0,
-            1 => 2.8,
-            _ => 1.7,
-        }
-    };
-    let depth_boost = if branch.is_connector {
-        1.0
-    } else if branch.depth == 0 {
-        (0.55 / camera.zoom).clamp(1.0, 6.0)
-    } else if branch.depth == 1 {
-        (0.30 / camera.zoom).clamp(1.0, 3.0)
-    } else {
-        1.0
-    };
-    let (start_width, end_width) = match decor {
-        Some(decor) if !branch.is_connector && branch.route == TreeBranchRoute::Direct => (
-            (decor.branch_screen_width(branch.depth, branch.start_width, camera.zoom)
-                * width_scale)
-                .clamp(min_width, max_width),
-            (decor.branch_screen_width(branch.depth, branch.end_width, camera.zoom) * width_scale)
-                .clamp(min_width, max_width),
-        ),
-        _ => {
-            let zoom_factor =
-                (0.5 + camera.zoom * 0.55) * width_scale * connector_scale * depth_boost;
-            (
-                (branch.start_width * zoom_factor).clamp(min_width, max_width),
-                (branch.end_width * zoom_factor).clamp(min_width, max_width),
-            )
-        }
-    };
+    let width = if branch.is_connector { 0.95 } else { 1.35 };
+    let width = if highlighted { width * 1.25 } else { width };
+    let width = (width * (0.82 + camera.zoom * 0.18)).clamp(0.7, 2.4);
+    let start_width = width;
+    let end_width = width;
     let depth_fade = match branch.depth {
         0 => 1.0,
         1 => 0.94,
@@ -276,7 +415,7 @@ fn paint_branch(
         TreeBranchRoute::Backward => 0.85,
         TreeBranchRoute::Direct => 1.0,
     } * depth_fade
-        * if branch.is_connector { 0.42 } else { 1.2 };
+        * if branch.is_connector { 0.55 } else { 0.85 };
     let points = [
         to_screen(branch.start),
         to_screen(branch.control1),

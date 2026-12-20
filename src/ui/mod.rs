@@ -8,8 +8,8 @@ use eframe::egui::{
 };
 
 use crate::git::{
-    Commit, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineKind, FileChangeKind,
-    FileDiff, Head,
+    BranchKind, Commit, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineKind,
+    FileChangeKind, FileDiff, Head,
 };
 use crate::history_state::{ErrorRecovery, HistoryState, LoadingState};
 
@@ -39,7 +39,6 @@ const INSPECTOR_MAX_WIDTH: f32 = 380.0;
 const INSPECTOR_MAX_HEIGHT: f32 = 620.0;
 
 pub(crate) enum UiAction {
-    Refresh,
     Retry,
     RestartHistory,
     LoadMore,
@@ -51,6 +50,8 @@ pub(crate) struct HistoryCache {
     layout_key: Option<(u64, usize, usize)>,
     layout: Option<TreeLayout>,
     decor: Option<decor::Decor>,
+    inspector_revealed: bool,
+    revealed_generation: Option<u64>,
     canvas: CanvasState,
     visible_branches: Vec<usize>,
     #[cfg(test)]
@@ -63,6 +64,8 @@ impl Default for HistoryCache {
             layout_key: None,
             layout: None,
             decor: None,
+            inspector_revealed: false,
+            revealed_generation: None,
             canvas: CanvasState::default(),
             visible_branches: Vec::new(),
             #[cfg(test)]
@@ -79,7 +82,30 @@ impl HistoryCache {
             state.commit_count(),
         );
         if self.layout_key != Some(key) {
-            self.layout = Some(TreeLayout::build(state.pages(), state.graph_state()));
+            let head_sha = state
+                .pages()
+                .first()
+                .and_then(|page| page.rows.first())
+                .map(|row| row.commit.id.clone())
+                .unwrap_or_default();
+            let main_name = match state.repository().map(|repo| &repo.head) {
+                Some(Head::Branch { name, .. }) => name.clone(),
+                Some(Head::Unborn { branch }) => branch.clone(),
+                _ => String::new(),
+            };
+            let mut branch_pairs: Vec<(String, String)> = vec![(main_name.clone(), head_sha)];
+            if let Some(repo) = state.repository() {
+                for branch in &repo.branches {
+                    if branch.kind == BranchKind::Local && branch.name != main_name {
+                        branch_pairs.push((branch.name.clone(), branch.commit.clone()));
+                    }
+                }
+            }
+            self.layout = Some(TreeLayout::build_with_branches(
+                state.pages(),
+                state.graph_state(),
+                &branch_pairs,
+            ));
             let head_id = state
                 .repository()
                 .and_then(|repo| head_commit_id(&repo.head))
@@ -292,12 +318,22 @@ fn canvas_screen(
         .layout
         .as_ref()
         .expect("layout built for non-empty history");
+    let generation = state.generation();
+    if cache.revealed_generation != Some(generation) {
+        cache.revealed_generation = Some(generation);
+        cache.inspector_revealed = false;
+    }
     let selected_id = state.selected_commit_id().map(ToOwned::to_owned);
+    let active_selected = if cache.inspector_revealed {
+        selected_id.clone()
+    } else {
+        None
+    };
     let head_id = state
         .repository()
         .and_then(|repo| head_commit_id(&repo.head))
         .map(ToOwned::to_owned);
-    let selected_position = selected_id
+    let selected_position = active_selected
         .as_deref()
         .and_then(|id| layout.node(id))
         .map(|node| node.position);
@@ -316,15 +352,23 @@ fn canvas_screen(
     let selected_screen =
         selected_position.map(|position| cache.canvas.camera.world_to_screen(position, viewport));
     let motion = motion_time(&ctx, 0.16);
-    let open_t = if selected_id.is_some() {
-        ctx.animate_bool_with_time(egui::Id::unique("albero-inspector-open"), true, motion)
+    let open_t = if active_selected.is_some() {
+        ctx.animate_bool_with_time(
+            egui::Id::unique("albero-inspector-open"),
+            true,
+            motion_time(&ctx, 0.22),
+        )
     } else {
         0.0
     };
 
-    let hud_rect = top_hud_overlay(&ctx, viewport, state, actions);
+    let hud_rect = top_hud_overlay(&ctx, viewport, state);
     let banner_rect = banners_overlay(&ctx, viewport, hud_rect, state, actions);
-    let inspector_rect = inspector_overlay(&ctx, viewport, state, actions, selected_screen, open_t);
+    let inspector_rect = if active_selected.is_some() {
+        inspector_overlay(&ctx, viewport, state, actions, selected_screen, open_t)
+    } else {
+        None
+    };
     let status_rect = status_hud_overlay(
         &ctx,
         viewport,
@@ -403,11 +447,13 @@ fn canvas_screen(
             ) {
                 CanvasClick::None => {}
                 CanvasClick::Select(commit_id) => {
+                    cache.inspector_revealed = true;
                     if state.select_commit(&commit_id) {
                         ctx.request_repaint();
                     }
                 }
                 CanvasClick::Focus(commit_id) => {
+                    cache.inspector_revealed = true;
                     let target = layout.node(&commit_id).map(|node| node.position);
                     if state.select_commit(&commit_id) {
                         ctx.request_repaint();
@@ -421,6 +467,7 @@ fn canvas_screen(
                     }
                 }
                 CanvasClick::Clear => {
+                    cache.inspector_revealed = false;
                     if state.clear_selection() {
                         ctx.request_repaint();
                     }
@@ -437,7 +484,7 @@ fn canvas_screen(
         true,
         motion_time(&ctx, 0.5),
     );
-    let current_selected = state.selected_commit_id().map(ToOwned::to_owned);
+    let current_selected = active_selected.clone();
     let time = ui.input(|input| input.time) as f32;
     tree_renderer::paint_scene(
         ui,
@@ -545,12 +592,7 @@ fn inspector_layout(viewport: Rect, selected_screen: Option<Pos2>) -> (Rect, Ins
     )
 }
 
-fn top_hud_overlay(
-    ctx: &egui::Context,
-    viewport: Rect,
-    state: &HistoryState,
-    actions: &mut Vec<UiAction>,
-) -> Rect {
+fn top_hud_overlay(ctx: &egui::Context, viewport: Rect, state: &HistoryState) -> Rect {
     let inner_max = (viewport.width() - CANVAS_MARGIN * 2.0 - 16.0).clamp(120.0, 560.0);
     let area = egui::Area::new(egui::Id::unique("albero-top-hud"))
         .order(egui::Order::Middle)
@@ -584,20 +626,6 @@ fn top_hud_overlay(
                                 .size(10.5)
                                 .color(SECONDARY),
                         );
-                        if ui
-                            .add_enabled(
-                                !state.is_loading(),
-                                egui::Button::new(
-                                    RichText::new("Refresh")
-                                        .monospace()
-                                        .size(10.0)
-                                        .color(SECONDARY),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            actions.push(UiAction::Refresh);
-                        }
                     });
                 });
         });
@@ -716,7 +744,7 @@ fn inspector_overlay(
         return None;
     }
     let (rect, dock) = inspector_layout(viewport, selected_screen);
-    let slide = (1.0 - open_t.clamp(0.0, 1.0)) * 10.0;
+    let slide = (1.0 - open_t.clamp(0.0, 1.0)) * 22.0;
     let position = match dock {
         InspectorDock::Left => rect.min + Vec2::new(-slide, 0.0),
         InspectorDock::Right => rect.min + Vec2::new(slide, 0.0),
@@ -1612,6 +1640,7 @@ mod tests {
                     name: "main".to_owned(),
                     commit: "M".to_owned(),
                 },
+                branches: Vec::new(),
             },
             page: PagePayload {
                 graph_page,

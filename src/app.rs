@@ -184,7 +184,6 @@ impl AlberoApp {
         }
         for action in actions {
             let request = match action {
-                UiAction::Refresh => self.state.refresh(),
                 UiAction::Retry => self.state.retry(),
                 UiAction::RestartHistory => self.state.restart_history(),
                 UiAction::LoadMore => self.state.request_next_page(),
