@@ -1,5 +1,7 @@
 mod app;
 mod git;
+mod history_state;
+mod loader;
 mod ui;
 
 use app::AlberoApp;

@@ -35,6 +35,12 @@ pub struct Commit {
     pub id: String,
     pub author_name: String,
     pub author_email: String,
+    /// Author timestamp in seconds since the Unix epoch.
+    pub author_timestamp: i64,
+    /// Committer name.
+    pub committer_name: String,
+    /// Committer email.
+    pub committer_email: String,
     /// Committer timestamp in seconds since the Unix epoch.
     pub timestamp: i64,
     pub message: String,
@@ -62,6 +68,11 @@ impl HistoryCursor {
 
     pub(super) fn token(&self) -> &str {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_token(token: impl Into<String>) -> Self {
+        Self(token.into())
     }
 }
 

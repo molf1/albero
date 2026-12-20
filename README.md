@@ -4,14 +4,14 @@ Albero visualizes the history of a Git repository as a living tree.
 
 ## Status
 
-M1: read-only local Git integration. Enter a path to a Git repository
-(worktree, `.git` directory, or bare repository) and open it to see its
-worktree/Git directory, HEAD state, local and remote branches, and latest
-commit. All Git access is read-only and limited to SHA-1 repositories.
+Read-only local Git history viewer. Albero automatically detects and opens
+the Git repository from the process working directory, then browses
+paginated commit history with a deterministic commit graph and inspects
+selected commits, changed files, and unified diffs. Use Refresh to reload
+the current HEAD snapshot.
 
-Commit history is exposed internally as bounded, cursor-based newest-first
-pages (maximum 200 commits per page); history UI and tree visualization are
-not implemented yet.
+All Git access is read-only and limited to SHA-1 repositories. Formatted
+patches, branch operations, and write actions are not implemented.
 
 ## Requirements
 
@@ -22,9 +22,20 @@ not implemented yet.
 
 ## Run
 
+From a Git repository directory:
+
 ```bash
-cargo run
+cd /path/to/repository
+albero
 ```
+
+Albero automatically detects the repository from the current working
+directory. Launching outside a repository displays the welcome screen. To
+inspect another repository, close Albero and relaunch it from that
+repository's directory.
+
+For local development, run `cargo run` from the Albero project directory or
+invoke the built binary from a repository directory.
 
 ## Checks
 
