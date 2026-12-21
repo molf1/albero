@@ -398,8 +398,11 @@ fn canvas_screen(
     if cache.canvas.advance(dt) {
         ctx.request_repaint();
     }
-    let selected_screen =
-        selected_position.map(|position| cache.canvas.camera.world_to_screen(position, viewport));
+    let inspector_screen = selected_id
+        .as_deref()
+        .and_then(|id| layout.node(id))
+        .map(|node| node.position)
+        .map(|position| cache.canvas.camera.world_to_screen(position, viewport));
     let motion = motion_time(&ctx, 0.16);
     let desired_inspector_open = cache.inspector_revealed && selected_id.is_some();
     let open_t = ctx.animate_bool_with_time(
@@ -426,20 +429,11 @@ fn canvas_screen(
         &mut cache.banner_error,
         &mut cache.banner_notice,
     );
-    let mut inspector_close = false;
     let inspector_rect = if open_t > 0.001 && state.selected_commit_id().is_some() {
-        let (rect, close) =
-            inspector_overlay(&ctx, viewport, state, actions, selected_screen, open_t);
-        inspector_close = close;
-        rect
+        inspector_overlay(&ctx, viewport, state, actions, inspector_screen, open_t)
     } else {
         None
     };
-    if inspector_close {
-        cache.inspector_revealed = false;
-        cache.pending_clear_selection = true;
-        ctx.request_repaint();
-    }
     if cache.pending_clear_selection && !cache.inspector_revealed && open_t <= 0.001 {
         cache.pending_clear_selection = false;
         if state.selected_commit_id().is_some() && state.clear_selection() {
@@ -895,9 +889,9 @@ fn inspector_overlay(
     actions: &mut Vec<UiAction>,
     selected_screen: Option<Pos2>,
     open_t: f32,
-) -> (Option<Rect>, bool) {
+) -> Option<Rect> {
     let Some(selected_id) = state.selected_commit_id().map(ToOwned::to_owned) else {
-        return (None, false);
+        return None;
     };
     let content_in = ctx.animate_bool_with_time(
         egui::Id::unique(("albero-inspector-content", selected_id.as_str())),
@@ -916,7 +910,6 @@ fn inspector_overlay(
     };
     let inner_width = (rect.width() - 20.0).max(120.0);
     let inner_height = (rect.height() - 16.0).max(80.0);
-    let mut close_requested = false;
     let area = egui::Area::new(egui::Id::unique("albero-inspector"))
         .order(egui::Order::Foreground)
         .fixed_pos(position)
@@ -932,15 +925,13 @@ fn inspector_overlay(
                     ui.multiply_opacity(content_in);
                     ui.set_min_size(Vec2::new(inner_width, inner_height));
                     ui.set_max_size(Vec2::new(inner_width, inner_height));
-                    if inspector_panel(ui, state, actions) {
-                        close_requested = true;
-                    }
+                    inspector_panel(ui, state, actions);
                 });
         });
-    (Some(area.response.rect), close_requested)
+    Some(area.response.rect)
 }
 
-fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) -> bool {
+fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
     let Some(commit_id) = state.selected_commit_id().map(ToOwned::to_owned) else {
         ui.add_space(8.0);
         let prompt = if state.commit_count() == 0 {
@@ -954,7 +945,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
                 .size(12.0)
                 .color(SECONDARY),
         );
-        return false;
+        return;
     };
 
     let (subject, author, timestamp, parent_ids, parent_index) = match state.selected_commit() {
@@ -975,34 +966,17 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
             commit.parent_ids.clone(),
             state.selected_parent_index(),
         ),
-        None => return false,
+        None => return,
     };
 
     ui.spacing_mut().item_spacing.y = 3.0;
-    let mut close_clicked = false;
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("commit {}", short_id(&commit_id)))
-                .monospace()
-                .strong()
-                .size(10.5)
-                .color(SECONDARY),
-        );
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("x").monospace().size(12.0).color(SECONDARY))
-                        .frame(false),
-                )
-                .clicked()
-            {
-                close_clicked = true;
-            }
-        });
-    });
-    if close_clicked {
-        return true;
-    }
+    ui.label(
+        RichText::new(format!("commit {}", short_id(&commit_id)))
+            .monospace()
+            .strong()
+            .size(10.5)
+            .color(SECONDARY),
+    );
     let subject = if subject.is_empty() {
         "(no commit message)".to_owned()
     } else {
@@ -1101,7 +1075,6 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
         Layout::top_down(egui::Align::Min),
         |ui| diff_panel(ui, state, actions),
     );
-    false
 }
 
 fn commit_details(ui: &mut Ui, commit: &Commit) {
