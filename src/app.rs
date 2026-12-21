@@ -116,29 +116,54 @@ impl AlberoApp {
                         let (rect, response) =
                             ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
                         let hot = response.hovered();
-                        let color = if hot { hot_color } else { idle };
+                        let hover = ui.ctx().animate_bool_with_time(
+                            egui::Id::unique(("albero-chrome-hover", minimize)),
+                            hot,
+                            ui::motion_time(ui.ctx(), 0.16),
+                        );
+                        let color = egui::Color32::from_rgb(
+                            (idle.r() as f32 + (hot_color.r() as f32 - idle.r() as f32) * hover)
+                                .round() as u8,
+                            (idle.g() as f32 + (hot_color.g() as f32 - idle.g() as f32) * hover)
+                                .round() as u8,
+                            (idle.b() as f32 + (hot_color.b() as f32 - idle.b() as f32) * hover)
+                                .round() as u8,
+                        );
                         let center = rect.center();
-                        let stroke = egui::Stroke::new(1.15, color);
+                        if hover > 0.01 {
+                            ui.painter().rect_filled(
+                                rect.shrink(2.0),
+                                4.0,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    255,
+                                    255,
+                                    255,
+                                    (hover * 12.0).round() as u8,
+                                ),
+                            );
+                        }
+                        let grow = 0.94 + 0.10 * hover;
+                        let stroke = egui::Stroke::new(1.15 + 0.15 * hover, color);
                         if minimize {
                             ui.painter().line_segment(
                                 [
-                                    egui::Pos2::new(center.x - 3.8, center.y + 0.8),
-                                    egui::Pos2::new(center.x + 3.8, center.y + 0.8),
+                                    egui::Pos2::new(center.x - 3.8 * grow, center.y + 0.8),
+                                    egui::Pos2::new(center.x + 3.8 * grow, center.y + 0.8),
                                 ],
                                 stroke,
                             );
                         } else {
                             ui.painter().line_segment(
                                 [
-                                    egui::Pos2::new(center.x - 3.6, center.y - 3.6),
-                                    egui::Pos2::new(center.x + 3.6, center.y + 3.6),
+                                    egui::Pos2::new(center.x - 3.6 * grow, center.y - 3.6 * grow),
+                                    egui::Pos2::new(center.x + 3.6 * grow, center.y + 3.6 * grow),
                                 ],
                                 stroke,
                             );
                             ui.painter().line_segment(
                                 [
-                                    egui::Pos2::new(center.x + 3.6, center.y - 3.6),
-                                    egui::Pos2::new(center.x - 3.6, center.y + 3.6),
+                                    egui::Pos2::new(center.x + 3.6 * grow, center.y - 3.6 * grow),
+                                    egui::Pos2::new(center.x - 3.6 * grow, center.y + 3.6 * grow),
                                 ],
                                 stroke,
                             );

@@ -996,12 +996,24 @@ impl GlyphGrid {
         self.counts = c;
     }
 
-    pub fn draw(&self, painter: &Painter, lod: &Lod, time: f32, reduced: bool) {
+    pub fn draw(&self, painter: &Painter, lod: &Lod, time: f32, reduced: bool, reveal: f32) {
+        let reveal = reveal.clamp(0.0, 1.0);
         for row in 0..self.rows {
             let cy0 = self.oy + (row as f32 + 0.5) * self.ch;
             for col in 0..self.cols {
                 let cell = self.cells[row * self.cols + col];
                 if cell.prio == 0 {
+                    continue;
+                }
+                let local = if reveal >= 0.999 {
+                    1.0
+                } else {
+                    let phase =
+                        0.08 + 0.58 * ((self.rows - 1 - row) as f32 / self.rows.max(1) as f32);
+                    let raw = ((reveal * 1.35 - phase) / 0.42).clamp(0.0, 1.0);
+                    raw * raw * (3.0 - 2.0 * raw)
+                };
+                if local <= 0.001 {
                     continue;
                 }
                 let cx0 = self.ox + (col as f32 + 0.5) * self.cw;
@@ -1021,12 +1033,31 @@ impl GlyphGrid {
                 }
                 let decor = lod.decor_t;
                 let far_j = 1.0 - decor;
-                let scale = 0.86 + 0.14 * decor;
                 let hk = (col as u64).wrapping_mul(0x9E37_79B9)
                     ^ (row as u64).wrapping_mul(0x85EB_CA6B)
                     ^ ((cell.glyph as u64) << 8);
+                let mut scale = 0.86 + 0.14 * decor;
+                let mut alpha = cell.alpha;
+                if !reduced {
+                    let pulse =
+                        ((time * (1.1 + hash_u(hk, 53) * 0.8) + hash_u(hk, 59) * 8.0).sin() * 0.5
+                            + 0.5)
+                            .clamp(0.0, 1.0);
+                    match cell.prio {
+                        PRIO_CANOPY => {
+                            alpha *= 0.86 + 0.14 * pulse;
+                        }
+                        PRIO_GROUND => {
+                            alpha *= 0.90 + 0.10 * pulse;
+                        }
+                        _ => {}
+                    }
+                }
+                scale *= 0.78 + 0.22 * local;
+                alpha *= local;
                 let jx = (hash_u(hk, 17) - 0.5) * self.cw * 0.30 * far_j;
-                let jy = (hash_u(hk, 29) - 0.5) * self.ch * 0.26 * far_j;
+                let jy = (hash_u(hk, 29) - 0.5) * self.ch * 0.26 * far_j
+                    + (1.0 - local) * self.ch * 0.18;
                 let thick = match cell.prio {
                     PRIO_CANOPY => 1.02 + 0.12 * decor,
                     PRIO_GROUND => 0.86 + 0.12 * decor,
@@ -1052,7 +1083,7 @@ impl GlyphGrid {
                     gh,
                     0.0,
                     cell.tone,
-                    cell.alpha,
+                    alpha,
                     thick,
                 );
             }

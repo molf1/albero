@@ -52,7 +52,10 @@ pub(crate) struct HistoryCache {
     layout: Option<TreeLayout>,
     decor: Option<decor::Decor>,
     inspector_revealed: bool,
+    pending_clear_selection: bool,
     revealed_generation: Option<u64>,
+    banner_error: Option<String>,
+    banner_notice: Option<String>,
     canvas: CanvasState,
     visible_branches: Vec<usize>,
     #[cfg(test)]
@@ -66,7 +69,10 @@ impl Default for HistoryCache {
             layout: None,
             decor: None,
             inspector_revealed: false,
+            pending_clear_selection: false,
             revealed_generation: None,
+            banner_error: None,
+            banner_notice: None,
             canvas: CanvasState::default(),
             visible_branches: Vec::new(),
             #[cfg(test)]
@@ -164,6 +170,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_visuals(visuals);
     ctx.all_styles_mut(|style| {
+        style.animation_time = 0.18;
         style
             .text_styles
             .insert(egui::TextStyle::Body, FontId::monospace(11.5));
@@ -251,7 +258,13 @@ fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
 
 fn welcome(ui: &mut Ui, state: &HistoryState) {
     ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.28).max(24.0));
+        let appear = ui.ctx().animate_bool_with_time(
+            egui::Id::unique("albero-welcome-in"),
+            true,
+            motion_time(ui.ctx(), 0.45),
+        );
+        ui.set_opacity(appear);
+        ui.add_space((ui.available_height() * 0.28).max(24.0) + (1.0 - appear) * 16.0);
         ui.label(
             RichText::new("albero~$")
                 .monospace()
@@ -297,7 +310,13 @@ fn welcome(ui: &mut Ui, state: &HistoryState) {
 
 fn loading_or_empty(ui: &mut Ui, state: &HistoryState) {
     ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.26).max(24.0));
+        let appear = ui.ctx().animate_bool_with_time(
+            egui::Id::unique("albero-loading-in"),
+            true,
+            motion_time(ui.ctx(), 0.4),
+        );
+        ui.set_opacity(appear);
+        ui.add_space((ui.available_height() * 0.26).max(24.0) + (1.0 - appear) * 12.0);
         if state.loading() == LoadingState::Initial {
             ui.add(egui::Spinner::new().size(16.0).color(MUTED));
             ui.add_space(8.0);
@@ -351,6 +370,7 @@ fn canvas_screen(
     if cache.revealed_generation != Some(generation) {
         cache.revealed_generation = Some(generation);
         cache.inspector_revealed = false;
+        cache.pending_clear_selection = false;
     }
     let selected_id = state.selected_commit_id().map(ToOwned::to_owned);
     let active_selected = if cache.inspector_revealed {
@@ -381,23 +401,56 @@ fn canvas_screen(
     let selected_screen =
         selected_position.map(|position| cache.canvas.camera.world_to_screen(position, viewport));
     let motion = motion_time(&ctx, 0.16);
-    let open_t = if active_selected.is_some() {
-        ctx.animate_bool_with_time(
-            egui::Id::unique("albero-inspector-open"),
-            true,
-            motion_time(&ctx, 0.22),
-        )
-    } else {
-        0.0
-    };
+    let desired_inspector_open = cache.inspector_revealed && selected_id.is_some();
+    let open_t = ctx.animate_bool_with_time(
+        egui::Id::unique("albero-inspector-open"),
+        desired_inspector_open,
+        motion_time(&ctx, 0.26),
+    );
+    if open_t > 0.001 && !desired_inspector_open {
+        ctx.request_repaint();
+    }
 
-    let hud_rect = top_hud_overlay(&ctx, viewport, state);
-    let banner_rect = banners_overlay(&ctx, viewport, hud_rect, state, actions);
-    let inspector_rect = if active_selected.is_some() {
-        inspector_overlay(&ctx, viewport, state, actions, selected_screen, open_t)
+    let hud_in = ctx.animate_bool_with_time(
+        egui::Id::unique("albero-top-hud-in"),
+        true,
+        motion_time(&ctx, 0.4),
+    );
+    let hud_rect = top_hud_overlay(&ctx, viewport, state, hud_in);
+    let banner_rect = banners_overlay(
+        &ctx,
+        viewport,
+        hud_rect,
+        state,
+        actions,
+        &mut cache.banner_error,
+        &mut cache.banner_notice,
+    );
+    let mut inspector_close = false;
+    let inspector_rect = if open_t > 0.001 && state.selected_commit_id().is_some() {
+        let (rect, close) =
+            inspector_overlay(&ctx, viewport, state, actions, selected_screen, open_t);
+        inspector_close = close;
+        rect
     } else {
         None
     };
+    if inspector_close {
+        cache.inspector_revealed = false;
+        cache.pending_clear_selection = true;
+        ctx.request_repaint();
+    }
+    if cache.pending_clear_selection && !cache.inspector_revealed && open_t <= 0.001 {
+        cache.pending_clear_selection = false;
+        if state.selected_commit_id().is_some() && state.clear_selection() {
+            ctx.request_repaint();
+        }
+    }
+    let status_in = ctx.animate_bool_with_time(
+        egui::Id::unique("albero-status-hud-in"),
+        true,
+        motion_time(&ctx, 0.4),
+    );
     let status_rect = status_hud_overlay(
         &ctx,
         viewport,
@@ -405,6 +458,7 @@ fn canvas_screen(
         state,
         actions,
         cache.canvas.camera.zoom,
+        status_in,
     );
     let mut overlays = Vec::with_capacity(4);
     overlays.push(hud_rect);
@@ -481,12 +535,14 @@ fn canvas_screen(
                 CanvasClick::None => {}
                 CanvasClick::Select(commit_id) => {
                     cache.inspector_revealed = true;
+                    cache.pending_clear_selection = false;
                     if state.select_commit(&commit_id) {
                         ctx.request_repaint();
                     }
                 }
                 CanvasClick::Focus(commit_id) => {
                     cache.inspector_revealed = true;
+                    cache.pending_clear_selection = false;
                     let target = layout.node(&commit_id).map(|node| node.position);
                     if state.select_commit(&commit_id) {
                         ctx.request_repaint();
@@ -495,15 +551,14 @@ fn canvas_screen(
                         let zoom = cache.canvas.camera.zoom.max(0.85);
                         cache
                             .canvas
-                            .focus_on(position, zoom, motion_time(&ctx, 0.22));
+                            .focus_on(position, zoom, motion_time(&ctx, 0.38));
                         ctx.request_repaint();
                     }
                 }
                 CanvasClick::Clear => {
                     cache.inspector_revealed = false;
-                    if state.clear_selection() {
-                        ctx.request_repaint();
-                    }
+                    cache.pending_clear_selection = state.selected_commit_id().is_some();
+                    ctx.request_repaint();
                 }
             }
         }
@@ -515,7 +570,7 @@ fn canvas_screen(
     let reveal = ctx.animate_bool_with_time(
         egui::Id::unique(("albero-tree-reveal", state.generation())),
         true,
-        motion_time(&ctx, 0.5),
+        motion_time(&ctx, 0.65),
     );
     let current_selected = active_selected.clone();
     let time = ui.input(|input| input.time) as f32;
@@ -549,7 +604,7 @@ fn canvas_screen(
     }
 }
 
-fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {
+pub(crate) fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {
     if ctx.global_style().animation_time <= 0.0 {
         0.0
     } else {
@@ -625,16 +680,18 @@ fn inspector_layout(viewport: Rect, selected_screen: Option<Pos2>) -> (Rect, Ins
     )
 }
 
-fn top_hud_overlay(ctx: &egui::Context, viewport: Rect, state: &HistoryState) -> Rect {
+fn top_hud_overlay(ctx: &egui::Context, viewport: Rect, state: &HistoryState, appear: f32) -> Rect {
+    let appear = appear.clamp(0.0, 1.0);
     let inner_max = (viewport.width() - CANVAS_MARGIN * 2.0 - 16.0).clamp(120.0, 560.0);
     let area = egui::Area::new(egui::Id::unique("albero-top-hud"))
         .order(egui::Order::Middle)
         .fixed_pos(Pos2::new(
             viewport.left() + CANVAS_MARGIN,
-            viewport.top() + CANVAS_MARGIN,
+            viewport.top() + CANVAS_MARGIN - (1.0 - appear) * 12.0,
         ))
         .constrain(false)
         .show(ctx, |ui| {
+            ui.set_opacity(appear);
             egui::Frame::default()
                 .fill(HUD_BG)
                 .stroke(Stroke::new(1.0, HUD_BORDER))
@@ -671,21 +728,69 @@ fn banners_overlay(
     hud_rect: Rect,
     state: &mut HistoryState,
     actions: &mut Vec<UiAction>,
+    last_error: &mut Option<String>,
+    last_notice: &mut Option<String>,
 ) -> Option<Rect> {
-    if state.error().is_none() && state.notice().is_none() {
+    let live_error = state.error().map(|error| error.message.clone());
+    let live_notice = state.notice().map(ToOwned::to_owned);
+    let live = live_error.is_some() || live_notice.is_some();
+    if live_error.is_some() {
+        *last_error = live_error;
+    }
+    if live_notice.is_some() {
+        *last_notice = live_notice;
+    }
+    let open_t = ctx.animate_bool_with_time(
+        egui::Id::unique("albero-banners-open"),
+        live,
+        motion_time(ctx, 0.26),
+    );
+    if open_t <= 0.001 {
+        if !live {
+            *last_error = None;
+            *last_notice = None;
+        }
         return None;
     }
-    let top = (hud_rect.bottom() + 8.0).min((viewport.bottom() - 48.0).max(viewport.top()));
+    let eased = open_t.clamp(0.0, 1.0);
+    let top = (hud_rect.bottom() + 8.0).min((viewport.bottom() - 48.0).max(viewport.top()))
+        - (1.0 - eased) * 10.0;
     let max_width = (viewport.width() - CANVAS_MARGIN * 2.0).clamp(160.0, 620.0);
     let area = egui::Area::new(egui::Id::unique("albero-banners"))
         .order(egui::Order::Middle)
         .fixed_pos(Pos2::new(viewport.left() + CANVAS_MARGIN, top))
         .constrain(false)
         .show(ctx, |ui| {
+            ui.set_opacity(eased);
             ui.set_max_width(max_width);
-            banners(ui, state, actions);
+            if live {
+                banners(ui, state, actions);
+            } else {
+                static_banners(ui, last_error.as_deref(), last_notice.as_deref());
+            }
         });
     Some(area.response.rect)
+}
+
+fn static_banners(ui: &mut Ui, error: Option<&str>, notice: Option<&str>) {
+    if let Some(message) = error {
+        egui::Frame::default()
+            .fill(ERROR_BG)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.label(RichText::new(message).monospace().size(11.5).color(ERROR));
+            });
+        ui.add_space(4.0);
+    }
+    if let Some(message) = notice {
+        egui::Frame::default()
+            .fill(NOTICE_BG)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.label(RichText::new(message).monospace().size(11.5).color(NOTICE));
+            });
+        ui.add_space(4.0);
+    }
 }
 
 fn status_hud_overlay(
@@ -695,8 +800,24 @@ fn status_hud_overlay(
     state: &HistoryState,
     actions: &mut Vec<UiAction>,
     zoom: f32,
+    appear: f32,
 ) -> Rect {
-    let (align, offset) = match inspector_rect {
+    let appear = appear.clamp(0.0, 1.0);
+    let status_tag = if state.loading() == LoadingState::More {
+        "loading-more"
+    } else if state.error().is_some() {
+        "paused"
+    } else if state.end_of_history() {
+        "end"
+    } else {
+        "more"
+    };
+    let content_in = ctx.animate_bool_with_time(
+        egui::Id::unique(("albero-status-content", status_tag)),
+        true,
+        motion_time(ctx, 0.22),
+    );
+    let (align, mut offset) = match inspector_rect {
         Some(rect) if rect.left() < viewport.left() + 40.0 => (
             Align2::RIGHT_BOTTOM,
             Vec2::new(-CANVAS_MARGIN, -CANVAS_MARGIN),
@@ -707,11 +828,13 @@ fn status_hud_overlay(
         ),
         None => (Align2::CENTER_BOTTOM, Vec2::new(0.0, -CANVAS_MARGIN)),
     };
+    offset.y += (1.0 - appear) * 10.0;
     let area = egui::Area::new(egui::Id::unique("albero-status-hud"))
         .order(egui::Order::Middle)
         .anchor(align, offset)
         .constrain(false)
         .show(ctx, |ui| {
+            ui.set_opacity(appear * (0.55 + 0.45 * content_in));
             egui::Frame::default()
                 .fill(HUD_BG)
                 .stroke(Stroke::new(1.0, HUD_BORDER))
@@ -772,38 +895,52 @@ fn inspector_overlay(
     actions: &mut Vec<UiAction>,
     selected_screen: Option<Pos2>,
     open_t: f32,
-) -> Option<Rect> {
-    if state.selected_commit_id().is_none() {
-        return None;
-    }
+) -> (Option<Rect>, bool) {
+    let Some(selected_id) = state.selected_commit_id().map(ToOwned::to_owned) else {
+        return (None, false);
+    };
+    let content_in = ctx.animate_bool_with_time(
+        egui::Id::unique(("albero-inspector-content", selected_id.as_str())),
+        true,
+        motion_time(ctx, 0.2),
+    );
     let (rect, dock) = inspector_layout(viewport, selected_screen);
-    let slide = (1.0 - open_t.clamp(0.0, 1.0)) * 22.0;
+    let eased = {
+        let t = open_t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let slide = (1.0 - eased) * 26.0;
     let position = match dock {
         InspectorDock::Left => rect.min + Vec2::new(-slide, 0.0),
         InspectorDock::Right => rect.min + Vec2::new(slide, 0.0),
     };
     let inner_width = (rect.width() - 20.0).max(120.0);
     let inner_height = (rect.height() - 16.0).max(80.0);
+    let mut close_requested = false;
     let area = egui::Area::new(egui::Id::unique("albero-inspector"))
         .order(egui::Order::Foreground)
         .fixed_pos(position)
         .constrain(false)
         .show(ctx, |ui| {
+            ui.set_opacity(open_t.clamp(0.0, 1.0));
             egui::Frame::default()
                 .fill(INSPECTOR_BG)
                 .stroke(Stroke::new(1.0, INSPECTOR_BORDER))
                 .corner_radius(6)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
+                    ui.multiply_opacity(content_in);
                     ui.set_min_size(Vec2::new(inner_width, inner_height));
                     ui.set_max_size(Vec2::new(inner_width, inner_height));
-                    inspector_panel(ui, state, actions);
+                    if inspector_panel(ui, state, actions) {
+                        close_requested = true;
+                    }
                 });
         });
-    Some(area.response.rect)
+    (Some(area.response.rect), close_requested)
 }
 
-fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
+fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) -> bool {
     let Some(commit_id) = state.selected_commit_id().map(ToOwned::to_owned) else {
         ui.add_space(8.0);
         let prompt = if state.commit_count() == 0 {
@@ -817,7 +954,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
                 .size(12.0)
                 .color(SECONDARY),
         );
-        return;
+        return false;
     };
 
     let (subject, author, timestamp, parent_ids, parent_index) = match state.selected_commit() {
@@ -838,7 +975,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
             commit.parent_ids.clone(),
             state.selected_parent_index(),
         ),
-        None => return,
+        None => return false,
     };
 
     ui.spacing_mut().item_spacing.y = 3.0;
@@ -864,8 +1001,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
         });
     });
     if close_clicked {
-        state.clear_selection();
-        return;
+        return true;
     }
     let subject = if subject.is_empty() {
         "(no commit message)".to_owned()
@@ -965,6 +1101,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
         Layout::top_down(egui::Align::Min),
         |ui| diff_panel(ui, state, actions),
     );
+    false
 }
 
 fn commit_details(ui: &mut Ui, commit: &Commit) {
@@ -1076,14 +1213,18 @@ fn changed_files_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<
                 let selected = selected_path.as_deref() == Some(file.path.as_slice());
                 let hovered = response.hovered();
                 let painter = ui.painter().with_clip_rect(rect);
-                let alpha: f32 = if selected {
-                    0.11
-                } else if hovered {
-                    0.035
-                } else {
-                    0.0
-                };
-                if alpha > 0.0 {
+                let sel_t = ui.ctx().animate_bool_with_time(
+                    egui::Id::unique(("albero-file-sel", &file.path)),
+                    selected,
+                    motion_time(ui.ctx(), 0.18),
+                );
+                let hov_t = ui.ctx().animate_bool_with_time(
+                    egui::Id::unique(("albero-file-hov", &file.path)),
+                    hovered,
+                    motion_time(ui.ctx(), 0.14),
+                );
+                let alpha = 0.11 * sel_t + 0.035 * hov_t * (1.0 - sel_t * 0.7);
+                if alpha > 0.001 {
                     painter.rect_filled(
                         rect,
                         0.0,
@@ -1234,7 +1375,20 @@ fn diff_panel(ui: &mut Ui, state: &HistoryState, actions: &mut Vec<UiAction>) {
         });
         return;
     };
-    render_file_diff(ui, diff);
+    let appear = ui.ctx().animate_bool_with_time(
+        egui::Id::unique((
+            "albero-diff-in",
+            diff.commit_id.as_str(),
+            diff.parent_index,
+            &diff.path,
+        )),
+        true,
+        motion_time(ui.ctx(), 0.2),
+    );
+    ui.scope(|ui| {
+        ui.multiply_opacity(appear);
+        render_file_diff(ui, diff);
+    });
 }
 
 fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {

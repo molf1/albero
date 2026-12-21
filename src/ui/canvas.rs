@@ -180,7 +180,7 @@ impl CanvasState {
                 self.zoom_goal = None;
             } else {
                 let world_at_anchor = self.camera.screen_to_world(anchor, viewport);
-                let alpha = 1.0 - (-dt * 18.0).exp();
+                let alpha = 1.0 - (-dt * 11.5).exp();
                 self.camera.zoom += diff * alpha;
                 let center = viewport.center();
                 self.camera.center = TreePoint {
@@ -191,7 +191,7 @@ impl CanvasState {
             }
         }
         if let Some(target) = self.pan_target {
-            let alpha = 1.0 - (-dt.max(0.001) * 24.0).exp();
+            let alpha = 1.0 - (-dt.max(0.001) * 15.0).exp();
             let old = self.camera.center;
             let next = TreePoint {
                 x: old.x + (target.x - old.x) * alpha,
@@ -210,12 +210,12 @@ impl CanvasState {
             }
             return true;
         }
-        if self.pan_velocity.length() > 0.9 {
-            let decay = (-dt * 5.5).exp();
+        if self.pan_velocity.length() > 0.35 {
+            let decay = (-dt * 3.8).exp();
             let delta = self.pan_velocity * dt;
             self.camera.pan_screen(delta);
             self.pan_velocity *= decay;
-            if self.pan_velocity.length() <= 0.9 {
+            if self.pan_velocity.length() <= 0.35 {
                 self.pan_velocity = Vec2::ZERO;
             }
             return true;
@@ -228,7 +228,7 @@ impl CanvasState {
         };
         animation.elapsed += dt.max(0.0);
         let progress = (animation.elapsed / animation.duration).clamp(0.0, 1.0);
-        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let eased = progress * progress * progress * (progress * (progress * 6.0 - 15.0) + 10.0);
         self.camera = CanvasCamera {
             center: TreePoint {
                 x: animation.from.center.x
@@ -253,7 +253,7 @@ impl CanvasState {
         self.animation.is_some()
             || self.zoom_goal.is_some()
             || self.pan_target.is_some()
-            || self.pan_velocity.length() > 0.9
+            || self.pan_velocity.length() > 0.35
     }
 
     #[allow(dead_code)]

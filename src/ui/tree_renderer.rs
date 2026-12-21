@@ -47,6 +47,7 @@ pub(crate) fn paint_scene(
         selected_commit_id,
         head_commit_id,
         hovered_commit_id,
+        reveal,
         time,
         motion_time <= 0.001,
     );

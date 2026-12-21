@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use eframe::egui::{Color32, FontId, Id, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use super::geom::GP;
 use super::glyph::{CELL_H, CELL_W, Glyph, GlyphGrid};
@@ -19,6 +19,14 @@ fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a8(a))
 }
 
+fn anim_secs(ctx: &eframe::egui::Context, seconds: f32) -> f32 {
+    if ctx.global_style().animation_time <= 0.0 {
+        0.0
+    } else {
+        seconds
+    }
+}
+
 pub(crate) fn paint(
     painter: &Painter,
     layout: &TreeLayout,
@@ -27,11 +35,17 @@ pub(crate) fn paint(
     selected_id: Option<&str>,
     head_id: Option<&str>,
     hovered_id: Option<&str>,
+    reveal: f32,
     time: f32,
     reduced: bool,
 ) {
     let Some(scene) = layout.bonsai.as_ref() else {
         return;
+    };
+    let reveal = reveal.clamp(0.0, 1.0);
+    let marker_reveal = {
+        let t = ((reveal - 0.10) / 0.90).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     };
     let (min_x, min_y, max_x, max_y) = scene.bounds;
     let bw = (max_x - min_x).max(1.0);
@@ -44,7 +58,7 @@ pub(crate) fn paint(
     let cam_c = GP::new(camera.center.x, camera.center.y);
     let mut grid = GlyphGrid::default();
     grid.build(scene, cam_c, camera.zoom, viewport, time, &lod);
-    grid.draw(painter, &lod, time, reduced);
+    grid.draw(painter, &lod, time, reduced, reveal);
 
     let to_screen = |p: GP| -> Pos2 {
         camera.world_to_screen(
@@ -84,7 +98,7 @@ pub(crate) fn paint(
         let c1 = a + d * 0.34 + bow;
         let c2 = a + d * 0.68 + bow * 0.82;
         let tone = 0.66 + 0.10 * close;
-        let alpha = 0.40 + 0.30 * close;
+        let alpha = (0.40 + 0.30 * close) * reveal;
         let steps = ((len * 1.05) / (CELL_W * 1.65)).clamp(6.0, 30.0) as usize;
         let mut prev = a;
         for i in 1..steps {
@@ -141,13 +155,20 @@ pub(crate) fn paint(
         if !viewport.expand(34.0).contains(s) {
             continue;
         }
-        let sel_scale = if selected {
-            1.30
-        } else if hovered {
-            1.14
-        } else {
-            1.0
-        };
+        if marker_reveal <= 0.001 {
+            continue;
+        }
+        let hover_t = painter.ctx().animate_bool_with_time(
+            Id::unique(("albero-node-hover", node.commit_id.as_str())),
+            hovered,
+            anim_secs(painter.ctx(), 0.16),
+        );
+        let select_t = painter.ctx().animate_bool_with_time(
+            Id::unique(("albero-node-select", node.commit_id.as_str())),
+            selected,
+            anim_secs(painter.ctx(), 0.22),
+        );
+        let sel_scale = 1.0 + 0.30 * select_t + 0.14 * hover_t;
         let scale = if selected { 1.0 } else { zscale };
         let zoom_scale = 0.92 + 0.18 * lod.marker_t + 0.30 * close;
         let base_r = match c.kind {
@@ -155,11 +176,12 @@ pub(crate) fn paint(
             Kind::Root => 4.2,
             Kind::Normal => 3.9,
         };
-        let r = base_r * zoom_scale * sel_scale * scale;
+        let r = base_r * zoom_scale * sel_scale * scale * (0.55 + 0.45 * marker_reveal);
         let halo = (2.2 + 0.6 * lod.marker_t + 0.8 * close + if head { 1.5 } else { 0.0 })
             * (0.95 + 0.05 * sel_scale)
             * (1.0 + 0.18 * close)
-            * scale;
+            * scale
+            * (0.6 + 0.4 * marker_reveal);
         let base_col = if selected {
             Color32::from_rgb(255, 254, 246)
         } else if head {
@@ -176,12 +198,13 @@ pub(crate) fn paint(
         } else {
             0.88 + 0.10 * lod.marker_t
         };
+        let marker_a = marker_a * marker_reveal;
         let col = with_alpha(base_col, marker_a);
         let hole = Color32::from_rgba_unmultiplied(6, 8, 7, a8(0.97 * marker_a));
         painter.circle_filled(
             s,
             r + halo,
-            Color32::from_rgba_unmultiplied(5, 7, 6, a8(0.90)),
+            Color32::from_rgba_unmultiplied(5, 7, 6, a8(0.90 * marker_reveal)),
         );
         let diamond = |rad: f32| {
             vec![
@@ -229,21 +252,27 @@ pub(crate) fn paint(
             painter.circle_stroke(
                 s,
                 r + 5.2 + pulse * 0.6,
-                Stroke::new(1.2, with_alpha(INK, 0.84 + 0.12 * pulse)),
+                Stroke::new(
+                    1.2,
+                    with_alpha(INK, (0.84 + 0.12 * pulse) * select_t * marker_reveal),
+                ),
             );
         }
         if hovered && !selected {
             painter.circle_stroke(
                 s,
                 r + 4.4 + pulse * 0.45,
-                Stroke::new(1.0, with_alpha(TEXT, 0.70)),
+                Stroke::new(1.0, with_alpha(TEXT, 0.70 * hover_t * marker_reveal)),
             );
         }
         if head && !far {
             painter.circle_stroke(
                 s,
                 r + 5.0 + pulse * 0.55 * (0.4 + 0.6 * close),
-                Stroke::new(1.1, with_alpha(INK, 0.72 + 0.10 * close + 0.08 * pulse)),
+                Stroke::new(
+                    1.1,
+                    with_alpha(INK, (0.72 + 0.10 * close + 0.08 * pulse) * marker_reveal),
+                ),
             );
         }
         if head {
@@ -263,19 +292,30 @@ pub(crate) fn paint(
             let g = painter.layout_no_wrap(
                 "HEAD".to_owned(),
                 FontId::monospace(9.2),
-                with_alpha(INK, 0.9),
+                with_alpha(INK, 0.9 * marker_reveal),
             );
-            let g2 = painter.layout_no_wrap(label, FontId::monospace(8.2), with_alpha(MUTED, 0.9));
+            let g2 = painter.layout_no_wrap(
+                label,
+                FontId::monospace(8.2),
+                with_alpha(MUTED, 0.9 * marker_reveal),
+            );
             let w = g.size().x.max(g2.size().x) + 12.0;
             let h = g.size().y + g2.size().y + 3.0;
             let bx = (s.x + r + 10.0).min(viewport.right() - 12.0 - w);
-            let by = s.y - h * 0.5 - 1.0;
+            let by = s.y - h * 0.5 - 1.0 + (1.0 - marker_reveal) * 4.0;
             let bg = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(w, h));
-            painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(8, 11, 9, 214));
+            painter.rect_filled(
+                bg,
+                4.0,
+                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.84 * marker_reveal)),
+            );
             painter.rect_stroke(
                 bg,
                 4.0,
-                Stroke::new(1.0, with_alpha(Color32::from_rgb(66, 81, 72), 0.9)),
+                Stroke::new(
+                    1.0,
+                    with_alpha(Color32::from_rgb(66, 81, 72), 0.9 * marker_reveal),
+                ),
                 eframe::egui::StrokeKind::Inside,
             );
             let g1h = g.size().y;
@@ -290,7 +330,7 @@ pub(crate) fn paint(
             let g = painter.layout_no_wrap(
                 node.commit_id.clone(),
                 FontId::monospace(8.4),
-                with_alpha(INK, 0.92 * close),
+                with_alpha(INK, 0.92 * close * marker_reveal),
             );
             let size = g.size();
             let bw = size.x + 10.0;
@@ -301,24 +341,27 @@ pub(crate) fn paint(
             painter.rect_filled(
                 bg,
                 4.0,
-                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.92 * close)),
+                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.92 * close * marker_reveal)),
             );
             painter.rect_stroke(
                 bg,
                 4.0,
-                Stroke::new(1.0, with_alpha(Color32::from_rgb(72, 88, 78), close)),
+                Stroke::new(
+                    1.0,
+                    with_alpha(Color32::from_rgb(72, 88, 78), close * marker_reveal),
+                ),
                 eframe::egui::StrokeKind::Inside,
             );
             painter.galley(
                 Pos2::new(bx + 5.0, by + 2.0),
                 g,
-                with_alpha(INK, 0.92 * close),
+                with_alpha(INK, 0.92 * close * marker_reveal),
             );
         }
     }
 
     // Branch labels attached to actual reference tip commits.
-    if layout.nodes.len() <= 160 {
+    if layout.nodes.len() <= 160 && marker_reveal > 0.001 {
         let mut placed: Vec<Rect> = Vec::new();
         let font_size = 9.1 + 1.1 * close;
         for lbl in &scene.branch_labels {
@@ -336,7 +379,7 @@ pub(crate) fn paint(
                 } else {
                     crate::ui::bonsai::render::mix_color(MUTED, TEXT, 0.4 + 0.3 * close)
                 },
-                0.95,
+                0.95 * marker_reveal,
             );
             let galley =
                 painter.layout_no_wrap(lbl.name.clone(), FontId::monospace(font_size), col);
@@ -351,8 +394,9 @@ pub(crate) fn paint(
                 (viewport.right() - 8.0 - size.x).max(viewport.left() + 8.0),
             );
             let mut chosen = None;
+            let label_dy = (1.0 - marker_reveal) * 5.0;
             for dy in [0.0f32, -16.0, 16.0, -32.0, 32.0] {
-                let lp = Pos2::new(x, s.y + 3.0 - size.y * 0.5 + dy);
+                let lp = Pos2::new(x, s.y + 3.0 - size.y * 0.5 + dy + label_dy);
                 let bg = Rect::from_min_size(lp, size).expand2(Vec2::new(5.0, 2.6));
                 if !placed.iter().any(|r| r.intersects(bg.expand(2.0))) {
                     chosen = Some((lp, bg));
@@ -365,13 +409,23 @@ pub(crate) fn paint(
             placed.push(bg);
             painter.line_segment(
                 [s, Pos2::new(bg.left(), bg.center().y)],
-                Stroke::new(0.8, with_alpha(Color32::from_rgb(128, 139, 131), 0.38)),
+                Stroke::new(
+                    0.8,
+                    with_alpha(Color32::from_rgb(128, 139, 131), 0.38 * marker_reveal),
+                ),
             );
-            painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(8, 11, 9, 224));
+            painter.rect_filled(
+                bg,
+                4.0,
+                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.88 * marker_reveal)),
+            );
             painter.rect_stroke(
                 bg,
                 4.0,
-                Stroke::new(0.9, with_alpha(Color32::from_rgb(54, 66, 58), 0.72)),
+                Stroke::new(
+                    0.9,
+                    with_alpha(Color32::from_rgb(54, 66, 58), 0.72 * marker_reveal),
+                ),
                 eframe::egui::StrokeKind::Inside,
             );
             painter.galley(lp, galley, col);
