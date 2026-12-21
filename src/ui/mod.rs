@@ -57,6 +57,7 @@ pub(crate) struct HistoryCache {
     banner_error: Option<String>,
     banner_notice: Option<String>,
     inspector_motion: InspectorMotion,
+    diff_motion: InspectorMotion,
     canvas: CanvasState,
     visible_branches: Vec<usize>,
     #[cfg(test)]
@@ -75,6 +76,7 @@ impl Default for HistoryCache {
             banner_error: None,
             banner_notice: None,
             inspector_motion: InspectorMotion::default(),
+            diff_motion: InspectorMotion::default(),
             canvas: CanvasState::default(),
             visible_branches: Vec::new(),
             #[cfg(test)]
@@ -374,6 +376,7 @@ fn canvas_screen(
         cache.inspector_revealed = false;
         cache.pending_clear_selection = false;
         cache.inspector_motion.reset();
+        cache.diff_motion.reset();
     }
     let selected_id = state.selected_commit_id().map(ToOwned::to_owned);
     let active_selected = if cache.inspector_revealed {
@@ -435,7 +438,7 @@ fn canvas_screen(
         &mut cache.banner_error,
         &mut cache.banner_notice,
     );
-    let inspector_rect = if open_t > 0.001 && state.selected_commit_id().is_some() {
+    let inspector_rects = if open_t > 0.001 && state.selected_commit_id().is_some() {
         inspector_overlay(
             &ctx,
             viewport,
@@ -445,16 +448,20 @@ fn canvas_screen(
             open_t,
             dt,
             &mut cache.inspector_motion,
+            &mut cache.diff_motion,
         )
     } else {
         if open_t <= 0.001 {
             cache.inspector_motion.reset();
+            cache.diff_motion.reset();
         }
         None
     };
+    let inspector_rect = inspector_rects.map(|(panel, _)| panel);
     if cache.pending_clear_selection && !cache.inspector_revealed && open_t <= 0.001 {
         cache.pending_clear_selection = false;
         cache.inspector_motion.reset();
+        cache.diff_motion.reset();
         if state.selected_commit_id().is_some() && state.clear_selection() {
             ctx.request_repaint();
         }
@@ -473,14 +480,15 @@ fn canvas_screen(
         cache.canvas.camera.zoom,
         status_in,
     );
-    let mut overlays = Vec::with_capacity(4);
+    let mut overlays = Vec::with_capacity(5);
     overlays.push(hud_rect);
     if let Some(rect) = banner_rect {
         overlays.push(rect);
     }
     overlays.push(status_rect);
-    if let Some(rect) = inspector_rect {
-        overlays.push(rect);
+    if let Some((panel, diff)) = inspector_rects {
+        overlays.push(panel);
+        overlays.push(diff);
     }
 
     let (canvas_rect, response) =
@@ -949,7 +957,8 @@ fn inspector_overlay(
     open_t: f32,
     dt: f32,
     motion: &mut InspectorMotion,
-) -> Option<Rect> {
+    diff_motion: &mut InspectorMotion,
+) -> Option<(Rect, Rect)> {
     let Some(selected_id) = state.selected_commit_id().map(ToOwned::to_owned) else {
         return None;
     };
@@ -965,15 +974,45 @@ fn inspector_overlay(
         t * t * (3.0 - 2.0 * t)
     };
     let slide = (1.0 - eased) * 26.0;
-    let position = match dock {
-        InspectorDock::Left => Pos2::new(animated_x - slide, rect.top()),
-        InspectorDock::Right => Pos2::new(animated_x + slide, rect.top()),
+    let slide_dx = match dock {
+        InspectorDock::Left => -slide,
+        InspectorDock::Right => slide,
     };
+    let total_h = rect.height().max(200.0);
+    let top_h = (total_h * 0.46)
+        .max(140.0)
+        .min((total_h - 80.0).max(80.0))
+        .min(total_h);
+    let gap = 2.0_f32.min((total_h - top_h).max(0.0));
+    let diff_h = (total_h - top_h - gap).max(0.0);
+    let max_diff_w = (viewport.width() - CANVAS_MARGIN * 2.0).max(rect.width());
+    let max_wide = (viewport.width() * 0.84)
+        .max(rect.width() + 140.0)
+        .min(max_diff_w)
+        .max(rect.width());
+    let desired_diff_w = if state.selected_file_path().is_some() {
+        state
+            .diff()
+            .map(|diff| diff_needed_width(ctx, diff, rect.width(), max_wide))
+            .unwrap_or(rect.width())
+    } else {
+        rect.width()
+    };
+    let diff_width = diff_motion
+        .advance(desired_diff_w, dt, ctx)
+        .clamp(rect.width(), max_diff_w);
+    let top_pos = Pos2::new(animated_x + slide_dx, rect.top());
+    let diff_base_x = match dock {
+        InspectorDock::Left => animated_x,
+        InspectorDock::Right => animated_x + rect.width() - diff_width,
+    };
+    let diff_pos = Pos2::new(diff_base_x + slide_dx, rect.top() + top_h + gap);
+
     let inner_width = (rect.width() - 20.0).max(120.0);
-    let inner_height = (rect.height() - 16.0).max(80.0);
-    let area = egui::Area::new(egui::Id::unique("albero-inspector"))
+    let inner_height = (top_h - 16.0).max(60.0);
+    let top_area = egui::Area::new(egui::Id::unique("albero-inspector"))
         .order(egui::Order::Foreground)
-        .fixed_pos(position)
+        .fixed_pos(top_pos)
         .constrain(false)
         .show(ctx, |ui| {
             ui.set_opacity(open_t.clamp(0.0, 1.0));
@@ -989,7 +1028,28 @@ fn inspector_overlay(
                     inspector_panel(ui, state, actions);
                 });
         });
-    Some(area.response.rect)
+
+    let diff_inner_w = (diff_width - 20.0).max(120.0);
+    let diff_inner_h = (diff_h - 16.0).max(50.0);
+    let diff_area = egui::Area::new(egui::Id::unique("albero-diff-panel"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(diff_pos)
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_opacity(open_t.clamp(0.0, 1.0));
+            egui::Frame::default()
+                .fill(INSPECTOR_BG)
+                .stroke(Stroke::new(1.0, INSPECTOR_BORDER))
+                .corner_radius(6)
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.multiply_opacity(content_in);
+                    ui.set_min_size(Vec2::new(diff_inner_w, diff_inner_h));
+                    ui.set_max_size(Vec2::new(diff_inner_w, diff_inner_h));
+                    diff_panel(ui, state, actions);
+                });
+        });
+    Some((top_area.response.rect, diff_area.response.rect))
 }
 
 fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
@@ -1119,22 +1179,11 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
 
     ui.add_space(2.0);
     section_title(ui, "Changed files");
-    let remaining = ui.available_height().max(0.0);
-    let files_height = (remaining * 0.34)
-        .clamp(30.0, 150.0)
-        .min((remaining - 24.0).max(20.0));
+    let files_height = ui.available_height().max(24.0);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), files_height),
         Layout::top_down(egui::Align::Min),
         |ui| changed_files_panel(ui, state, actions),
-    );
-    ui.add_space(2.0);
-    ui.separator();
-    let diff_height = ui.available_height().max(24.0);
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), diff_height),
-        Layout::top_down(egui::Align::Min),
-        |ui| diff_panel(ui, state, actions),
     );
 }
 
@@ -1467,6 +1516,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                 );
                 return;
             }
+            let digits = diff_gutter_digits(text);
             egui::ScrollArea::both()
                 .id_salt("diff-scroll")
                 .auto_shrink([false, false])
@@ -1487,7 +1537,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                         );
                         for line in &hunk.lines {
                             ui.label(
-                                RichText::new(format_diff_line(line))
+                                RichText::new(format_diff_line(line, digits))
                                     .monospace()
                                     .size(10.5)
                                     .color(diff_line_color(line.kind)),
@@ -1541,6 +1591,59 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
             );
         }
     }
+}
+
+fn diff_gutter_digits(text: &crate::git::TextDiff) -> usize {
+    let mut digits = 2usize;
+    for hunk in &text.hunks {
+        for line in &hunk.lines {
+            for number in [line.old_line, line.new_line].into_iter().flatten() {
+                digits = digits.max(number.to_string().len());
+            }
+        }
+    }
+    digits
+}
+
+fn diff_needed_width(ctx: &egui::Context, diff: &FileDiff, base: f32, max: f32) -> f32 {
+    let DiffContent::Text(text) = &diff.content else {
+        return base;
+    };
+    let digits = diff_gutter_digits(text);
+    let mut widest = String::new();
+    let mut widest_weight = 0.0f32;
+    let mut consider = |candidate: String| {
+        let weight: f32 = candidate
+            .chars()
+            .map(|ch| if ch.is_ascii() { 1.0 } else { 1.7 })
+            .sum();
+        if weight > widest_weight {
+            widest_weight = weight;
+            widest = candidate;
+        }
+    };
+    for hunk in &text.hunks {
+        consider(format_hunk_header(
+            hunk.old_start,
+            hunk.old_lines,
+            hunk.new_start,
+            hunk.new_lines,
+        ));
+        for line in &hunk.lines {
+            consider(format_diff_line(line, digits));
+            if !line.has_newline {
+                consider("\\ No newline at end of file".to_owned());
+            }
+        }
+    }
+    if widest_weight <= 0.0 {
+        return base;
+    }
+    let font = FontId::monospace(10.5);
+    let measured =
+        ctx.fonts_mut(|fonts| fonts.layout_no_wrap(widest, font, Color32::WHITE).size().x);
+    let needed = measured + 20.0 + 18.0 + 8.0;
+    needed.clamp(base, max)
 }
 
 fn diff_meta(diff: &FileDiff) -> String {
@@ -1597,21 +1700,49 @@ fn format_hunk_header(old_start: u32, old_lines: u32, new_start: u32, new_lines:
     )
 }
 
-fn format_diff_line(line: &DiffLine) -> String {
-    let old_col = line
-        .old_line
-        .map(|number| format!("{number:>4}"))
-        .unwrap_or_else(|| "    ".to_owned());
-    let new_col = line
-        .new_line
-        .map(|number| format!("{number:>4}"))
-        .unwrap_or_else(|| "    ".to_owned());
+fn sanitize_diff_content(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut col = 0usize;
+    for ch in content.chars() {
+        match ch {
+            '\t' => {
+                let spaces = 4 - (col % 4);
+                for _ in 0..spaces {
+                    out.push(' ');
+                }
+                col += spaces;
+            }
+            '\r' | '\u{feff}' => {}
+            c if c.is_control() => {
+                out.push(' ');
+                col += 1;
+            }
+            c => {
+                out.push(c);
+                col += 1;
+            }
+        }
+    }
+    out
+}
+
+fn format_diff_line(line: &DiffLine, digits: usize) -> String {
+    let number = match line.kind {
+        DiffLineKind::Deletion => line.old_line.or(line.new_line),
+        _ => line.new_line.or(line.old_line),
+    };
+    let number_col = number
+        .map(|number| format!("{number:>digits$}"))
+        .unwrap_or_else(|| " ".repeat(digits));
     let prefix = match line.kind {
         DiffLineKind::Context => ' ',
         DiffLineKind::Addition => '+',
         DiffLineKind::Deletion => '-',
     };
-    format!("{old_col} {new_col} {prefix}{}", line.content)
+    format!(
+        "{number_col} {prefix}{}",
+        sanitize_diff_content(&line.content)
+    )
 }
 
 fn diff_line_color(kind: DiffLineKind) -> Color32 {
