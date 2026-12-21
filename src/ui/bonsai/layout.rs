@@ -873,7 +873,6 @@ pub fn layout_scene(scene: &mut Scene) {
     }
 
     let ground_ry = (trunk_w0 * 0.45).clamp(6.0, 80.0);
-    let ground_rx = (trunk_w0 * 3.4).clamp(34.0, 900.0);
     let pad_scale_base = (height / 550.0).clamp(0.5, 8.0);
     let density_pad = if height < 3000.0 && chains.len() < 200 {
         (50.0 / (50.0 + chains.len() as f32)).sqrt().max(0.28)
@@ -1021,69 +1020,143 @@ pub fn layout_scene(scene: &mut Scene) {
         });
     }
 
-    // Root system scales with trunk / commit count; asymmetric lengths and angles.
+    // Root depth and reach follow the whole above-ground tree size.
+    let mut surface_top = 0.0f32;
+    for ribbon in &ribbons {
+        surface_top = surface_top.min(ribbon.min.y);
+    }
+    for pad in &pads {
+        surface_top = surface_top.min(pad.center.y - pad.ry);
+    }
+    let surface_height = (-surface_top).max(height * 0.8).max(20.0);
+
+    // Deep roots: each stage gets roots ~20-30% shorter than its above-ground height.
     let mut roots: Vec<WoodRibbon> = Vec::new();
-    let root_count = (2 + (commits as f32).log2().floor() as usize).clamp(2, 12);
-    let root_scale = (0.45 + 0.55 * (commits as f32).sqrt().min(10.0) / 10.0).clamp(0.45, 1.0);
+    let roots_per_side = (2 + (commits as f32).sqrt() as usize / 4).clamp(2, 4);
     let mut rng = Rng::new(seed ^ 0x900D_1234);
-    for ri in 0..root_count {
-        let side = if ri % 2 == 0 { 1.0 } else { -1.0 };
-        let h1 = hash_u(seed, 9000 + ri as u64);
-        let h2 = hash_u(seed, 9100 + ri as u64);
-        let tier = (ri / 2) as f32;
-        let spread = trunk_w0 * (1.9 + 1.3 * h1 + 0.55 * tier.min(3.0)) * root_scale;
-        let start = GP::new(
-            side * (trunk_w0 * 0.12 + h2 * trunk_w0 * 0.10),
-            -ground_ry * 0.22 - tier * 2.0,
-        );
-        let end_y = ground_ry * (0.18 + 0.42 * h2) + tier * 2.5;
-        let dy = end_y - start.y;
-        let p1 = start + GP::new(side * spread * (0.30 + 0.10 * h1), dy * 0.30 + 2.0);
-        let p2 = start + GP::new(side * spread * 0.72, dy * 0.68 + 1.5);
-        let p3 = GP::new(start.x + side * spread, end_y);
-        let wig = (trunk_w0 * 0.035).clamp(0.6, 5.0);
-        let path = gnarl_path(start, p1, p2, p3, 16, seed ^ 0x900D ^ ri as u64, wig);
-        let w0 = (trunk_w0 * (0.26 - 0.018 * tier)).max(1.1);
-        let w1 = (trunk_w0 * 0.035).clamp(0.55, 3.0);
-        let shade = 0.96 - 0.02 * tier.min(3.0);
-        let main_path = path.clone();
-        roots.push(ribbon(path, w0, w1, 1.15, shade, WoodRole::Bough, 1, 0.0));
-        if commits > 8 && root_scale > 0.45 {
-            let n_rootlets = if root_scale > 0.75 { 2 } else { 1 };
-            for l in 0..n_rootlets {
-                let hl = hash_u(seed, 9200 + ri as u64 * 7 + l as u64);
-                let lf = l as f32;
-                let u = 0.34 + 0.24 * lf + 0.12 * hl;
-                let base = super::geom::sample_path(&main_path, u);
-                let fork = base
-                    + GP::new(
-                        side * spread * (0.22 + 0.08 * lf + 0.06 * hl),
-                        6.0 + 3.5 * lf + 3.0 * hl,
+    for side_idx in 0..2 {
+        let side = if side_idx == 0 { 1.0 } else { -1.0 };
+        for tier_idx in 0..roots_per_side {
+            let ri = (tier_idx * 2 + side_idx) as u64;
+            let tier = tier_idx as f32;
+            let h1 = hash_u(seed, 9000 + ri);
+            let h2 = hash_u(seed, 9100 + ri);
+            let h3 = hash_u(seed, 9300 + ri);
+            let tier_depth = match tier_idx {
+                0 => 1.0,
+                1 => 0.82,
+                _ => 0.65,
+            };
+            let depth = surface_height * (0.23 + 0.05 * h1) * tier_depth;
+            let reach_frac = match tier_idx {
+                0 => 0.20 + 0.06 * h2,
+                1 => 0.24 + 0.08 * h2,
+                _ => 0.22 + 0.08 * h2,
+            };
+            let reach = surface_height * reach_frac;
+            let start = GP::new(
+                side * trunk_w0 * (0.02 + 0.07 * h2),
+                ground_ry * (0.04 + 0.08 * h3) + tier * 0.8,
+            );
+            let arch = GP::new(
+                start.x + side * reach * (0.32 + 0.06 * h3),
+                start.y + depth * 0.12 + ground_ry * (0.05 + 0.06 * h2),
+            );
+            let mid = GP::new(
+                start.x + side * reach * (0.62 + 0.10 * h2),
+                start.y + depth * 0.55,
+            );
+            let end = GP::new(start.x + side * reach, start.y + depth);
+            let wig = (trunk_w0 * 0.06).clamp(1.2, 7.0);
+            let path = gnarl_path(start, arch, mid, end, 22, seed ^ 0x900D ^ ri * 13, wig);
+            let w0 = (trunk_w0 * (0.13 - 0.016 * tier.max(0.0))).max(1.0) * (0.90 + 0.20 * h2);
+            let w1 = (w0 * 0.14).max(0.45);
+            let shade = 0.95 - 0.02 * tier.min(3.0);
+            let main_path = path.clone();
+            roots.push(ribbon(path, w0, w1, 1.0, shade, WoodRole::Bough, 1, 0.0));
+            if commits > 3 {
+                let n_rootlets = if commits > 8 {
+                    2 + usize::from(h1 > 0.5)
+                } else {
+                    1
+                };
+                for l in 0..n_rootlets {
+                    let hl = hash_u(seed, 9200 + ri * 11 + l as u64);
+                    let lf = l as f32;
+                    let u = 0.30 + 0.42 * (l as f32 / n_rootlets as f32) + 0.08 * hl;
+                    let base = super::geom::sample_path(&main_path, u);
+                    let branch_reach = reach * (0.34 + 0.22 * hl) * (1.0 - 0.16 * lf).max(0.45);
+                    let branch_depth = depth * (0.12 + 0.20 * hl) * (1.0 - 0.12 * lf).max(0.45);
+                    let tip = GP::new(base.x + side * branch_reach, base.y + branch_depth);
+                    let fp1 = GP::new(
+                        base.x + side * branch_reach * 0.40,
+                        base.y + branch_depth * 0.10,
                     );
-                let p1 = base + GP::new(side * spread * 0.08, 3.0);
-                let p2 = base + GP::new(side * spread * 0.14, 7.0 + 2.5 * lf);
-                let fp = gnarl_path(
-                    base,
-                    p1,
-                    p2,
-                    fork,
-                    10,
-                    seed ^ 0x5EED ^ (ri as u64) * 13 + l as u64,
-                    (trunk_w0 * 0.02).clamp(0.4, 2.4),
-                );
-                roots.push(ribbon(
-                    fp,
-                    (w0 * (0.42 - 0.06 * lf)).max(0.7),
-                    (w1 * 0.8).max(0.45),
-                    1.10,
-                    shade - 0.03,
-                    WoodRole::Bough,
-                    1,
-                    0.0,
-                ));
+                    let fp2 = GP::new(
+                        base.x + side * branch_reach * 0.75,
+                        base.y + branch_depth * 0.48,
+                    );
+                    let fp = gnarl_path(
+                        base,
+                        fp1,
+                        fp2,
+                        tip,
+                        12,
+                        seed ^ 0x5EED ^ ri * 17 + l as u64,
+                        (wig * 0.55).max(0.45),
+                    );
+                    roots.push(ribbon(
+                        fp,
+                        (w0 * (0.44 - 0.08 * lf)).max(0.65),
+                        (w1 * 0.8).max(0.42),
+                        1.0,
+                        shade - 0.03,
+                        WoodRole::Bough,
+                        1,
+                        0.0,
+                    ));
+                }
             }
         }
     }
+
+    // Central roots diving from the middle of the trunk straight into the soil.
+    let center_roots = if commits > 3 { 2 } else { 1 };
+    for ci in 0..center_roots {
+        let h1 = hash_u(seed, 9600 + ci as u64);
+        let h2 = hash_u(seed, 9610 + ci as u64);
+        let h3 = hash_u(seed, 9620 + ci as u64);
+        let sway = (h1 * 2.0 - 1.0) * surface_height * (0.04 + 0.04 * h2)
+            + (ci as f32 - (center_roots as f32 - 1.0) * 0.5) * trunk_w0 * 0.05;
+        let start = GP::new(
+            (h1 * 2.0 - 1.0) * trunk_w0 * 0.025,
+            ground_ry * (0.02 + 0.06 * h3),
+        );
+        let depth = surface_height * (0.21 + 0.04 * h2) * (1.0 - 0.03 * ci as f32);
+        let p1 = start + GP::new(sway * 0.28, depth * 0.26);
+        let p2 = start + GP::new(sway * 0.78, depth * 0.64);
+        let p3 = start + GP::new(sway * 1.10, depth);
+        let cwig = (trunk_w0 * 0.035).clamp(0.6, 4.0);
+        let path = gnarl_path(
+            start,
+            p1,
+            p2,
+            p3,
+            16,
+            seed ^ 0xC0DE ^ (ci as u64) * 23,
+            cwig,
+        );
+        let w0 = (trunk_w0 * 0.10).max(0.8) * (0.90 + 0.18 * h1);
+        let w1 = (w0 * 0.13).max(0.4);
+        roots.push(ribbon(path, w0, w1, 1.0, 0.94, WoodRole::Bough, 1, 0.0));
+    }
+
+    let root_reach = roots.iter().fold(0.0f32, |m, root| {
+        m.max(root.max.x.abs()).max(root.min.x.abs())
+    });
+    let ground_rx = (trunk_w0 * 3.4)
+        .clamp(34.0, 900.0)
+        .max(root_reach * 1.02 + 16.0);
 
     // Ground with grass and pebbles scaled to the root zone.
     let grass_count = (46.0 + ground_rx * 0.22).min(170.0) as usize;

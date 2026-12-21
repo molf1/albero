@@ -56,16 +56,26 @@ pub(crate) fn paint(
     let zoom_rel = (camera.zoom / fit).clamp(0.15, 12.0);
     let lod = Lod::from_zoom(zoom_rel, 1.0);
     let cam_c = GP::new(camera.center.x, camera.center.y);
-    let mut grid = GlyphGrid::default();
-    grid.build(scene, cam_c, camera.zoom, viewport, time, &lod);
-    grid.draw(painter, &lod, time, reduced, reveal);
-
     let to_screen = |p: GP| -> Pos2 {
         camera.world_to_screen(
             crate::ui::tree_layout::TreePoint { x: p.x, y: p.y },
             viewport,
         )
     };
+    let horizon = &scene.ground;
+    let horizon_margin = bw * 0.05;
+    let horizon_a = to_screen(GP::new(min_x - horizon_margin, horizon.base.y));
+    let horizon_b = to_screen(GP::new(max_x + horizon_margin, horizon.base.y));
+    painter.line_segment(
+        [horizon_a, horizon_b],
+        Stroke::new(
+            1.0,
+            with_alpha(Color32::from_rgb(148, 158, 150), 0.36 * reveal),
+        ),
+    );
+    let mut grid = GlyphGrid::default();
+    grid.build(scene, cam_c, camera.zoom, viewport, time, &lod);
+    grid.draw(painter, &lod, time, reduced, reveal);
 
     // Merge arcs (genuine Git parent edges, drawn after the tree).
     let far = lod.marker_t < 0.04;
