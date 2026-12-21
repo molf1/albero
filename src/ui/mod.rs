@@ -407,6 +407,9 @@ fn canvas_screen(
         .map(|node| node.position)
         .map(|position| cache.canvas.camera.world_to_screen(position, viewport));
     let motion = motion_time(&ctx, 0.16);
+    if motion > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
     let desired_inspector_open = cache.inspector_revealed && selected_id.is_some();
     let open_t = ctx.animate_bool_with_time(
         egui::Id::unique("albero-inspector-open"),

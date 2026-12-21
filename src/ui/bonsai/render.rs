@@ -500,9 +500,9 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
         if !viewport.expand(70.0).contains(sp) {
             continue;
         }
-        let size = (zoom * 10.5).clamp(5.5, 15.0) * (0.82 + 0.28 * h3);
+        let size = (zoom * 5.8).clamp(3.2, 8.0) * (0.82 + 0.25 * h3);
         let flap = (t * (4.4 + 2.4 * h1) + h2 * 6.28 + (t * 0.8).sin() * 0.7).sin();
-        let alpha = ambient_reveal * (0.50 + 0.20 * h4) * (0.78 + 0.22 * decor);
+        let alpha = ambient_reveal * (0.55 + 0.20 * h4) * (0.78 + 0.22 * decor);
         draw_bird(painter, sp, size, flap, alpha, 0.74 + 0.12 * h5);
     }
 
@@ -545,10 +545,10 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
         if !viewport.expand(40.0).contains(sp) {
             continue;
         }
-        let size = (zoom * 11.5).clamp(5.5, 14.0) * (0.78 + 0.34 * h5);
+        let size = (zoom * 5.6).clamp(2.8, 7.5) * (0.80 + 0.30 * h5);
         let rot = (t * (0.7 + 0.6 * h3) + phase).sin() * 0.55;
         let breathe = 0.75 + 0.25 * (t * (3.0 + 2.0 * h4) + phase).sin().abs();
-        let alpha = ambient_reveal * (0.52 + 0.26 * h5) * (0.72 + 0.28 * decor);
+        let alpha = ambient_reveal * (0.58 + 0.26 * h5) * (0.72 + 0.28 * decor);
         super::glyph::draw_glyph(
             painter,
             Glyph::X,
@@ -556,9 +556,9 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
             size * breathe,
             size * breathe,
             rot,
-            0.52 + 0.16 * h2,
+            0.58 + 0.16 * h2,
             alpha,
-            1.02,
+            0.86,
         );
     }
 
@@ -599,14 +599,22 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
         }
         let fade = smooth01(0.0, 0.10, prog) * (1.0 - smooth01(0.84, 1.0, prog));
         let alpha = ambient_reveal * fade * (0.48 + 0.27 * h5) * (0.78 + 0.22 * decor);
-        let size = (zoom * 9.2).clamp(5.0, 12.0) * (0.82 + 0.38 * h0);
+        let size = (zoom * 4.8).clamp(2.8, 6.8) * (0.82 + 0.30 * h0);
         let angle = h6 * std::f32::consts::TAU
             + prog * (1.8 + 2.4 * h2) * std::f32::consts::TAU
             + (t * (2.2 + 1.8 * h3) + h1 * 6.28).sin() * 0.55;
         let flutter = (prog * (2.0 + 3.0 * h1) * std::f32::consts::TAU + h6 * 6.28)
             .cos()
             .abs();
-        draw_leaf(painter, sp, size, angle, flutter, alpha, 0.58 + 0.18 * h4);
+        draw_leaf(
+            painter,
+            sp,
+            size,
+            angle,
+            flutter,
+            alpha * 1.18,
+            0.64 + 0.16 * h4,
+        );
     }
 }
 
@@ -616,7 +624,7 @@ fn draw_bird(painter: &Painter, pos: Pos2, size: f32, flap: f32, alpha: f32, ton
     let vertex = Pos2::new(pos.x + size * 0.10, pos.y + size * 0.30);
     let left = Pos2::new(pos.x - size * 0.80, pos.y + size * (0.08 - 0.30 * up));
     let right = Pos2::new(pos.x + size * 1.00, pos.y + size * (0.22 - 0.78 * up));
-    let stroke = Stroke::new((size * 0.16).clamp(1.0, 1.7), col);
+    let stroke = Stroke::new((size * 0.14).clamp(0.7, 1.25), col);
     painter.line_segment([left, vertex], stroke);
     painter.line_segment([vertex, right], stroke);
 }
@@ -633,18 +641,35 @@ fn draw_leaf(
     let col = gray_color(tone, alpha);
     let dir = Vec2::new(angle.cos(), angle.sin());
     let nrm = Vec2::new(-dir.y, dir.x);
-    let width = len * 0.36 * (0.32 + 0.68 * flutter.clamp(0.0, 1.0));
-    let front = pos + dir * (len * 0.55);
-    let back = pos - dir * (len * 0.45);
-    let mid_a = pos + dir * (len * 0.04) + nrm * width;
-    let mid_b = pos + dir * (len * 0.04) - nrm * width;
-    let stroke = Stroke::new((len * 0.15).clamp(0.75, 1.45), col);
-    painter.add(Shape::line(vec![front, mid_a, back, mid_b, front], stroke));
-    let vein = gray_color(tone * 0.86, alpha * 0.62);
+    let width = len * 0.34 * (0.24 + 0.76 * flutter.clamp(0.0, 1.0));
+    let front = pos + dir * (len * 0.58);
+    let back = pos - dir * (len * 0.42);
+    let ctrl_a = pos + dir * (len * 0.02) + nrm * width;
+    let ctrl_b = pos + dir * (len * 0.12) - nrm * width;
+    let mut pts = Vec::with_capacity(14);
+    for k in 0..=6 {
+        let t = k as f32 / 6.0;
+        pts.push(quad_pt(back, ctrl_a, front, t));
+    }
+    for k in 0..=6 {
+        let t = 1.0 - k as f32 / 6.0;
+        pts.push(quad_pt(back, ctrl_b, front, t));
+    }
+    let stroke = Stroke::new((len * 0.17).clamp(0.7, 1.15), col);
+    painter.add(Shape::line(pts, stroke));
+    let vein = gray_color(tone * 0.88, alpha * 0.55);
     painter.line_segment(
-        [back + dir * (len * 0.08), pos + dir * (len * 0.28)],
-        Stroke::new((len * 0.10).clamp(0.6, 1.0), vein),
+        [back + dir * (len * 0.10), pos + dir * (len * 0.22)],
+        Stroke::new((len * 0.10).clamp(0.55, 0.9), vein),
     );
+}
+
+fn quad_pt(a: Pos2, b: Pos2, c: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    Pos2::new(
+        u * u * a.x + 2.0 * u * t * b.x + t * t * c.x,
+        u * u * a.y + 2.0 * u * t * b.y + t * t * c.y,
+    )
 }
 
 fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
