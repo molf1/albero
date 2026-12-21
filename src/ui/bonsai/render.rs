@@ -247,10 +247,18 @@ pub(crate) fn paint(
             );
         }
         if head {
-            let label = layout
-                .limbs
-                .first()
-                .and_then(|l| l.name.clone())
+            let label = scene
+                .branch_labels
+                .iter()
+                .find(|label| label.commit == scene.dag.head)
+                .map(|label| label.name.clone())
+                .or_else(|| {
+                    scene
+                        .chain_of
+                        .get(scene.dag.head)
+                        .and_then(|&cid| layout.limbs.get(cid))
+                        .and_then(|limb| limb.name.clone())
+                })
                 .unwrap_or_else(|| "main".to_owned());
             let g = painter.layout_no_wrap(
                 "HEAD".to_owned(),

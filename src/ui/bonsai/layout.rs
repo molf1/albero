@@ -311,6 +311,7 @@ fn reroot_chains(chains: Vec<Chain>) -> Vec<Chain> {
         new_index[old] = new;
     }
     let mut out: Vec<Chain> = Vec::with_capacity(n);
+    let mut flipped_anchor = 1usize;
     for (new, &old) in order.iter().enumerate() {
         let mut chain = chains[old].clone();
         chain.children.clear();
@@ -328,16 +329,25 @@ fn reroot_chains(chains: Vec<Chain>) -> Vec<Chain> {
                 }
                 let parent_new = new_index[parent_old];
                 if parent_new < new {
-                    let anchor = adj[parent_old]
-                        .iter()
-                        .find(|&&(nb, _)| nb == old)
-                        .map(|&(_, idx)| idx)
-                        .unwrap_or(0)
-                        .min(out[parent_new].nodes.len().saturating_sub(1));
+                    let flipped = chains[old].parent != Some(parent_old);
+                    let (attach_new, anchor) = if flipped && parent_new != 0 {
+                        let anchor = flipped_anchor.min(out[0].nodes.len().saturating_sub(1));
+                        flipped_anchor += 1;
+                        (0usize, anchor)
+                    } else {
+                        let anchor = adj[parent_old]
+                            .iter()
+                            .find(|&&(nb, _)| nb == old)
+                            .map(|&(_, idx)| idx)
+                            .unwrap_or(0)
+                            .min(out[parent_new].nodes.len().saturating_sub(1));
+                        (parent_new, anchor)
+                    };
+                    let anchor = anchor.min(out[attach_new].nodes.len().saturating_sub(1));
                     chain.fork_idx = anchor;
-                    chain.fork_commit = Some(out[parent_new].nodes[anchor]);
-                    chain.parent = Some(parent_new);
-                    out[parent_new].children.push(new);
+                    chain.fork_commit = Some(out[attach_new].nodes[anchor]);
+                    chain.parent = Some(attach_new);
+                    out[attach_new].children.push(new);
                 }
             }
         }
@@ -372,8 +382,8 @@ fn trunk_amp(main_len: usize) -> f32 {
 fn trunk_shape(t: f32, seed: u64) -> f32 {
     let ph1 = -0.30 + 0.10 * (hash_u(seed, 40) - 0.5);
     let ph2 = 0.90;
-    0.164 * t.powf(1.9) - 0.234 * (t * 7.2 + ph1).sin() * t.powf(0.55)
-        + 0.047 * (t * 13.5 + ph2).sin() * t.powf(1.25)
+    0.145 * t.powf(1.9) - 0.205 * (t * 7.2 + ph1).sin() * t.powf(0.55)
+        + 0.035 * (t * 13.5 + ph2).sin() * t.powf(1.25)
 }
 
 fn trunk_x(height: f32, t: f32, seed: u64, amp: f32) -> f32 {
@@ -487,8 +497,9 @@ fn place_chain(
         cum[i] = cum[i - 1] + poly[i].dist(poly[i - 1]);
     }
     let total = (*cum.last().unwrap_or(&1.0)).max(1.0);
+    let span = l as f32 + 0.35;
     for k in 0..l {
-        let target = total * (k + 1) as f32 / (l + 1) as f32;
+        let target = total * ((k + 1) as f32 / span).min(0.97);
         let p = sample_polyline(&poly, &cum, target);
         let node = chains[cid].nodes[k];
         commit_pos[node] = p;
@@ -928,16 +939,17 @@ pub fn layout_scene(scene: &mut Scene) {
 
     // Trunk "back branch" pads with thin decorative boughs.
     let mut pads: Vec<Pad> = Vec::new();
-    let trunk_pad_count = (main_len / 6).clamp(0, 3);
+    let trunk_pad_count = (main_len / 3).clamp(0, 4);
     for j in 0..trunk_pad_count {
-        let t = 0.32 + 0.54 * (j as f32 + 1.0) / (trunk_pad_count as f32 + 1.0);
+        let t = 0.30 + 0.52 * (j as f32 + 1.0) / (trunk_pad_count as f32 + 1.0);
         let anchor = trunk(t);
         let side = if j % 2 == 0 { 1.0 } else { -1.0 };
         let h = hash_u(seed, 8100 + j as u64);
-        let size = (0.50 + 0.16 * h) * pad_scale * 0.82;
-        let rx = 96.0 * size;
-        let ry = 64.0 * size;
-        let gap = (52.0 + 46.0 * hash_u(seed, 8200 + j as u64)) * pad_scale.max(0.7);
+        let taper = 1.0 - 0.07 * j as f32;
+        let size = (0.56 + 0.16 * h) * pad_scale * 0.86 * taper;
+        let rx = 104.0 * size;
+        let ry = 70.0 * size;
+        let gap = (48.0 + 42.0 * hash_u(seed, 8200 + j as u64)) * pad_scale.max(0.65);
         let center = GP::new(anchor.x + side * (rx + gap), anchor.y - 12.0 - ry * 0.22);
         let p1 = anchor + GP::new((center.x - anchor.x) * 0.35, 10.0);
         let p2 = anchor + GP::new((center.x - anchor.x) * 0.72, (center.y - anchor.y) * 0.55);
@@ -977,8 +989,8 @@ pub fn layout_scene(scene: &mut Scene) {
     } else {
         ((0.50 + 0.055 * (commits as f32).sqrt()).min(1.15) * pad_scale * 0.85).max(0.34)
     };
-    let apex_rx = 96.0 * apex_size;
-    let apex_ry = 64.0 * apex_size;
+    let apex_rx = 104.0 * apex_size;
+    let apex_ry = 70.0 * apex_size;
     pads.push(Pad {
         center: GP::new(top.x + 6.0 * apex_size, top.y - apex_ry * 0.55),
         rx: apex_rx,
@@ -993,12 +1005,12 @@ pub fn layout_scene(scene: &mut Scene) {
         let tip = *ch.nodes.last().unwrap();
         let tip_pos = commit_pos[tip];
         let subtree = ch.subtree.max(ch.nodes.len());
-        let size = (0.42 + 0.115 * (subtree as f32).sqrt()).min(1.60)
+        let size = (0.45 + 0.12 * (subtree as f32).sqrt()).min(1.70)
             * (1.0 - 0.07 * depth as f32).max(0.5)
             * pad_scale
             * if depth >= 4 { 0.70 } else { 1.0 };
-        let rx = 96.0 * size;
-        let ry = 64.0 * size;
+        let rx = 104.0 * size;
+        let ry = 70.0 * size;
         let center = tip_pos + ch.tip_dir * (rx * 0.55) + GP::new(0.0, -ry * 0.12);
         pads.push(Pad {
             center,
