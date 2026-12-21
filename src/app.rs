@@ -1,22 +1,392 @@
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+
 use eframe::egui;
 
-use crate::ui;
+use crate::history_state::{HistoryState, WorkerRequest, WorkerResponse};
+use crate::loader::HistoryLoader;
+use crate::ui::{self, UiAction};
 
-pub struct AlberoApp;
+pub struct AlberoApp {
+    state: HistoryState,
+    cache: ui::HistoryCache,
+    loader: HistoryLoader,
+    receiver: Receiver<WorkerResponse>,
+    ctx: egui::Context,
+    window_chrome: bool,
+    title_dragging: bool,
+}
+
+fn start_session(
+    state: &mut HistoryState,
+    directory: Result<PathBuf, std::io::Error>,
+) -> Option<WorkerRequest> {
+    let directory = directory.ok()?;
+    state.start_open(&directory.to_string_lossy())
+}
 
 impl AlberoApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        ui::apply_theme(&cc.egui_ctx);
-        Self
+        Self::new_with_ctx(cc.egui_ctx.clone(), true)
+    }
+
+    pub fn new_with_ctx(ctx: egui::Context, window_chrome: bool) -> Self {
+        ui::apply_theme(&ctx);
+        let (sender, receiver) = mpsc::channel();
+        let mut state = HistoryState::new();
+        let initial_request = start_session(&mut state, std::env::current_dir());
+        let loader = HistoryLoader::new(sender, ctx.clone());
+        if let Some(request) = initial_request {
+            loader.submit(request);
+        }
+        Self {
+            state,
+            cache: ui::HistoryCache::default(),
+            loader,
+            receiver,
+            ctx,
+            window_chrome,
+            title_dragging: false,
+        }
+    }
+
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        self.drain_responses();
+        self.sync_inspector_requests();
+        let mut actions = Vec::new();
+        let mut viewport = egui::Rect::NOTHING;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(ui::BACKGROUND))
+            .show(ui, |ui| {
+                viewport = ui.available_rect_before_wrap();
+                actions = ui::render(ui, &mut self.state, &mut self.cache, self.window_chrome);
+            });
+        let had_actions = !actions.is_empty();
+        self.apply_actions(actions);
+        let submitted_inspector = self.sync_inspector_requests();
+        if had_actions || submitted_inspector {
+            self.ctx.request_repaint();
+        }
+        if self.window_chrome {
+            self.window_chrome_ui(ui.ctx(), viewport);
+        }
+    }
+
+    fn window_chrome_ui(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
+        let (press_origin, dragging, pressed) = ctx.input(|i| {
+            (
+                i.pointer.press_origin(),
+                i.pointer.is_decidedly_dragging(),
+                i.pointer.primary_down(),
+            )
+        });
+        let in_title =
+            |pos: egui::Pos2| pos.y - viewport.top() < 24.0 && pos.x < viewport.right() - 60.0;
+        if let Some(origin) = press_origin {
+            if dragging && in_title(origin) && !self.title_dragging {
+                self.title_dragging = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+        if !pressed {
+            self.title_dragging = false;
+        }
+        let double_click_title = ctx.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+                && i.pointer.interact_pos().is_some_and(in_title)
+        });
+        if double_click_title {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        let idle = egui::Color32::from_rgb(104, 115, 107);
+        let hot_color = egui::Color32::from_rgb(232, 239, 233);
+        egui::Area::new(egui::Id::unique("albero-window-chrome"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::new(
+                viewport.right() - 52.0,
+                viewport.top() + 4.0,
+            ))
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.horizontal(|ui| {
+                    for minimize in [true, false] {
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+                        let hot = response.hovered();
+                        let hover = ui.ctx().animate_bool_with_time(
+                            egui::Id::unique(("albero-chrome-hover", minimize)),
+                            hot,
+                            ui::motion_time(ui.ctx(), 0.16),
+                        );
+                        let color = egui::Color32::from_rgb(
+                            (idle.r() as f32 + (hot_color.r() as f32 - idle.r() as f32) * hover)
+                                .round() as u8,
+                            (idle.g() as f32 + (hot_color.g() as f32 - idle.g() as f32) * hover)
+                                .round() as u8,
+                            (idle.b() as f32 + (hot_color.b() as f32 - idle.b() as f32) * hover)
+                                .round() as u8,
+                        );
+                        let center = rect.center();
+                        if hover > 0.01 {
+                            ui.painter().rect_filled(
+                                rect.shrink(2.0),
+                                4.0,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    255,
+                                    255,
+                                    255,
+                                    (hover * 12.0).round() as u8,
+                                ),
+                            );
+                        }
+                        let grow = 0.94 + 0.10 * hover;
+                        let stroke = egui::Stroke::new(1.15 + 0.15 * hover, color);
+                        if minimize {
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(center.x - 3.8 * grow, center.y + 0.8),
+                                    egui::Pos2::new(center.x + 3.8 * grow, center.y + 0.8),
+                                ],
+                                stroke,
+                            );
+                        } else {
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(center.x - 3.6 * grow, center.y - 3.6 * grow),
+                                    egui::Pos2::new(center.x + 3.6 * grow, center.y + 3.6 * grow),
+                                ],
+                                stroke,
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(center.x + 3.6 * grow, center.y - 3.6 * grow),
+                                    egui::Pos2::new(center.x - 3.6 * grow, center.y + 3.6 * grow),
+                                ],
+                                stroke,
+                            );
+                        }
+                        if hot {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if response.clicked() {
+                            let command = if minimize {
+                                egui::ViewportCommand::Minimized(true)
+                            } else {
+                                egui::ViewportCommand::Close
+                            };
+                            ui.ctx().send_viewport_cmd(command);
+                        }
+                    }
+                });
+            });
+    }
+
+    fn spawn(&self, request: Option<WorkerRequest>) {
+        if let Some(request) = request {
+            self.loader.submit(request);
+        }
+    }
+
+    fn drain_responses(&mut self) {
+        let mut follow_up = None;
+        while let Ok(response) = self.receiver.try_recv() {
+            if let Some(request) = self.state.apply_response(response) {
+                follow_up = Some(request);
+            }
+        }
+        if let Some(request) = follow_up {
+            self.spawn(Some(request));
+            self.ctx.request_repaint();
+        }
+    }
+
+    fn apply_actions(&mut self, actions: Vec<UiAction>) {
+        if actions.is_empty() {
+            return;
+        }
+        for action in actions {
+            let request = match action {
+                UiAction::Retry => self.state.retry(),
+                UiAction::RestartHistory => self.state.restart_history(),
+                UiAction::LoadMore => self.state.request_next_page(),
+                UiAction::RetryChanges => self.state.retry_changes(),
+                UiAction::RetryDiff => self.state.retry_diff(),
+            };
+            self.spawn(request);
+        }
+        self.ctx.request_repaint();
+    }
+
+    fn sync_inspector_requests(&mut self) -> bool {
+        let mut submitted = false;
+        if let Some(request) = self.state.request_selected_changes() {
+            self.loader.submit(request);
+            submitted = true;
+        }
+        if let Some(request) = self.state.request_selected_file_diff() {
+            self.loader.submit(request);
+            submitted = true;
+        }
+        submitted
     }
 }
 
 impl eframe::App for AlberoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, ui::placeholder);
+        self.frame(ui);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         ui::BACKGROUND.to_normalized_gamma_f32()
+    }
+}
+
+impl crate::term::TerminalApp for AlberoApp {
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        AlberoApp::frame(self, ui);
+    }
+
+    fn background(&self) -> [u8; 3] {
+        let background = ui::BACKGROUND;
+        [background.r(), background.g(), background.b()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::history_state::{LoadingState, WorkerRequestKind};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("albero-{label}-{}-{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn create_repository(path: &Path) -> String {
+        let repo = gix::init(path).unwrap();
+        fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let time = "100 +0000";
+        let author = gix::actor::SignatureRef {
+            name: gix::bstr::BStr::new("Author"),
+            email: gix::bstr::BStr::new("author@example.com"),
+            time: &time,
+        };
+        let commit = repo
+            .new_commit_as(
+                author,
+                author,
+                "root commit",
+                repo.empty_tree().id,
+                Vec::<gix::ObjectId>::new(),
+            )
+            .unwrap();
+        let commit_id = commit.id.to_string();
+        let full: gix::refs::FullName = "refs/heads/main".try_into().unwrap();
+        let edit = gix::refs::transaction::RefEdit::update(
+            full,
+            commit.id,
+            gix::refs::transaction::PreviousValue::Any,
+            "",
+        );
+        repo.edit_reference(edit).unwrap();
+        commit_id
+    }
+
+    #[test]
+    fn startup_from_valid_repository_root_loads_initial_history() {
+        let dir = TempDir::new("app-startup-repo");
+        let commit_id = create_repository(&dir.path);
+        let expected_path = dir.path.to_string_lossy().into_owned();
+        let mut state = HistoryState::new();
+
+        let request = start_session(&mut state, Ok(dir.path.clone())).expect("startup request");
+        match &request.kind {
+            WorkerRequestKind::First { path } => assert_eq!(path, &expected_path),
+            other => panic!("unexpected startup request: {other:?}"),
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        let loader = HistoryLoader::new(sender, egui::Context::default());
+        loader.submit(request);
+        let response = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("startup response");
+        assert!(state.apply_response(response).is_none());
+
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert_eq!(state.commit_count(), 1);
+        assert_eq!(state.selected_commit_id(), Some(commit_id.as_str()));
+        assert_eq!(state.selected_commit().unwrap().message, "root commit");
+        assert!(state.end_of_history());
+        let repository = state.repository().unwrap();
+        assert_eq!(repository.input_path, expected_path);
+        assert_eq!(repository.worktree.as_deref(), Some(dir.path.as_path()));
+
+        let refresh = state.refresh().expect("refresh request");
+        match &refresh.kind {
+            WorkerRequestKind::First { path } => assert_eq!(path, &expected_path),
+            other => panic!("unexpected refresh request: {other:?}"),
+        }
+        assert_eq!(state.repository().unwrap().input_path, expected_path);
+    }
+
+    #[test]
+    fn startup_outside_repository_shows_welcome_without_error() {
+        let dir = TempDir::new("app-startup-outside");
+        let mut state = HistoryState::new();
+        let request = start_session(&mut state, Ok(dir.path.clone())).expect("startup request");
+
+        let (sender, receiver) = mpsc::channel();
+        let loader = HistoryLoader::new(sender, egui::Context::default());
+        loader.submit(request);
+        let response = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("startup response");
+        assert!(state.apply_response(response).is_none());
+
+        assert!(state.repository().is_none());
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert!(state.error().is_none());
+        assert!(state.notice().is_none());
+        assert_eq!(state.commit_count(), 0);
+        assert!(state.selected_commit_id().is_none());
+        assert!(state.refresh().is_none());
+    }
+
+    #[test]
+    fn invalid_current_directory_starts_no_session_and_does_not_panic() {
+        let mut state = HistoryState::new();
+        let error = std::io::Error::new(std::io::ErrorKind::NotFound, "missing cwd");
+        assert!(start_session(&mut state, Err(error)).is_none());
+        assert!(state.repository().is_none());
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert!(state.error().is_none());
+        assert_eq!(state.generation(), 0);
     }
 }

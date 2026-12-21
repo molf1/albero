@@ -1,0 +1,968 @@
+mod kitty;
+mod raster;
+mod sixel;
+mod sys;
+
+use std::io::{self, Write};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2};
+
+use raster::Rasterizer;
+use sixel::SixelPalette;
+
+pub trait TerminalApp {
+    fn frame(&mut self, ui: &mut egui::Ui);
+    fn background(&self) -> [u8; 3];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backend {
+    Kitty,
+    Sixel,
+}
+
+pub enum Outcome {
+    Completed,
+    Unsupported(String),
+}
+
+const UI_SCALE: f32 = 1.2;
+
+pub fn detect_from_env() -> Option<Backend> {
+    let lookup = |name: &str| std::env::var(name).unwrap_or_default();
+    let term = lookup("TERM").to_ascii_lowercase();
+    let term_program = lookup("TERM_PROGRAM").to_ascii_lowercase();
+    if std::env::var_os("KITTY_WINDOW_ID").is_some()
+        || term.contains("kitty")
+        || term_program == "kitty"
+    {
+        return Some(Backend::Kitty);
+    }
+    if std::env::var_os("WT_SESSION").is_some() {
+        return Some(Backend::Sixel);
+    }
+    None
+}
+
+#[derive(Debug)]
+enum TermEvent {
+    Key(u8),
+    MousePress { x: u32, y: u32, button: u8 },
+    MouseRelease { x: u32, y: u32 },
+    MouseMove { x: u32, y: u32 },
+    Wheel { dir: i32, x: u32, y: u32 },
+    Da1(String),
+    KittyOk,
+    TextArea { w: usize, h: usize },
+    CellSize { w: usize, h: usize },
+}
+
+struct Parser {
+    buf: Vec<u8>,
+    events: Vec<TermEvent>,
+    esc_since: Option<Instant>,
+}
+
+impl Parser {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            events: Vec::new(),
+            esc_since: None,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+        self.parse();
+    }
+
+    fn tick_esc(&mut self, now: Instant) {
+        if self.buf == [0x1b] {
+            let since = *self.esc_since.get_or_insert(now);
+            if now.duration_since(since) >= Duration::from_millis(35) {
+                self.buf.clear();
+                self.esc_since = None;
+                self.events.push(TermEvent::Key(b'q'));
+            }
+        } else {
+            self.esc_since = None;
+        }
+    }
+
+    fn parse(&mut self) {
+        while !self.buf.is_empty() {
+            let b = self.buf[0];
+            if b == 0x1b {
+                if self.buf.len() == 1 {
+                    if self.esc_since.is_none() {
+                        self.esc_since = Some(Instant::now());
+                    }
+                    break;
+                }
+                self.esc_since = None;
+                match self.buf[1] {
+                    b'[' => {
+                        let mut end = None;
+                        for i in 2..self.buf.len() {
+                            let c = self.buf[i];
+                            if (0x40..=0x7e).contains(&c) {
+                                end = Some(i);
+                                break;
+                            }
+                        }
+                        if let Some(i) = end {
+                            let seq: Vec<u8> = self.buf.drain(..=i).collect();
+                            self.handle_csi(&seq);
+                        } else {
+                            break;
+                        }
+                    }
+                    b']' => {
+                        let mut end = None;
+                        for i in 2..self.buf.len() {
+                            if self.buf[i] == 0x07 {
+                                end = Some(i + 1);
+                                break;
+                            }
+                            if self.buf[i] == 0x1b && self.buf.get(i + 1) == Some(&b'\\') {
+                                end = Some(i + 2);
+                                break;
+                            }
+                        }
+                        if let Some(e) = end {
+                            self.buf.drain(..e);
+                        } else {
+                            break;
+                        }
+                    }
+                    b'_' => {
+                        let mut end = None;
+                        for i in 2..self.buf.len() {
+                            if self.buf[i] == 0x1b && self.buf.get(i + 1) == Some(&b'\\') {
+                                end = Some(i + 2);
+                                break;
+                            }
+                        }
+                        if let Some(e) = end {
+                            let body: Vec<u8> = self.buf[1..e - 2].to_vec();
+                            self.buf.drain(..e);
+                            if body.starts_with(b"_G") {
+                                let rest = &body[2..];
+                                if let Some(semi) = rest.iter().position(|&c| c == b';') {
+                                    let payload =
+                                        std::str::from_utf8(&rest[semi + 1..]).unwrap_or("");
+                                    if payload == "OK" || payload.starts_with("OK") {
+                                        self.events.push(TermEvent::KittyOk);
+                                    }
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    _ => {
+                        self.buf.drain(..2);
+                    }
+                }
+            } else if b == 0x03 || b == b'q' || b == b'Q' {
+                self.buf.remove(0);
+                self.events.push(TermEvent::Key(b'q'));
+            } else if (0x20..=0x7e).contains(&b) {
+                self.buf.remove(0);
+                self.events.push(TermEvent::Key(b));
+            } else if b >= 0xc2 {
+                let need = if b < 0xe0 {
+                    2
+                } else if b < 0xf0 {
+                    3
+                } else {
+                    4
+                };
+                if self.buf.len() < need {
+                    break;
+                }
+                if let Ok(text) = std::str::from_utf8(&self.buf[..need]) {
+                    if let Some(ch) = text.chars().next() {
+                        match ch {
+                            '\u{043a}' | '\u{041a}' => self.events.push(TermEvent::Key(b'R')),
+                            '\u{0439}' | '\u{0419}' => self.events.push(TermEvent::Key(b'q')),
+                            _ => {}
+                        }
+                    }
+                    self.buf.drain(..need);
+                } else {
+                    self.buf.remove(0);
+                }
+            } else {
+                self.buf.remove(0);
+            }
+        }
+    }
+
+    fn handle_csi(&mut self, seq: &[u8]) {
+        let Some(&final_b) = seq.last() else {
+            return;
+        };
+        let body = &seq[2..seq.len() - 1];
+        let text = std::str::from_utf8(body).unwrap_or("");
+        match final_b {
+            b'c' if text.starts_with('?') => {
+                self.events.push(TermEvent::Da1(text[1..].to_owned()));
+            }
+            b't' => {
+                let parts: Vec<u32> = text.split(';').filter_map(|p| p.parse().ok()).collect();
+                if parts.len() >= 3 {
+                    match parts[0] {
+                        4 => self.events.push(TermEvent::TextArea {
+                            w: parts[2] as usize,
+                            h: parts[1] as usize,
+                        }),
+                        6 => self.events.push(TermEvent::CellSize {
+                            w: parts[2] as usize,
+                            h: parts[1] as usize,
+                        }),
+                        _ => {}
+                    }
+                }
+            }
+            b'M' | b'm' if text.starts_with('<') => {
+                let parts: Vec<u32> = text[1..]
+                    .split(';')
+                    .filter_map(|p| p.parse().ok())
+                    .collect();
+                if parts.len() >= 3 {
+                    let cb = parts[0];
+                    let x = parts[1];
+                    let y = parts[2];
+                    if cb & 64 != 0 {
+                        match cb & 3 {
+                            0 => self.events.push(TermEvent::Wheel { dir: 1, x, y }),
+                            1 => self.events.push(TermEvent::Wheel { dir: -1, x, y }),
+                            _ => {}
+                        }
+                    } else if final_b == b'M' {
+                        if cb & 32 != 0 {
+                            self.events.push(TermEvent::MouseMove { x, y });
+                        } else {
+                            self.events.push(TermEvent::MousePress {
+                                x,
+                                y,
+                                button: (cb & 3) as u8,
+                            });
+                        }
+                    } else {
+                        self.events.push(TermEvent::MouseRelease { x, y });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Session {
+    guard: Option<sys::RawGuard>,
+    backend: Backend,
+}
+
+impl Session {
+    fn enter(backend: Backend, pixel_mouse: bool) -> io::Result<Self> {
+        let guard = sys::RawGuard::enable()?;
+        let mut out = io::stdout().lock();
+        out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
+        if backend == Backend::Kitty && pixel_mouse {
+            out.write_all(b"\x1b[?1016h")?;
+        }
+        out.write_all(b"\x1b[2J\x1b[H")?;
+        out.flush()?;
+        Ok(Self {
+            guard: Some(guard),
+            backend,
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let mut out = io::stdout().lock();
+        if self.backend == Backend::Kitty {
+            let _ = out.write_all(b"\x1b_Ga=d,d=a,q=2\x1b\\");
+        }
+        let _ = out.write_all(
+            b"\x1b[?1006l\x1b[?1016l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l",
+        );
+        let _ = out.flush();
+        self.guard.take();
+    }
+}
+
+fn spawn_reader() -> (Receiver<Vec<u8>>, bool) {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let spawned = std::thread::Builder::new()
+        .name("albero-tty-in".to_owned())
+        .spawn(move || {
+            let mut buf = [0u8; 2048];
+            loop {
+                match sys::read_stdin(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        })
+        .is_ok();
+    (rx, spawned)
+}
+
+#[derive(Clone, Copy)]
+struct Metrics {
+    cols: usize,
+    rows: usize,
+    cell_w: f32,
+    cell_h: f32,
+    content_w: usize,
+    content_h: usize,
+    pixel_mouse: bool,
+}
+
+impl Metrics {
+    fn new(
+        cols: usize,
+        rows: usize,
+        cell: Option<(usize, usize)>,
+        area: Option<(usize, usize)>,
+    ) -> Self {
+        let (cell_w, cell_h) = match cell {
+            Some((w, h)) => (w as f32, h as f32),
+            None => (9.0, 18.0),
+        };
+        let (content_w, content_h) = match area {
+            Some((w, h)) => (w, h),
+            None => (
+                (cols as f32 * cell_w).round() as usize,
+                (rows as f32 * cell_h).round() as usize,
+            ),
+        };
+        Self {
+            cols,
+            rows,
+            cell_w,
+            cell_h,
+            content_w,
+            content_h,
+            pixel_mouse: false,
+        }
+    }
+
+    fn from_cells(&mut self, cols: usize, rows: usize) {
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.content_w = (cols as f32 * self.cell_w).round() as usize;
+        self.content_h = (rows as f32 * self.cell_h).round() as usize;
+    }
+
+    fn map_mouse(&self, _backend: Backend, x: u32, y: u32) -> Pos2 {
+        let (px, py) = if self.pixel_mouse {
+            (x as f32 - 1.0, y as f32 - 1.0)
+        } else {
+            let cw = self.content_w as f32 / self.cols.max(1) as f32;
+            let ch = self.content_h as f32 / self.rows.max(1) as f32;
+            ((x as f32 - 0.5) * cw, (y as f32 - 0.5) * ch)
+        };
+        Pos2::new(px / UI_SCALE, py / UI_SCALE)
+    }
+}
+
+fn drain_rx(rx: &Receiver<Vec<u8>>, parser: &mut Parser) -> bool {
+    let mut alive = true;
+    loop {
+        match rx.try_recv() {
+            Ok(chunk) => parser.feed(&chunk),
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                alive = false;
+                break;
+            }
+        }
+    }
+    alive
+}
+
+fn da1_has_sixel(params: &str) -> bool {
+    params.split(';').any(|part| {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits == "4"
+    })
+}
+
+pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
+    mut backend: Backend,
+    probe_kitty: bool,
+    make_app: F,
+) -> io::Result<Outcome> {
+    if !sys::is_tty() {
+        return Ok(Outcome::Unsupported("stdout is not a terminal".to_owned()));
+    }
+    let is_wt = std::env::var_os("WT_SESSION").is_some();
+    let pixel_mouse = backend == Backend::Kitty && !is_wt;
+    let session = match Session::enter(backend, pixel_mouse) {
+        Ok(session) => session,
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+            return Ok(Outcome::Unsupported(err.to_string()));
+        }
+        Err(err) => return Err(err),
+    };
+    let (rx, spawned) = spawn_reader();
+    if !spawned {
+        return Ok(Outcome::Unsupported(
+            "could not start terminal reader".to_owned(),
+        ));
+    }
+
+    let mut parser = Parser::new();
+    let mut out = io::stdout().lock();
+
+    if probe_kitty && backend == Backend::Sixel {
+        out.write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")?;
+        out.flush()?;
+        let mut kitty_ok = false;
+        let deadline = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < deadline {
+            drain_rx(&rx, &mut parser);
+            let mut index = 0;
+            while index < parser.events.len() {
+                match parser.events[index] {
+                    TermEvent::KittyOk => {
+                        kitty_ok = true;
+                        parser.events.remove(index);
+                        break;
+                    }
+                    _ => index += 1,
+                }
+            }
+            if kitty_ok {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if kitty_ok {
+            backend = Backend::Kitty;
+            parser.events.clear();
+        }
+    }
+
+    if backend == Backend::Sixel {
+        out.write_all(b"\x1b[c")?;
+        out.flush()?;
+        let mut supported = false;
+        let mut da1: Option<String> = None;
+        let deadline = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < deadline {
+            drain_rx(&rx, &mut parser);
+            while let Some(ev) = parser.events.first() {
+                if let TermEvent::Da1(_) = ev {
+                    break;
+                }
+                parser.events.remove(0);
+            }
+            if let Some(TermEvent::Da1(params)) = parser.events.first() {
+                supported = da1_has_sixel(params);
+                da1 = Some(params.clone());
+                parser.events.remove(0);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !supported {
+            let detail = match da1 {
+                Some(params) => format!("terminal does not report Sixel support (DA1: {params})"),
+                None => "terminal did not answer the Sixel capability probe".to_owned(),
+            };
+            drop(out);
+            drop(session);
+            return Ok(Outcome::Unsupported(detail));
+        }
+        parser.events.clear();
+    }
+
+    out.write_all(b"\x1b[16t\x1b[14t")?;
+    out.flush()?;
+    let mut cell_reply: Option<(usize, usize)> = None;
+    let mut area_reply: Option<(usize, usize)> = None;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline && (cell_reply.is_none() || area_reply.is_none()) {
+        drain_rx(&rx, &mut parser);
+        let mut i = 0;
+        while i < parser.events.len() {
+            match parser.events[i] {
+                TermEvent::CellSize { w, h } => {
+                    cell_reply = Some((w, h));
+                    parser.events.remove(i);
+                }
+                TermEvent::TextArea { w, h } => {
+                    area_reply = Some((w, h));
+                    parser.events.remove(i);
+                }
+                _ => i += 1,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (cols, rows) = sys::size_cells().unwrap_or((110, 32));
+    let mut metrics = Metrics::new(cols, rows, cell_reply, area_reply);
+    metrics.pixel_mouse = backend == Backend::Kitty && !is_wt;
+    if metrics.content_w < 64 || metrics.content_h < 64 {
+        metrics = Metrics::new(cols, rows, Some((9, 18)), None);
+    }
+    parser.buf.clear();
+    parser.events.clear();
+    parser.esc_since = None;
+    let env_seconds = std::env::var("ALBERO_TEST_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok());
+    let mut stats = Stats::default();
+    let clock_start = Instant::now();
+    let result = frame_loop(
+        &rx,
+        &mut parser,
+        &mut out,
+        backend,
+        make_app,
+        &mut metrics,
+        &clock_start,
+        env_seconds,
+        &mut stats,
+    );
+
+    drop(out);
+    let exit_time = clock_start.elapsed();
+    let sent_fps = stats.frames as f64 / exit_time.as_secs_f64().max(1e-6);
+    let loop_fps = stats.ticks as f64 / exit_time.as_secs_f64().max(1e-6);
+    let report = format!(
+        "backend={:?} size={}x{} cols={}x{} cell={:.1}x{:.1} ticks={} frames={} seconds={:.2} loop_fps={:.1} fps={:.1} avg_work_ms={:.2} avg_bytes={} levels={}..{} level_changes={} ms(egui={:.2} run={:.2} tess={:.2} raster={:.2} enc={:.2} write={:.2}) tris={} px={} text_px={}\n",
+        backend,
+        metrics.content_w,
+        metrics.content_h,
+        metrics.cols,
+        metrics.rows,
+        metrics.cell_w,
+        metrics.cell_h,
+        stats.ticks,
+        stats.frames,
+        exit_time.as_secs_f64(),
+        loop_fps,
+        sent_fps,
+        stats.avg_work_ms(),
+        if stats.frames > 0 {
+            stats.bytes / stats.frames
+        } else {
+            0
+        },
+        stats.min_levels,
+        stats.max_levels,
+        stats.level_changes,
+        stats.per_tick_ms(stats.t_egui),
+        stats.per_tick_ms(stats.t_run),
+        stats.per_tick_ms(stats.t_tess),
+        stats.per_tick_ms(stats.t_raster),
+        stats.per_tick_ms(stats.t_encode),
+        stats.per_tick_ms(stats.t_write),
+        stats.tris,
+        stats.px,
+        stats.text_px,
+    );
+    if env_seconds.is_some() || std::env::var_os("ALBERO_STATS").is_some() {
+        eprint!("{report}");
+    }
+    drop(session);
+    result?;
+    Ok(Outcome::Completed)
+}
+
+#[derive(Default)]
+struct Stats {
+    ticks: u64,
+    frames: u64,
+    bytes: u64,
+    work: Duration,
+    level_changes: u32,
+    min_levels: usize,
+    max_levels: usize,
+    t_egui: Duration,
+    t_run: Duration,
+    t_tess: Duration,
+    t_raster: Duration,
+    t_encode: Duration,
+    t_write: Duration,
+    tris: u64,
+    px: u64,
+    text_px: u64,
+}
+
+impl Stats {
+    fn per_tick_ms(&self, d: Duration) -> f64 {
+        if self.ticks == 0 {
+            0.0
+        } else {
+            d.as_secs_f64() * 1000.0 / self.ticks as f64
+        }
+    }
+
+    fn avg_work_ms(&self) -> f64 {
+        if self.ticks == 0 {
+            0.0
+        } else {
+            self.work.as_secs_f64() * 1000.0 / self.ticks as f64
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
+    rx: &Receiver<Vec<u8>>,
+    parser: &mut Parser,
+    out: &mut io::StdoutLock<'_>,
+    backend: Backend,
+    make_app: F,
+    metrics: &mut Metrics,
+    start: &Instant,
+    env_seconds: Option<f64>,
+    stats: &mut Stats,
+) -> io::Result<()> {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(UI_SCALE);
+    let mut app = make_app(ctx.clone());
+    let bg = app.background();
+    let mut raster = Rasterizer::new(bg);
+    raster.resize(metrics.content_w, metrics.content_h);
+    let mut levels: usize = 12;
+    let mut palette = SixelPalette::new(levels);
+    let mut clear_needed = true;
+    let mut reset_screen = false;
+    let mut quit = false;
+    let mut button_down = false;
+    let mut prev_image_id: Option<u32> = None;
+    let mut next_image_id: u32 = 1;
+    let mut out_buf: Vec<u8> = Vec::with_capacity(2_000_000);
+    let frame_dur = Duration::from_secs_f64(1.0 / 60.0);
+    let mut next_frame = Instant::now();
+    let mut last_query = Instant::now();
+    let mut last_cells = (metrics.cols, metrics.rows);
+    let mut avg_work_ms = 16.0f64;
+
+    stats.min_levels = levels;
+    stats.max_levels = levels;
+
+    loop {
+        // Wait for the next frame tick while collecting input.
+        loop {
+            if !drain_rx(rx, parser) {
+                quit = true;
+            }
+            parser.tick_esc(Instant::now());
+            let deadline_hit =
+                env_seconds.is_some_and(|secs| start.elapsed().as_secs_f64() >= secs);
+            if quit || deadline_hit || Instant::now() >= next_frame {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if quit {
+            break;
+        }
+        let elapsed = start.elapsed();
+        if env_seconds.is_some_and(|secs| elapsed.as_secs_f64() >= secs) {
+            break;
+        }
+        stats.ticks += 1;
+        let frame_start = Instant::now();
+
+        if let Some(cells) = sys::size_cells() {
+            if cells != last_cells {
+                last_cells = cells;
+                let old = (metrics.content_w, metrics.content_h);
+                metrics.from_cells(cells.0, cells.1);
+                if (metrics.content_w, metrics.content_h) != old {
+                    raster.resize(metrics.content_w, metrics.content_h);
+                    clear_needed = true;
+                    reset_screen = true;
+                }
+            }
+        }
+        if last_query.elapsed() >= Duration::from_millis(450) {
+            last_query = Instant::now();
+            let _ = out.write_all(b"\x1b[16t\x1b[14t");
+            let _ = out.flush();
+        }
+
+        let mut raw_events: Vec<Event> = Vec::new();
+        let mut metric_dirty = false;
+        for ev in parser.events.drain(..) {
+            match ev {
+                TermEvent::Key(b) => {
+                    if b == b'R' || b == b'r' {
+                        raw_events.push(Event::Key {
+                            key: Key::R,
+                            physical_key: Some(Key::R),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Modifiers::default(),
+                        });
+                    } else if b == b'q' {
+                        quit = true;
+                    }
+                }
+                TermEvent::MousePress { x, y, button } => {
+                    let pos = metrics.map_mouse(backend, x, y);
+                    raw_events.push(Event::PointerMoved(pos));
+                    if button == 0 {
+                        button_down = true;
+                        raw_events.push(Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Modifiers::default(),
+                        });
+                    }
+                }
+                TermEvent::MouseRelease { x, y } => {
+                    let pos = metrics.map_mouse(backend, x, y);
+                    raw_events.push(Event::PointerMoved(pos));
+                    if button_down {
+                        button_down = false;
+                        raw_events.push(Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Modifiers::default(),
+                        });
+                    }
+                }
+                TermEvent::MouseMove { x, y } => {
+                    let pos = metrics.map_mouse(backend, x, y);
+                    raw_events.push(Event::PointerMoved(pos));
+                }
+                TermEvent::Wheel { dir, x, y } => {
+                    let pos = metrics.map_mouse(backend, x, y);
+                    raw_events.push(Event::PointerMoved(pos));
+                    raw_events.push(Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, dir as f32 * 40.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::default(),
+                    });
+                }
+                TermEvent::TextArea { w, h } => {
+                    if w > 0 && h > 0 && (w != metrics.content_w || h != metrics.content_h) {
+                        metrics.content_w = w;
+                        metrics.content_h = h;
+                        metric_dirty = true;
+                    }
+                }
+                TermEvent::CellSize { w, h } => {
+                    if w > 0 && h > 0 && (w as f32 != metrics.cell_w || h as f32 != metrics.cell_h)
+                    {
+                        metrics.cell_w = w as f32;
+                        metrics.cell_h = h as f32;
+                    }
+                }
+                TermEvent::Da1(_) | TermEvent::KittyOk => {}
+            }
+        }
+        if metric_dirty {
+            raster.resize(metrics.content_w, metrics.content_h);
+            clear_needed = true;
+            reset_screen = true;
+        }
+
+        let t_phase0 = Instant::now();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(
+                metrics.content_w as f32 / UI_SCALE,
+                metrics.content_h as f32 / UI_SCALE,
+            ),
+        ));
+        raw.time = Some(elapsed.as_secs_f64());
+        raw.predicted_dt = 1.0 / 60.0;
+        raw.focused = true;
+        raw.events = raw_events;
+        let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
+        raster.apply_textures(&output.textures_delta);
+        output.textures_delta.clear();
+        let t_run_end = Instant::now();
+        let primitives = ctx.tessellate(output.shapes, UI_SCALE);
+        let t_phase1 = Instant::now();
+        stats.t_run += t_run_end - t_phase0;
+        stats.t_tess += t_phase1 - t_run_end;
+        raster.render(&primitives, UI_SCALE);
+        stats.tris = raster.stat_tris;
+        stats.px = raster.stat_px;
+        stats.text_px = raster.stat_text_px;
+        let t_phase2 = Instant::now();
+        stats.t_egui += t_phase1 - t_phase0;
+        stats.t_raster += t_phase2 - t_phase1;
+
+        let w = raster.w;
+        let h = raster.h;
+        out_buf.clear();
+        let mut sent_frame = false;
+        match backend {
+            Backend::Sixel => {
+                if let Some((bx0, by0, bx1, by1)) = raster.dirty_bbox() {
+                    let full = reset_screen || clear_needed || !raster.has_prev;
+                    let mut partial = None;
+                    if !full {
+                        let c0 = bx0 * metrics.cols / w.max(1);
+                        let c1 = ((bx1 * metrics.cols + w - 1) / w.max(1)).min(metrics.cols);
+                        let r0 = by0 * metrics.rows / h.max(1);
+                        let r1 = ((by1 * metrics.rows + h - 1) / h.max(1)).min(metrics.rows);
+                        let x0 = c0 * w / metrics.cols.max(1);
+                        let x1 = c1 * w / metrics.cols.max(1);
+                        let y0 = r0 * h / metrics.rows.max(1);
+                        let y1 = r1 * h / metrics.rows.max(1);
+                        if x1 > x0 && y1 > y0 {
+                            let area = (x1 - x0) * (y1 - y0);
+                            if area * 100 < w * h * 62 {
+                                partial = Some((x0, y0, x1, y1));
+                            }
+                        }
+                    }
+                    out_buf.extend_from_slice(b"\x1b[?2026h");
+                    if full {
+                        if reset_screen {
+                            out_buf.extend_from_slice(
+                                b"\x1b[?1049l\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b[H",
+                            );
+                            reset_screen = false;
+                            clear_needed = false;
+                        } else if clear_needed {
+                            out_buf.extend_from_slice(b"\x1b[2J");
+                            clear_needed = false;
+                        }
+                        out_buf.extend_from_slice(b"\x1b[H");
+                        sixel::encode(&mut out_buf, &raster.rgb, w, bg, 0, 0, w, h, &palette);
+                    } else if let Some((x0, y0, x1, y1)) = partial {
+                        out_buf.extend_from_slice(b"\x1b[H");
+                        sixel::encode_partial(
+                            &mut out_buf,
+                            &raster.rgb,
+                            w,
+                            bg,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            w,
+                            y1,
+                            &palette,
+                        );
+                    } else {
+                        out_buf.extend_from_slice(b"\x1b[H");
+                        sixel::encode(&mut out_buf, &raster.rgb, w, bg, 0, 0, w, h, &palette);
+                    }
+                    out_buf.extend_from_slice(b"\x1b[?2026l");
+                    let t_phase3 = Instant::now();
+                    out.write_all(&out_buf)?;
+                    out.flush()?;
+                    let t_phase4 = Instant::now();
+                    stats.t_encode += t_phase3 - t_phase2;
+                    stats.t_write += t_phase4 - t_phase3;
+                    sent_frame = true;
+                }
+                raster.mark_clean();
+            }
+            Backend::Kitty => {
+                if reset_screen {
+                    if let Some(old) = prev_image_id.take() {
+                        kitty::delete_image(&mut out_buf, old);
+                    }
+                    out_buf.extend_from_slice(b"\x1b[2J\x1b[H");
+                    reset_screen = false;
+                }
+                let id = next_image_id;
+                next_image_id = if next_image_id == 1 { 2 } else { 1 };
+                out_buf.extend_from_slice(b"\x1b[H\x1b[?2026h");
+                kitty::encode_frame(&mut out_buf, &raster.rgb, w, h, id)?;
+                if let Some(old) = prev_image_id {
+                    kitty::delete_image(&mut out_buf, old);
+                }
+                out_buf.extend_from_slice(b"\x1b[?2026l");
+                let t_phase3 = Instant::now();
+                out.write_all(&out_buf)?;
+                out.flush()?;
+                let t_phase4 = Instant::now();
+                stats.t_encode += t_phase3 - t_phase2;
+                stats.t_write += t_phase4 - t_phase3;
+                prev_image_id = Some(id);
+                sent_frame = true;
+            }
+        }
+
+        let work = frame_start.elapsed();
+        let work_ms = work.as_secs_f64() * 1000.0;
+        avg_work_ms = avg_work_ms * 0.88 + work_ms * 0.12;
+        stats.work += work;
+        if sent_frame {
+            stats.frames += 1;
+            stats.bytes += out_buf.len() as u64;
+        }
+        if backend == Backend::Sixel && stats.frames > 0 && stats.frames % 30 == 0 {
+            if avg_work_ms > 17.2 && levels > 12 {
+                levels -= 2;
+                palette = SixelPalette::new(levels);
+                stats.level_changes += 1;
+                stats.min_levels = stats.min_levels.min(levels);
+            } else if avg_work_ms < 11.0 && levels < 24 {
+                levels += 2;
+                palette = SixelPalette::new(levels);
+                stats.level_changes += 1;
+                stats.max_levels = stats.max_levels.max(levels);
+            }
+        }
+
+        let now = Instant::now();
+        next_frame += frame_dur;
+        if now > next_frame + Duration::from_millis(40) {
+            next_frame = now;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_detects_kitty_graphics_probe_reply() {
+        let mut parser = Parser::new();
+        parser.feed(b"\x1b_Gi=31;OK\x1b\\");
+        assert!(
+            parser
+                .events
+                .iter()
+                .any(|event| matches!(event, TermEvent::KittyOk))
+        );
+    }
+
+    #[test]
+    fn parser_ignores_unsupported_kitty_reply() {
+        let mut parser = Parser::new();
+        parser.feed(b"\x1b_Gi=31;ENOENT:unknown\x1b\\");
+        assert!(parser.events.is_empty());
+    }
+}
