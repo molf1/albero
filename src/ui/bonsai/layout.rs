@@ -52,6 +52,7 @@ pub struct Pad {
     pub ry: f32,
     pub level: u8,
     pub weight: f32,
+    pub branch: usize,
 }
 
 #[derive(Clone, PartialEq)]
@@ -485,13 +486,18 @@ fn place_chain(
     );
     let base = up + tilt;
     let spread_j = spread * (0.82 + 0.36 * hash_u(seed, 5700 + cid as u64));
-    let a0 = base + side * spread_j * 0.95;
-    let a1 = base + side * spread_j * (0.68 + 0.10 * hash_u(seed, 5500 + cid as u64));
+    let angle_j = (hash_u(seed, 5800 + cid as u64) - 0.5) * 0.18;
+    let droop =
+        (0.06 + 0.05 * hash_u(seed, 5900 + cid as u64)) * if depth == 1 { 1.0 } else { 0.8 };
+    let a0 =
+        base + side * spread_j * (0.72 + 0.10 * hash_u(seed, 5600 + cid as u64)) + angle_j * 0.6;
+    let a1 = base + side * spread_j * (0.92 + 0.18 * hash_u(seed, 5500 + cid as u64)) + angle_j;
     let dir = |a: f32| GP::new(a.cos(), a.sin());
     let p0 = fork_pos;
-    let p1 = p0 + dir(a0) * (len * 0.45);
-    let p2 = p0 + dir(a1) * len;
-    let poly = cubic_path(p0, p1, p2 - dir(a1) * (len * 0.25), p2, 32);
+    let p1 = p0 + dir(a0) * (len * 0.36);
+    let p2 = p0 + dir(a1) * (len * 0.86);
+    let p3 = p2 + dir(a1) * (len * 0.14) + GP::new(0.0, len * droop);
+    let poly = cubic_path(p0, p1, p2, p3, 40);
     let mut cum = vec![0.0f32; poly.len()];
     for i in 1..poly.len() {
         cum[i] = cum[i - 1] + poly[i].dist(poly[i - 1]);
@@ -505,7 +511,7 @@ fn place_chain(
         commit_pos[node] = p;
         init[node] = p;
     }
-    chains[cid].tip_dir = dir(a1);
+    chains[cid].tip_dir = (p3 - p2).norm();
     let mut kids: Vec<(usize, usize)> = chains[cid]
         .children
         .iter()
@@ -908,7 +914,7 @@ pub fn layout_scene(scene: &mut Scene) {
             };
         let weight = 0.62 + 0.38 * (subtree as f32 / 12.0).min(1.0);
         let w0 = (base * weight).max(1.5);
-        let w1 = (w0 * 0.16).max(1.0);
+        let w1 = (w0 * 0.14).max(0.9);
         let role = match depth {
             1 => WoodRole::Limb,
             2 => WoodRole::Bough,
@@ -928,7 +934,7 @@ pub fn layout_scene(scene: &mut Scene) {
             paths[cid].clone(),
             w0,
             w1,
-            0.86,
+            0.95,
             shade,
             role,
             depth.min(255) as u8,
@@ -978,6 +984,7 @@ pub fn layout_scene(scene: &mut Scene) {
             ry,
             level: 1,
             weight: 1.0,
+            branch: 0,
         });
     }
 
@@ -996,10 +1003,11 @@ pub fn layout_scene(scene: &mut Scene) {
         ry: apex_ry,
         level: 0,
         weight: commits as f32,
+        branch: 0,
     });
 
     // Branch pads at chain tips (last commit sits inside the foliage).
-    for ch in chains.iter().skip(1) {
+    for (cid, ch) in chains.iter().enumerate().skip(1) {
         let depth = ch.depth;
         let tip = *ch.nodes.last().unwrap();
         let tip_pos = commit_pos[tip];
@@ -1017,6 +1025,7 @@ pub fn layout_scene(scene: &mut Scene) {
             ry,
             level: depth.min(255) as u8,
             weight: subtree as f32,
+            branch: cid,
         });
     }
 

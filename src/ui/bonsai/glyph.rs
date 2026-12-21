@@ -80,9 +80,26 @@ fn a8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-fn tone_color(tone: f32, alpha: f32) -> Color32 {
-    let g = a8(tone);
-    Color32::from_rgba_unmultiplied(g, g, g, a8(alpha))
+pub fn branch_tint(branch: usize) -> [i16; 3] {
+    if branch == 0 {
+        return [3, 1, -2];
+    }
+    let h = (branch as f32 * 0.618_034 + 0.18).fract() * std::f32::consts::TAU;
+    [
+        (h.cos() * 17.0).round() as i16,
+        ((h - 2.094_395).cos() * 17.0).round() as i16,
+        ((h - 4.188_79).cos() * 17.0).round() as i16,
+    ]
+}
+
+fn tone_color(tone: f32, alpha: f32, tint: [i16; 3]) -> Color32 {
+    let g = a8(tone) as i16;
+    Color32::from_rgba_unmultiplied(
+        (g + tint[0]).clamp(0, 255) as u8,
+        (g + tint[1]).clamp(0, 255) as u8,
+        (g + tint[2]).clamp(0, 255) as u8,
+        a8(alpha),
+    )
 }
 
 /// Draws one terminal character as a small set of vector strokes/dots.
@@ -98,10 +115,37 @@ pub fn draw_glyph(
     alpha: f32,
     thick: f32,
 ) {
+    draw_glyph_tinted(
+        painter,
+        glyph,
+        center,
+        w,
+        h,
+        rot,
+        tone,
+        alpha,
+        thick,
+        [0, 0, 0],
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_glyph_tinted(
+    painter: &Painter,
+    glyph: Glyph,
+    center: Pos2,
+    w: f32,
+    h: f32,
+    rot: f32,
+    tone: f32,
+    alpha: f32,
+    thick: f32,
+    tint: [i16; 3],
+) {
     if alpha <= 0.006 || w <= 0.1 || h <= 0.1 {
         return;
     }
-    let col = tone_color(tone, alpha);
+    let col = tone_color(tone, alpha, tint);
     let (sr, cr) = if rot == 0.0 {
         (0.0, 1.0)
     } else {
@@ -191,6 +235,9 @@ struct Cell {
     glyph: u8,
     tone: f32,
     alpha: f32,
+    tint: [i16; 3],
+    dx: f32,
+    dy: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -247,6 +294,7 @@ pub struct GlyphGrid {
     rect: Rect,
     cells: Vec<Cell>,
     field: Vec<f32>,
+    field_pad: Vec<usize>,
     lobes: Vec<Lobe>,
     counts: GlyphCounts,
 }
@@ -263,6 +311,7 @@ impl Default for GlyphGrid {
             rect: Rect::NOTHING,
             cells: Vec::new(),
             field: Vec::new(),
+            field_pad: Vec::new(),
             lobes: Vec::new(),
             counts: GlyphCounts::default(),
         }
@@ -330,6 +379,7 @@ impl GlyphGrid {
         self.counts
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_cell(
         &mut self,
         col: i32,
@@ -339,6 +389,9 @@ impl GlyphGrid {
         tone: f32,
         alpha: f32,
         overwrite_same: bool,
+        tint: [i16; 3],
+        dx: f32,
+        dy: f32,
     ) {
         if col < 0
             || row < 0
@@ -356,6 +409,9 @@ impl GlyphGrid {
                 glyph: glyph as u8,
                 tone: tone.clamp(0.12, 1.0),
                 alpha: alpha.clamp(0.0, 1.0),
+                tint,
+                dx: dx.clamp(-self.cw * 0.48, self.cw * 0.48),
+                dy: dy.clamp(-self.ch * 0.48, self.ch * 0.48),
             };
         }
     }
@@ -376,6 +432,9 @@ impl GlyphGrid {
                 glyph: glyph as u8,
                 tone: tone.clamp(0.12, 1.0),
                 alpha: alpha.clamp(0.0, 1.0),
+                tint: [0, 0, 0],
+                dx: 0.0,
+                dy: 0.0,
             };
         }
     }
@@ -392,6 +451,7 @@ impl GlyphGrid {
         rect: Rect,
         seed: u64,
         lod: &Lod,
+        tint: [i16; 3],
     ) {
         let pts = &ribbon.pts;
         if pts.len() < 2 || alpha <= 0.012 {
@@ -619,8 +679,20 @@ impl GlyphGrid {
                 } else if edge && nc >= 3 && side_lit < 0.0 {
                     bright = (bright.max(0.30) + 0.12).min(1.0);
                 }
+                let cell_tint = if tint == [0, 0, 0] {
+                    tint
+                } else {
+                    let k = if prio == PRIO_ROOT { 0.75 } else { 0.70 };
+                    [
+                        (tint[0] as f32 * k) as i16,
+                        (tint[1] as f32 * k) as i16,
+                        (tint[2] as f32 * k) as i16,
+                    ]
+                };
                 let tone = (base_tone * (0.50 + 0.50 * bright.clamp(0.0, 1.0))).clamp(0.16, 1.0);
-                self.write_cell(col, row, prio, glyph, tone, alpha, true);
+                self.write_cell(
+                    col, row, prio, glyph, tone, alpha, true, cell_tint, 0.0, 0.0,
+                );
             }
         }
     }
@@ -659,6 +731,8 @@ impl GlyphGrid {
         self.cells.fill(Cell::default());
         self.field.resize(n, 0.0);
         self.field.fill(0.0);
+        self.field_pad.resize(n, 0);
+        self.field_pad.fill(0);
         let seed = scene.seed;
         let hw = rect.width() * 0.5 / zoom;
         let hh = rect.height() * 0.5 / zoom;
@@ -690,6 +764,7 @@ impl GlyphGrid {
                 rect,
                 seed ^ (ri as u64).wrapping_mul(0x9E37),
                 lod,
+                [-1, 1, -3],
             );
         }
 
@@ -724,6 +799,10 @@ impl GlyphGrid {
                 rect,
                 seed ^ 0x51A7 ^ (ri as u64).wrapping_mul(131),
                 lod,
+                match ribbon.role {
+                    WoodRole::Trunk | WoodRole::Limb => [8, 2, -4],
+                    _ => [5, 2, -3],
+                },
             );
         }
 
@@ -828,6 +907,7 @@ impl GlyphGrid {
                     }
                     if f > self.field[idx] {
                         self.field[idx] = f;
+                        self.field_pad[idx] = *_pi;
                     }
                 }
             }
@@ -853,7 +933,14 @@ impl GlyphGrid {
                 let n1 = vnoise(qx, qy);
                 let n2 = vnoise(qx * 0.53 + 9.2, qy * 0.47 + 4.4);
                 let n3 = vnoise(qx * 1.17 + 2.3, qy * 1.29 + 8.8);
-                let shape = f + edge_noise * (n1 - 0.5);
+                let (weight, branch) = scene
+                    .pads
+                    .get(self.field_pad[idx])
+                    .map(|pad| (pad.weight.max(0.0), pad.branch))
+                    .unwrap_or((1.0, 0));
+                let total = scene.dag.commits.len().max(1) as f32;
+                let wnorm = ((weight / total).sqrt()).clamp(0.0, 1.0);
+                let shape = f + edge_noise * (n1 - 0.5) + (wnorm - 0.30) * 0.14;
                 if shape < edge_cut {
                     continue;
                 }
@@ -866,9 +953,11 @@ impl GlyphGrid {
                 let dens = (f * 0.82 + 0.22 * n2 + 0.10 * (n1 - 0.5)).clamp(0.0, 1.0);
                 let t = (0.48 * dens + 0.26 * (0.5 + 0.5 * light) + 0.18 * n1 + 0.08 * n3)
                     .clamp(0.0, 1.0);
-                let tone =
-                    (0.40 + 0.60 * ((t - 0.20) / 0.62).clamp(0.0, 1.0)) * (1.0 - 0.12 * decor);
-                let alpha = 0.98 - 0.06 * decor;
+                let leaf_bright = 0.74 + 0.26 * wnorm;
+                let tone = (0.40 + 0.60 * ((t - 0.20) / 0.62).clamp(0.0, 1.0))
+                    * (1.0 - 0.12 * decor)
+                    * leaf_bright;
+                let alpha = (0.82 + 0.16 * wnorm) - 0.06 * decor;
                 let tsel = ((t + 0.10 * (n3 - 0.5)).clamp(0.0, 1.0)) * (0.44 + 0.56 * decor);
                 let set: &[Glyph] = if tsel < 0.34 {
                     &SET_A
@@ -887,11 +976,21 @@ impl GlyphGrid {
                     ^ (row as u32).wrapping_mul(5)
                     ^ ((n3 * 17.0) as u32)) as usize;
                 let glyph = set[var % set.len()];
+                let tint_base = branch_tint(branch);
+                let tint_k = 0.55 + 0.45 * wnorm;
+                let tint = [
+                    (tint_base[0] as f32 * tint_k) as i16,
+                    (tint_base[1] as f32 * tint_k) as i16,
+                    (tint_base[2] as f32 * tint_k) as i16,
+                ];
                 self.cells[idx] = Cell {
                     prio: PRIO_CANOPY,
                     glyph: glyph as u8,
                     tone: tone.clamp(0.14, 1.0),
                     alpha: alpha.clamp(0.0, 1.0),
+                    tint,
+                    dx: 0.0,
+                    dy: 0.0,
                 };
             }
         }
@@ -1073,9 +1172,9 @@ impl GlyphGrid {
                 } else {
                     (self.cw * 0.92 * scale, self.ch * 0.90 * scale)
                 };
-                let px = cx0 + ox + jx;
-                let py = cy0 + oy + jy;
-                draw_glyph(
+                let px = cx0 + cell.dx + ox + jx;
+                let py = cy0 + cell.dy + oy + jy;
+                draw_glyph_tinted(
                     painter,
                     Glyph::from_u8(cell.glyph),
                     Pos2::new(px, py),
@@ -1085,6 +1184,7 @@ impl GlyphGrid {
                     cell.tone,
                     alpha,
                     thick,
+                    cell.tint,
                 );
             }
         }

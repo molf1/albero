@@ -10,6 +10,19 @@ use crate::ui::tree_layout::TreeLayout;
 const INK: Color32 = Color32::from_rgb(246, 249, 246);
 const TEXT: Color32 = Color32::from_rgb(206, 214, 208);
 const MUTED: Color32 = Color32::from_rgb(132, 138, 134);
+const ACCENT: Color32 = Color32::from_rgb(255, 184, 122);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(255, 202, 152);
+
+fn pulse01(time: f32, phase: f32) -> f32 {
+    ((time * 1.6 + phase).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
+}
+
+fn age_color(age: f32, fresh: f32) -> Color32 {
+    let old = Color32::from_rgb(112, 120, 115);
+    let new = Color32::from_rgb(232, 238, 231);
+    let base = mix_color(old, new, (1.0 - age.clamp(0.0, 1.0)).powf(0.85));
+    mix_color(base, ACCENT, (fresh * 0.88).clamp(0.0, 1.0))
+}
 
 fn a8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
@@ -63,16 +76,39 @@ pub(crate) fn paint(
         )
     };
     let horizon = &scene.ground;
-    let horizon_margin = bw * 0.05;
-    let horizon_a = to_screen(GP::new(min_x - horizon_margin, horizon.base.y));
-    let horizon_b = to_screen(GP::new(max_x + horizon_margin, horizon.base.y));
-    painter.line_segment(
-        [horizon_a, horizon_b],
-        Stroke::new(
-            1.0,
-            with_alpha(Color32::from_rgb(148, 158, 150), 0.36 * reveal),
-        ),
-    );
+    let horizon_margin = bw * 0.035;
+    let hx0 = min_x - horizon_margin;
+    let hx1 = max_x + horizon_margin;
+    let hspan = (hx1 - hx0).max(1.0);
+    let hy = horizon.base.y;
+    let soft_line = |y: f32, width: f32, base_alpha: f32, rgb: (u8, u8, u8)| {
+        let color = Color32::from_rgb(rgb.0, rgb.1, rgb.2);
+        let strips = 56;
+        for i in 0..strips {
+            let t0 = i as f32 / strips as f32;
+            let t1 = (i + 1) as f32 / strips as f32;
+            let u = (t0 + t1) * 0.5;
+            let edge = (u.min(1.0 - u) / 0.16).clamp(0.0, 1.0);
+            let profile = edge * edge * (3.0 - 2.0 * edge);
+            let a = base_alpha * profile * reveal;
+            if a <= 0.002 {
+                continue;
+            }
+            let a_pt = to_screen(GP::new(hx0 + hspan * t0, y));
+            let b_pt = to_screen(GP::new(hx0 + hspan * t1, y));
+            painter.line_segment([a_pt, b_pt], Stroke::new(width, with_alpha(color, a)));
+        }
+    };
+    // Soft mist band above and a faint reflection band below the ground line.
+    for k in 0..4 {
+        let off = (k as f32 + 1.0) * 3.0;
+        let fade = 1.0 - k as f32 / 4.0;
+        soft_line(hy - off, 1.4, 0.028 * fade, (118, 134, 126));
+        soft_line(hy + off * 1.25, 1.6, 0.020 * fade, (126, 140, 132));
+    }
+    soft_line(hy, 7.0, 0.030, (116, 134, 126));
+    soft_line(hy, 2.4, 0.060, (132, 148, 139));
+    soft_line(hy, 1.0, 0.280, (162, 172, 164));
     let mut grid = GlyphGrid::default();
     grid.build(scene, cam_c, camera.zoom, viewport, time, &lod);
     grid.draw(painter, &lod, time, reduced, reveal);
@@ -159,6 +195,7 @@ pub(crate) fn paint(
         1
     };
     let zscale = (camera.zoom / 0.5).clamp(0.35, 1.0);
+    let mut reserved_rects: Vec<Rect> = Vec::new();
     for (idx, node) in layout.nodes.iter().enumerate() {
         let c = &scene.dag.commits[idx];
         let selected = selected_id == Some(node.commit_id.as_str());
@@ -192,37 +229,51 @@ pub(crate) fn paint(
         );
         let sel_scale = 1.0 + 0.30 * select_t + 0.14 * hover_t;
         let scale = if selected { 1.0 } else { zscale };
-        let zoom_scale = 0.92 + 0.18 * lod.marker_t + 0.30 * close;
+        let zoom_scale = 1.0 + 0.14 * lod.marker_t + 0.28 * close;
         let base_r = match c.kind {
-            Kind::Merge => 4.6,
-            Kind::Root => 4.2,
-            Kind::Normal => 3.9,
+            Kind::Merge => 5.6,
+            Kind::Root => 4.8,
+            Kind::Normal => 4.4,
         };
         let r = base_r * zoom_scale * sel_scale * scale * (0.55 + 0.45 * marker_reveal);
-        let halo = (2.2 + 0.6 * lod.marker_t + 0.8 * close + if head { 1.5 } else { 0.0 })
+        let halo = (2.4 + 0.7 * lod.marker_t + 0.8 * close + if head { 1.5 } else { 0.0 })
             * (0.95 + 0.05 * sel_scale)
             * (1.0 + 0.18 * close)
             * scale
             * (0.6 + 0.4 * marker_reveal);
-        let base_col = if selected {
-            Color32::from_rgb(255, 254, 246)
-        } else if head {
-            Color32::from_rgb(252, 252, 244)
-        } else if is_merge {
-            Color32::from_rgb(240, 245, 238)
+        let age = if total > 1 {
+            idx as f32 / (total - 1) as f32
         } else {
-            Color32::from_rgb(226, 234, 226)
+            0.0
+        };
+        let fresh = if head {
+            1.0
+        } else {
+            1.0 - smooth01(0.0, 0.16, age)
+        };
+        let aged = age_color(age, fresh);
+        let base_col = if selected {
+            Color32::from_rgb(255, 247, 235)
+        } else if is_merge {
+            mix_color(aged, Color32::from_rgb(246, 246, 238), 0.30)
+        } else {
+            aged
         };
         let marker_a = if selected {
             1.0
         } else if hovered {
-            0.98
+            1.0
         } else {
-            0.88 + 0.10 * lod.marker_t
+            (0.76 + 0.22 * (1.0 - age) + 0.04 * lod.marker_t).clamp(0.0, 1.0)
         };
         let marker_a = marker_a * marker_reveal;
         let col = with_alpha(base_col, marker_a);
-        let hole = Color32::from_rgba_unmultiplied(6, 8, 7, a8(0.97 * marker_a));
+        let glow = fresh.max(select_t * 0.5);
+        if glow > 0.02 {
+            let gl = (0.55 + 0.45 * pulse01(time, idx as f32 * 0.37 + 1.3)) * glow * marker_reveal;
+            painter.circle_filled(s, r + halo + 10.0, with_alpha(ACCENT, 0.035 * gl));
+            painter.circle_filled(s, r + halo + 4.0, with_alpha(ACCENT, 0.075 * gl));
+        }
         painter.circle_filled(
             s,
             r + halo,
@@ -236,37 +287,43 @@ pub(crate) fn paint(
                 Pos2::new(s.x - rad, s.y),
             ]
         };
-        if far && !is_merge {
-            painter.add(Shape::convex_polygon(diamond(r * 1.28), col, Stroke::NONE));
-            painter.add(Shape::convex_polygon(diamond(r * 0.66), hole, Stroke::NONE));
-            painter.add(Shape::convex_polygon(diamond(r * 0.26), col, Stroke::NONE));
-        } else if is_merge {
-            let d = r * 1.22;
-            painter.add(Shape::convex_polygon(diamond(d), col, Stroke::NONE));
-            painter.add(Shape::convex_polygon(diamond(r * 0.68), hole, Stroke::NONE));
-            painter.add(Shape::convex_polygon(diamond(r * 0.27), col, Stroke::NONE));
-            let outer = diamond(d + 2.6);
+        let outline_diamond = |rad: f32, width: f32, color: Color32| {
+            let pts = diamond(rad);
             for i in 0..4 {
-                painter.line_segment([outer[i], outer[(i + 1) % 4]], Stroke::new(1.1, col));
+                painter.line_segment([pts[i], pts[(i + 1) % 4]], Stroke::new(width, color));
+            }
+        };
+        if is_merge {
+            let d = r * 1.32;
+            painter.add(Shape::convex_polygon(diamond(d), col, Stroke::NONE));
+            outline_diamond(d + 2.5, 1.05, with_alpha(base_col, 0.55 * marker_a));
+        } else if far {
+            if head || selected || hovered {
+                painter.add(Shape::convex_polygon(diamond(r * 1.35), col, Stroke::NONE));
+            } else {
+                outline_diamond(r * 1.35, 1.25, col);
             }
         } else {
-            painter.circle_filled(s, r, col);
-            painter.circle_filled(s, (r - 1.35).max(0.4), hole);
-            if scale >= 0.55 {
-                let d0 = r + 2.3 * scale;
-                let d1 = d0 + (2.0 + 0.8 * lod.marker_t) * scale;
+            if head {
+                painter.circle_filled(s, r, col);
+            } else {
+                painter.circle_stroke(s, r, Stroke::new((r * 0.30).clamp(1.1, 1.8), col));
+            }
+            if scale >= 0.55 && !head {
+                let d0 = r + 2.0 * scale;
+                let d1 = d0 + (1.5 + 0.7 * lod.marker_t) * scale;
                 for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                     painter.line_segment(
                         [
                             Pos2::new(s.x + dx * d0, s.y + dy * d0),
                             Pos2::new(s.x + dx * d1, s.y + dy * d1),
                         ],
-                        Stroke::new(1.15 * scale, col),
+                        Stroke::new(1.05 * scale, col),
                     );
                 }
             }
             if selected || hovered {
-                painter.circle_filled(s, (r * 0.32).max(0.6), col);
+                painter.circle_filled(s, (r * 0.30).max(0.6), col);
             }
         }
         let pulse = (time * 2.6 + idx as f32 * 0.7).sin();
@@ -287,13 +344,16 @@ pub(crate) fn paint(
                 Stroke::new(1.0, with_alpha(TEXT, 0.70 * hover_t * marker_reveal)),
             );
         }
-        if head && !far {
+        if head {
             painter.circle_stroke(
                 s,
                 r + 5.0 + pulse * 0.55 * (0.4 + 0.6 * close),
                 Stroke::new(
                     1.1,
-                    with_alpha(INK, (0.72 + 0.10 * close + 0.08 * pulse) * marker_reveal),
+                    with_alpha(
+                        ACCENT_SOFT,
+                        (0.58 + 0.16 * close + 0.10 * pulse) * marker_reveal,
+                    ),
                 ),
             );
         }
@@ -314,12 +374,12 @@ pub(crate) fn paint(
             let g = painter.layout_no_wrap(
                 "HEAD".to_owned(),
                 FontId::monospace(9.2),
-                with_alpha(INK, 0.9 * marker_reveal),
+                with_alpha(ACCENT_SOFT, 0.96 * marker_reveal),
             );
             let g2 = painter.layout_no_wrap(
                 label,
                 FontId::monospace(8.2),
-                with_alpha(MUTED, 0.9 * marker_reveal),
+                with_alpha(TEXT, 0.88 * marker_reveal),
             );
             let w = g.size().x.max(g2.size().x) + 12.0;
             let h = g.size().y + g2.size().y + 3.0;
@@ -328,25 +388,21 @@ pub(crate) fn paint(
             let bg = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(w, h));
             painter.rect_filled(
                 bg,
-                4.0,
-                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.84 * marker_reveal)),
-            );
-            painter.rect_stroke(
-                bg,
-                4.0,
-                Stroke::new(
-                    1.0,
-                    with_alpha(Color32::from_rgb(66, 81, 72), 0.9 * marker_reveal),
-                ),
-                eframe::egui::StrokeKind::Inside,
+                3.0,
+                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.78 * marker_reveal)),
             );
             let g1h = g.size().y;
-            painter.galley(Pos2::new(bx + (w - g.size().x) * 0.5, by + 1.5), g, INK);
+            painter.galley(
+                Pos2::new(bx + (w - g.size().x) * 0.5, by + 1.5),
+                g,
+                with_alpha(ACCENT_SOFT, 0.96 * marker_reveal),
+            );
             painter.galley(
                 Pos2::new(bx + (w - g2.size().x) * 0.5, by + 1.5 + g1h),
                 g2,
-                MUTED,
+                with_alpha(TEXT, 0.88 * marker_reveal),
             );
+            reserved_rects.push(bg.expand2(Vec2::new(5.0, 4.0)));
         }
         if (selected || hovered) && close > 0.25 {
             let g = painter.layout_no_wrap(
@@ -362,97 +418,140 @@ pub(crate) fn paint(
             let bg = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
             painter.rect_filled(
                 bg,
-                4.0,
-                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.92 * close * marker_reveal)),
-            );
-            painter.rect_stroke(
-                bg,
-                4.0,
-                Stroke::new(
-                    1.0,
-                    with_alpha(Color32::from_rgb(72, 88, 78), close * marker_reveal),
-                ),
-                eframe::egui::StrokeKind::Inside,
+                3.0,
+                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.86 * close * marker_reveal)),
             );
             painter.galley(
                 Pos2::new(bx + 5.0, by + 2.0),
                 g,
                 with_alpha(INK, 0.92 * close * marker_reveal),
             );
+            reserved_rects.push(bg.expand2(Vec2::new(4.0, 3.0)));
         }
     }
 
-    // Branch labels attached to actual reference tip commits.
+    // Branch labels: collision-aware, with a short leader back to the tip.
     if layout.nodes.len() <= 160 && marker_reveal > 0.001 {
-        let mut placed: Vec<Rect> = Vec::new();
-        let font_size = 9.1 + 1.1 * close;
-        for lbl in &scene.branch_labels {
+        let mut order: Vec<usize> = (0..scene.branch_labels.len()).collect();
+        order.sort_by_key(|&i| (i != 0, i));
+        for lbl_idx in order {
+            let lbl = &scene.branch_labels[lbl_idx];
+            let is_main = lbl_idx == 0;
             let Some(pos) = scene.commit_pos.get(lbl.commit).copied() else {
                 continue;
             };
             let hot = selected_id == Some(layout.nodes[lbl.commit].commit_id.as_str());
-            let s = to_screen(pos + GP::new(lbl.side * 14.0, -4.0));
-            if !viewport.expand(110.0).contains(s) {
+            let anchor = to_screen(pos);
+            if !viewport.expand(90.0).contains(anchor) {
                 continue;
             }
+            let font_size = if is_main {
+                9.8 + 1.0 * close
+            } else {
+                8.5 + 0.8 * close
+            };
             let col = with_alpha(
                 if hot {
                     INK
+                } else if is_main {
+                    mix_color(TEXT, ACCENT_SOFT, 0.18 + 0.16 * close)
                 } else {
-                    crate::ui::bonsai::render::mix_color(MUTED, TEXT, 0.4 + 0.3 * close)
+                    mix_color(MUTED, TEXT, 0.42 + 0.34 * close)
                 },
-                0.95 * marker_reveal,
+                (if is_main { 0.98 } else { 0.86 }) * marker_reveal,
             );
             let galley =
                 painter.layout_no_wrap(lbl.name.clone(), FontId::monospace(font_size), col);
             let size = galley.size();
-            let x = if lbl.side >= 0.0 {
-                s.x + 16.0
+            let pad = if is_main {
+                Vec2::new(6.5, 3.0)
             } else {
-                s.x - 16.0 - size.x
+                Vec2::new(5.5, 2.4)
             };
-            let x = x.clamp(
-                viewport.left() + 8.0,
-                (viewport.right() - 8.0 - size.x).max(viewport.left() + 8.0),
-            );
-            let mut chosen = None;
-            let label_dy = (1.0 - marker_reveal) * 5.0;
-            for dy in [0.0f32, -16.0, 16.0, -32.0, 32.0] {
-                let lp = Pos2::new(x, s.y + 3.0 - size.y * 0.5 + dy + label_dy);
-                let bg = Rect::from_min_size(lp, size).expand2(Vec2::new(5.0, 2.6));
-                if !placed.iter().any(|r| r.intersects(bg.expand(2.0))) {
-                    chosen = Some((lp, bg));
-                    break;
+            let box_size = size + pad * 2.0;
+            let preferred_side = if lbl.side >= 0.0 { 1.0 } else { -1.0 };
+            let sides = [preferred_side, -preferred_side];
+            let mut chosen: Option<Rect> = None;
+            let mut best_overlap = f32::INFINITY;
+            let mut best_rect: Option<Rect> = None;
+            'search: for gap in [16.0f32, 24.0, 34.0] {
+                for &side in &sides {
+                    for dy in [0.0f32, -15.0, 15.0, -30.0, 30.0, -45.0, 45.0, -62.0, 62.0] {
+                        let raw_x = if side > 0.0 {
+                            anchor.x + gap
+                        } else {
+                            anchor.x - gap - box_size.x
+                        };
+                        let x = raw_x.clamp(
+                            viewport.left() + 8.0,
+                            (viewport.right() - 8.0 - box_size.x).max(viewport.left() + 8.0),
+                        );
+                        let label_dy = (1.0 - marker_reveal) * 4.0;
+                        let y = (anchor.y - box_size.y * 0.5 + dy + label_dy).clamp(
+                            viewport.top() + 34.0,
+                            (viewport.bottom() - 34.0 - box_size.y).max(viewport.top() + 34.0),
+                        );
+                        let bg = Rect::from_min_size(Pos2::new(x, y), box_size);
+                        let hit_area: f32 = reserved_rects
+                            .iter()
+                            .map(|r| rect_overlap(r.expand(2.5), bg))
+                            .sum();
+                        if hit_area <= 0.01 {
+                            chosen = Some(bg);
+                            break 'search;
+                        }
+                        if hit_area < best_overlap {
+                            best_overlap = hit_area;
+                            best_rect = Some(bg);
+                        }
+                    }
                 }
             }
-            let Some((lp, bg)) = chosen else {
+            let bg = chosen.or_else(|| {
+                (best_overlap < box_size.x * box_size.y * 0.22)
+                    .then_some(best_rect)
+                    .flatten()
+            });
+            let Some(bg) = bg else {
                 continue;
             };
-            placed.push(bg);
-            painter.line_segment(
-                [s, Pos2::new(bg.left(), bg.center().y)],
-                Stroke::new(
-                    0.8,
-                    with_alpha(Color32::from_rgb(128, 139, 131), 0.38 * marker_reveal),
-                ),
+            let lp = bg.min + pad;
+            let end = Pos2::new(
+                anchor.x.clamp(bg.left() + 1.0, bg.right() - 1.0),
+                anchor.y.clamp(bg.top() + 1.0, bg.bottom() - 1.0),
             );
+            let leader = if is_main {
+                with_alpha(ACCENT_SOFT, 0.56 * marker_reveal)
+            } else {
+                with_alpha(Color32::from_rgb(138, 150, 142), 0.42 * marker_reveal)
+            };
+            if anchor.distance(end) > 2.0 {
+                painter.line_segment(
+                    [anchor, end],
+                    Stroke::new(if is_main { 0.95 } else { 0.75 }, leader),
+                );
+            }
+            painter.circle_filled(anchor, if is_main { 1.7 } else { 1.3 }, leader);
             painter.rect_filled(
                 bg,
-                4.0,
-                Color32::from_rgba_unmultiplied(8, 11, 9, a8(0.88 * marker_reveal)),
-            );
-            painter.rect_stroke(
-                bg,
-                4.0,
-                Stroke::new(
-                    0.9,
-                    with_alpha(Color32::from_rgb(54, 66, 58), 0.72 * marker_reveal),
+                3.0,
+                Color32::from_rgba_unmultiplied(
+                    8,
+                    11,
+                    9,
+                    a8((if is_main { 0.80 } else { 0.64 }) * marker_reveal),
                 ),
-                eframe::egui::StrokeKind::Inside,
             );
             painter.galley(lp, galley, col);
+            reserved_rects.push(bg);
         }
     }
+}
+
+fn rect_overlap(a: Rect, b: Rect) -> f32 {
+    let w = (a.right().min(b.right()) - a.left().max(b.left())).max(0.0);
+    let h = (a.bottom().min(b.bottom()) - a.top().max(b.top())).max(0.0);
+    w * h
 }
 
 fn smooth01(a: f32, b: f32, x: f32) -> f32 {
@@ -585,16 +684,22 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
             } else {
                 Glyph::Backtick
             };
-            super::glyph::draw_glyph(
+            let leaf_tint = super::glyph::branch_tint(pad.branch);
+            super::glyph::draw_glyph_tinted(
                 painter,
                 glyph,
                 sp,
                 size * (0.55 + 0.45 * flutter),
                 size,
                 angle,
-                0.58 + 0.16 * h4,
+                0.62 + 0.16 * h4,
                 alpha,
                 0.95,
+                [
+                    (leaf_tint[0] as f32 * 0.9) as i16,
+                    (leaf_tint[1] as f32 * 0.9) as i16,
+                    (leaf_tint[2] as f32 * 0.9) as i16,
+                ],
             );
         }
     }
