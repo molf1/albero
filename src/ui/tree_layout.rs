@@ -684,6 +684,40 @@ mod tests {
     }
 
     #[test]
+    fn long_stacked_branch_becomes_the_trunk_keeping_each_branch_limb() {
+        let mut commits = Vec::new();
+        for index in (0..=8).rev() {
+            let id = format!("c{index}");
+            if index == 0 {
+                commits.push(commit(&id, &[]));
+            } else {
+                let parent = format!("c{}", index - 1);
+                commits.push(commit(&id, &[&parent]));
+            }
+        }
+        let branches = vec![
+            ("main".to_owned(), "c0".to_owned()),
+            ("develop/M1".to_owned(), "c1".to_owned()),
+            ("develop/M2".to_owned(), "c6".to_owned()),
+            ("develop/M3".to_owned(), "c8".to_owned()),
+        ];
+        let layout = layout(commits, &branches);
+        let scene = layout.bonsai.as_ref().unwrap();
+        assert_eq!(scene.chain_nodes[0].len(), 5);
+        assert_eq!(layout.limbs[0].name.as_deref(), Some("develop/M2"));
+        for (name, tip) in &branches {
+            assert!(
+                scene.branch_labels.iter().any(
+                    |label| label.name == *name && layout.nodes[label.commit].commit_id == *tip
+                ),
+                "label {name} at {tip}"
+            );
+            let limb = layout.node(tip).unwrap().branch_index;
+            assert_eq!(layout.limbs[limb].name.as_deref(), Some(name.as_str()));
+        }
+    }
+
+    #[test]
     fn named_branch_gets_its_own_limb_rooted_in_parent_branch() {
         let commits = vec![
             commit("M", &["A", "B"]),
