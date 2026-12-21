@@ -336,17 +336,15 @@ impl TreeLayout {
         let seed = stable_hash(&raw[0].id) ^ (n as u64).wrapping_mul(0x9E37_79B9);
         let mut branch_names: Vec<String> = Vec::new();
         let mut branch_tips: Vec<usize> = Vec::new();
-        if let Some((name, sha)) = branches.first() {
-            branch_names.push(if name.is_empty() {
-                "main".to_owned()
-            } else {
-                name.clone()
-            });
-            branch_tips.push(id_to_index.get(sha.as_str()).copied().unwrap_or(head_index));
-        } else {
-            branch_names.push("main".to_owned());
-            branch_tips.push(head_index);
-        }
+        let (first_name, first_tip) = match branches.first() {
+            Some((name, sha)) => match id_to_index.get(sha.as_str()) {
+                Some(&tip) => (name.clone(), tip),
+                None => (String::new(), head_index),
+            },
+            None => ("main".to_owned(), head_index),
+        };
+        branch_names.push(first_name);
+        branch_tips.push(first_tip);
         for (name, sha) in branches.iter().skip(1) {
             if let Some(&tip) = id_to_index.get(sha.as_str()) {
                 branch_names.push(name.clone());
@@ -418,14 +416,14 @@ impl TreeLayout {
         for (bi, branch) in scene.dag.branches.iter().enumerate() {
             let tip = branch.tip;
             let cid = scene.chain_of.get(tip).copied().unwrap_or(0);
-            chain_names.entry(cid).or_insert_with(|| {
-                scene
-                    .dag
-                    .branch_names
-                    .get(bi)
-                    .cloned()
-                    .unwrap_or_else(|| "main".to_owned())
-            });
+            if let Some(name) = scene
+                .dag
+                .branch_names
+                .get(bi)
+                .filter(|name| !name.is_empty())
+            {
+                chain_names.entry(cid).or_insert_with(|| name.clone());
+            }
         }
         for (cid, nodes_c) in scene.chain_nodes.iter().enumerate() {
             let depth = scene.chain_depth.get(cid).copied().unwrap_or(0);
@@ -616,6 +614,73 @@ mod tests {
                 && branch.start == layout.node(&branch.source_commit_id).unwrap().position
                 && branch.end == layout.node(&branch.target_parent_id).unwrap().position
         }));
+    }
+
+    #[test]
+    fn stacked_branches_get_their_own_limbs_and_commits() {
+        let commits = vec![
+            commit("D", &["C"]),
+            commit("C", &["B"]),
+            commit("B", &["A"]),
+            commit("A", &["R"]),
+            commit("R", &[]),
+        ];
+        let branches = vec![
+            ("main".to_owned(), "R".to_owned()),
+            ("develop/M1".to_owned(), "A".to_owned()),
+            ("develop/M2".to_owned(), "C".to_owned()),
+            ("develop/M3".to_owned(), "D".to_owned()),
+        ];
+        let layout = layout(commits, &branches);
+        let scene = layout.bonsai.as_ref().unwrap();
+        let label_pairs: Vec<(String, String)> = scene
+            .branch_labels
+            .iter()
+            .map(|label| {
+                (
+                    label.name.clone(),
+                    layout.nodes[label.commit].commit_id.clone(),
+                )
+            })
+            .collect();
+        for (name, tip) in &branches {
+            assert!(
+                label_pairs
+                    .iter()
+                    .any(|(label, commit)| label == name && commit == tip),
+                "missing label {name} at {tip}: {label_pairs:?}"
+            );
+        }
+        assert_eq!(label_pairs.len(), branches.len());
+        for name in ["main", "develop/M1", "develop/M2", "develop/M3"] {
+            assert_eq!(
+                layout
+                    .limbs
+                    .iter()
+                    .filter(|limb| limb.name.as_deref() == Some(name))
+                    .count(),
+                1,
+                "limb {name}"
+            );
+        }
+        let limb_of = |id: &str| layout.node(id).unwrap().branch_index;
+        let main_limb = layout
+            .limbs
+            .iter()
+            .position(|limb| limb.name.as_deref() == Some("main"))
+            .unwrap();
+        assert_eq!(limb_of("R"), main_limb);
+        assert_ne!(limb_of("A"), limb_of("R"));
+        assert_ne!(limb_of("C"), limb_of("A"));
+        assert_eq!(limb_of("B"), limb_of("C"));
+        assert_ne!(limb_of("D"), limb_of("C"));
+        let m1 = layout.node("A").unwrap().branch_index;
+        let m2 = layout.node("C").unwrap().branch_index;
+        let m3 = layout.node("D").unwrap().branch_index;
+        let main = layout.node("R").unwrap().branch_index;
+        assert_eq!(layout.limbs[m1].parent, Some(main));
+        assert_eq!(layout.limbs[m2].parent, Some(m1));
+        assert_eq!(layout.limbs[m3].parent, Some(m2));
     }
 
     #[test]

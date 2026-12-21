@@ -131,30 +131,39 @@ struct Chain {
     tip_dir: GP,
 }
 
-fn start_chain(start: usize, dag: &Dag, chain_of: &mut [usize], chains: &mut Vec<Chain>) {
+fn start_chain(
+    start: usize,
+    dag: &Dag,
+    chain_of: &mut [usize],
+    chains: &mut Vec<Chain>,
+    stop_at: Option<&[bool]>,
+) {
+    let n = dag.commits.len();
     let cid = chains.len();
     let mut nodes = Vec::new();
     let mut cur = start;
     let mut fork_commit = None;
-    let mut parent = None;
     loop {
         chain_of[cur] = cid;
         nodes.push(cur);
-        if let Some(&p) = dag.commits[cur].parents.first() {
-            if chain_of[p] == usize::MAX {
-                cur = p;
-                continue;
-            }
-            fork_commit = Some(p);
-            parent = Some(chain_of[p]);
+        let Some(&p) = dag.commits[cur].parents.first() else {
+            break;
+        };
+        if p >= n {
             break;
         }
+        let is_ref_stop = stop_at.is_some_and(|stops| stops[p] && p != start);
+        if chain_of[p] == usize::MAX && !is_ref_stop {
+            cur = p;
+            continue;
+        }
+        fork_commit = Some(p);
         break;
     }
     nodes.reverse();
     chains.push(Chain {
         nodes,
-        parent,
+        parent: None,
         fork_commit,
         fork_idx: 0,
         children: Vec::new(),
@@ -168,39 +177,57 @@ fn start_chain(start: usize, dag: &Dag, chain_of: &mut [usize], chains: &mut Vec
 fn decompose(dag: &Dag) -> Vec<Chain> {
     let n = dag.commits.len();
     let mut chain_of = vec![usize::MAX; n];
-    let mut is_first_parent = vec![false; n];
-    for c in &dag.commits {
-        if let Some(&p) = c.parents.first() {
-            if p < n {
-                is_first_parent[p] = true;
-            }
+    let mut chains: Vec<Chain> = Vec::new();
+    let mut ref_tips = vec![false; n];
+    for branch in &dag.branches {
+        if branch.tip < n {
+            ref_tips[branch.tip] = true;
         }
     }
-    let mut chains: Vec<Chain> = Vec::new();
-    start_chain(dag.head, dag, &mut chain_of, &mut chains);
+    let trunk = dag
+        .branches
+        .first()
+        .map(|branch| branch.tip)
+        .unwrap_or(dag.head)
+        .min(n.saturating_sub(1));
+    start_chain(trunk, dag, &mut chain_of, &mut chains, None);
     let mut heads: Vec<usize> = (0..n)
-        .filter(|&i| !is_first_parent[i] && chain_of[i] == usize::MAX)
+        .filter(|&i| ref_tips[i] && chain_of[i] == usize::MAX)
         .collect();
-    heads.sort_unstable();
+    heads.sort_unstable_by(|&a, &b| b.cmp(&a));
     for h in heads {
         if chain_of[h] == usize::MAX {
-            start_chain(h, dag, &mut chain_of, &mut chains);
+            start_chain(h, dag, &mut chain_of, &mut chains, Some(&ref_tips));
         }
     }
     for i in 0..n {
         if chain_of[i] == usize::MAX {
-            start_chain(i, dag, &mut chain_of, &mut chains);
+            start_chain(i, dag, &mut chain_of, &mut chains, Some(&ref_tips));
+        }
+    }
+    let mut parents = vec![None; chains.len()];
+    let mut forks = vec![None; chains.len()];
+    for c in 0..chains.len() {
+        let Some(fc) = chains[c].fork_commit else {
+            continue;
+        };
+        let pc = chain_of[fc];
+        if pc == usize::MAX || pc == c {
+            continue;
+        }
+        if let Some(idx) = chains[pc].nodes.iter().position(|&x| x == fc) {
+            chains[c].fork_idx = idx;
+            parents[c] = Some(pc);
+            forks[c] = Some(fc);
         }
     }
     for c in 0..chains.len() {
-        if let (Some(pc), Some(fc)) = (chains[c].parent, chains[c].fork_commit) {
-            if let Some(idx) = chains[pc].nodes.iter().position(|&x| x == fc) {
-                chains[c].fork_idx = idx;
-                chains[pc].children.push(c);
-            } else {
-                chains[c].parent = None;
-                chains[c].fork_commit = None;
-            }
+        chains[c].parent = parents[c];
+        chains[c].fork_commit = forks[c];
+    }
+    for c in 0..chains.len() {
+        if let Some(pc) = chains[c].parent {
+            chains[pc].children.push(c);
         }
     }
     for c in 0..chains.len() {
@@ -991,16 +1018,22 @@ pub fn layout_scene(scene: &mut Scene) {
     // Branch labels attached to actual reference tip commits.
     let mut branch_labels = Vec::with_capacity(scene.dag.branches.len());
     for (bi, branch) in scene.dag.branches.iter().enumerate() {
+        let Some(name) = scene
+            .dag
+            .branch_names
+            .get(bi)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
         let tip = branch.tip;
+        if tip >= commits {
+            continue;
+        }
         let pos = commit_pos[tip];
         let side = if pos.x >= 0.0 { 1.0 } else { -1.0 };
         branch_labels.push(BranchLabel {
-            name: scene
-                .dag
-                .branch_names
-                .get(bi + 1)
-                .cloned()
-                .unwrap_or_else(|| format!("branch/{}", bi + 1)),
+            name: name.clone(),
             pos: pos + GP::new(side * 16.0, -4.0),
             side,
             commit: tip,

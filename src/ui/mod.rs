@@ -94,12 +94,40 @@ impl HistoryCache {
                 Some(Head::Unborn { branch }) => branch.clone(),
                 _ => String::new(),
             };
-            let mut branch_pairs: Vec<(String, String)> = vec![(main_name.clone(), head_sha)];
-            if let Some(repo) = state.repository() {
-                for branch in &repo.branches {
-                    if branch.kind == BranchKind::Local && branch.name != main_name {
-                        branch_pairs.push((branch.name.clone(), branch.commit.clone()));
-                    }
+            let local_branches: Vec<_> = state
+                .repository()
+                .map(|repo| {
+                    repo.branches
+                        .iter()
+                        .filter(|branch| branch.kind == BranchKind::Local)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let default_branch = local_branches
+                .iter()
+                .find(|branch| branch.name == "main")
+                .or_else(|| local_branches.iter().find(|branch| branch.name == "master"))
+                .or_else(|| {
+                    local_branches
+                        .iter()
+                        .find(|branch| branch.name == main_name)
+                })
+                .or_else(|| local_branches.first());
+            let mut branch_pairs: Vec<(String, String)> = Vec::new();
+            if let Some(branch) = default_branch {
+                branch_pairs.push((branch.name.clone(), branch.commit.clone()));
+            } else if !head_sha.is_empty() {
+                let name = if main_name.is_empty() {
+                    "HEAD".to_owned()
+                } else {
+                    main_name.clone()
+                };
+                branch_pairs.push((name, head_sha));
+            }
+            for branch in &local_branches {
+                if branch_pairs.first().map(|(name, _)| name.as_str()) != Some(branch.name.as_str())
+                {
+                    branch_pairs.push((branch.name.clone(), branch.commit.clone()));
                 }
             }
             self.layout = Some(TreeLayout::build_with_branches(
