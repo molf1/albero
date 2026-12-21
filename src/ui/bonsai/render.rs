@@ -1,6 +1,6 @@
 use eframe::egui::{Color32, FontId, Id, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
-use super::geom::GP;
+use super::geom::{GP, hash_u};
 use super::glyph::{CELL_H, CELL_W, Glyph, GlyphGrid};
 use super::layout::Kind;
 use super::lod::Lod;
@@ -128,6 +128,18 @@ pub(crate) fn paint(
             );
         }
     }
+
+    paint_ambient(
+        painter,
+        scene,
+        &to_screen,
+        viewport,
+        camera.zoom,
+        reveal,
+        time,
+        lod.decor_t,
+        reduced,
+    );
 
     // Commit markers.
     let total = layout.nodes.len();
@@ -431,6 +443,208 @@ pub(crate) fn paint(
             painter.galley(lp, galley, col);
         }
     }
+}
+
+fn smooth01(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn gray_color(tone: f32, alpha: f32) -> Color32 {
+    let g = (tone.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(g, g, g, a8(alpha))
+}
+
+fn paint_ambient<F: Fn(GP) -> Pos2>(
+    painter: &Painter,
+    scene: &super::layout::Scene,
+    to_screen: &F,
+    viewport: Rect,
+    zoom: f32,
+    reveal: f32,
+    time: f32,
+    decor: f32,
+    reduced: bool,
+) {
+    let ambient_reveal = smooth01(0.30, 1.0, reveal);
+    if ambient_reveal <= 0.001 {
+        return;
+    }
+    let t = if reduced { 0.0 } else { time };
+    let (min_x, min_y, max_x, max_y) = scene.bounds;
+    let bw = (max_x - min_x).max(1.0);
+    let bh = (max_y - min_y).max(1.0);
+    let cx = (min_x + max_x) * 0.5;
+    let canopy_y = min_y + bh * 0.30;
+
+    // Birds: small checkmarks circling and flapping above the canopy.
+    let bird_count = (4 + scene.pads.len() / 6).clamp(4, 7);
+    for i in 0..bird_count {
+        let seed = scene.seed ^ 0xB1D5_0000u64 ^ (i as u64 + 1) * 0x9E37_79B9;
+        let h0 = hash_u(seed, 1);
+        let h1 = hash_u(seed, 2);
+        let h2 = hash_u(seed, 3);
+        let h3 = hash_u(seed, 4);
+        let h4 = hash_u(seed, 5);
+        let h5 = hash_u(seed, 6);
+        let dir = if h0 > 0.5 { 1.0 } else { -1.0 };
+        let ang = t * (0.16 + 0.13 * h1) * dir + h2 * std::f32::consts::TAU;
+        let rx = bw * (0.30 + 0.22 * h3) + 26.0;
+        let ry = bh * (0.07 + 0.07 * h4) + 12.0;
+        let wx = cx + rx * ang.cos() * (0.82 + 0.28 * h5) + (h4 - 0.5) * bw * 0.10;
+        let wy = canopy_y
+            + ry * ang.sin()
+            + (h5 - 0.5) * bh * 0.08
+            + (t * (0.65 + 0.5 * h1) + h2 * 6.28).sin() * 3.5;
+        let sp = to_screen(GP::new(wx, wy));
+        if !viewport.expand(70.0).contains(sp) {
+            continue;
+        }
+        let size = (zoom * 10.5).clamp(5.5, 15.0) * (0.82 + 0.28 * h3);
+        let flap = (t * (4.4 + 2.4 * h1) + h2 * 6.28 + (t * 0.8).sin() * 0.7).sin();
+        let alpha = ambient_reveal * (0.50 + 0.20 * h4) * (0.78 + 0.22 * decor);
+        draw_bird(painter, sp, size, flap, alpha, 0.74 + 0.12 * h5);
+    }
+
+    // Insects: tiny crosses flitting around the foliage pads.
+    let pads = &scene.pads;
+    let fallback = GP::new(cx, canopy_y);
+    let insect_count = (6 + scene.dag.commits.len() / 8).clamp(6, 12);
+    for i in 0..insect_count {
+        let seed = scene.seed ^ 0x1A5E_C700u64 ^ (i as u64 + 1) * 0x85EB_CA6B;
+        let h0 = hash_u(seed, 1);
+        let h1 = hash_u(seed, 2);
+        let h2 = hash_u(seed, 3);
+        let h3 = hash_u(seed, 4);
+        let h4 = hash_u(seed, 5);
+        let h5 = hash_u(seed, 6);
+        let pad = if pads.is_empty() {
+            None
+        } else {
+            pads.get(((h0 * pads.len() as f32) as usize + i) % pads.len())
+        };
+        let (center, rx, ry) = pad
+            .map(|pad| (pad.center, pad.rx, pad.ry))
+            .unwrap_or((fallback, 34.0, 24.0));
+        let phase = h1 * std::f32::consts::TAU;
+        let rate = 1.5 + 1.3 * h2;
+        let orbit = (rx.min(54.0) * 0.62 + 7.0) * (0.65 + 0.50 * h3);
+        let bob = (ry.min(36.0) * 0.52 + 5.0) * (0.65 + 0.50 * h4);
+        let ox = (h3 - 0.5) * rx * 0.9;
+        let oy = (h4 - 0.5) * ry * 0.7;
+        let wx = center.x
+            + ox
+            + orbit
+                * ((t * rate + phase).sin() * 0.62 + (t * rate * 2.17 + phase * 1.7).sin() * 0.38);
+        let wy = center.y
+            + oy
+            + bob
+                * ((t * rate * 1.31 + phase * 2.1).cos() * 0.60
+                    + (t * rate * 0.73 + phase * 0.5).sin() * 0.40);
+        let sp = to_screen(GP::new(wx, wy));
+        if !viewport.expand(40.0).contains(sp) {
+            continue;
+        }
+        let size = (zoom * 11.5).clamp(5.5, 14.0) * (0.78 + 0.34 * h5);
+        let rot = (t * (0.7 + 0.6 * h3) + phase).sin() * 0.55;
+        let breathe = 0.75 + 0.25 * (t * (3.0 + 2.0 * h4) + phase).sin().abs();
+        let alpha = ambient_reveal * (0.52 + 0.26 * h5) * (0.72 + 0.28 * decor);
+        super::glyph::draw_glyph(
+            painter,
+            Glyph::X,
+            sp,
+            size * breathe,
+            size * breathe,
+            rot,
+            0.52 + 0.16 * h2,
+            alpha,
+            1.02,
+        );
+    }
+
+    // Falling leaves: drifting down from the canopy to the ground.
+    let leaf_count = (10 + scene.dag.commits.len() / 4 + pads.len()).clamp(10, 30);
+    let ground_y = scene.ground.base.y + scene.ground.mound_ry * 0.22 + 3.0;
+    for i in 0..leaf_count {
+        let seed = scene.seed ^ 0x1EAF_0000u64 ^ (i as u64 + 1) * 0x94D0_49BB;
+        let h0 = hash_u(seed, 1);
+        let h1 = hash_u(seed, 2);
+        let h2 = hash_u(seed, 3);
+        let h3 = hash_u(seed, 4);
+        let h4 = hash_u(seed, 5);
+        let h5 = hash_u(seed, 6);
+        let h6 = hash_u(seed, 7);
+        let pad = if pads.is_empty() {
+            None
+        } else {
+            pads.get(((h0 * pads.len() as f32) as usize + i * 3) % pads.len())
+        };
+        let (center, rx, ry) = pad
+            .map(|pad| (pad.center, pad.rx, pad.ry))
+            .unwrap_or((fallback, 30.0, 20.0));
+        let start_x = center.x + (h1 * 2.0 - 1.0) * rx * 0.72;
+        let start_y = center.y + (h2 * 2.0 - 1.0) * ry * 0.52;
+        let fall_dist = (ground_y - start_y).max(36.0);
+        let duration = 5.5 + 5.5 * h3;
+        let phase = h4;
+        let prog = (t / duration + phase).rem_euclid(1.0);
+        let fall = prog.powf(1.12);
+        let wind = (h5 - 0.5) * 42.0;
+        let sway = (12.0 + 17.0 * h6) * (0.35 + 0.65 * prog);
+        let wx = start_x + wind * prog + (prog * 7.5 + h6 * 6.28).sin() * sway;
+        let wy = start_y + fall_dist * fall;
+        let sp = to_screen(GP::new(wx, wy));
+        if !viewport.expand(40.0).contains(sp) {
+            continue;
+        }
+        let fade = smooth01(0.0, 0.10, prog) * (1.0 - smooth01(0.84, 1.0, prog));
+        let alpha = ambient_reveal * fade * (0.48 + 0.27 * h5) * (0.78 + 0.22 * decor);
+        let size = (zoom * 9.2).clamp(5.0, 12.0) * (0.82 + 0.38 * h0);
+        let angle = h6 * std::f32::consts::TAU
+            + prog * (1.8 + 2.4 * h2) * std::f32::consts::TAU
+            + (t * (2.2 + 1.8 * h3) + h1 * 6.28).sin() * 0.55;
+        let flutter = (prog * (2.0 + 3.0 * h1) * std::f32::consts::TAU + h6 * 6.28)
+            .cos()
+            .abs();
+        draw_leaf(painter, sp, size, angle, flutter, alpha, 0.58 + 0.18 * h4);
+    }
+}
+
+fn draw_bird(painter: &Painter, pos: Pos2, size: f32, flap: f32, alpha: f32, tone: f32) {
+    let col = gray_color(tone, alpha);
+    let up = flap.clamp(-1.0, 1.0) * 0.5 + 0.5;
+    let vertex = Pos2::new(pos.x + size * 0.10, pos.y + size * 0.30);
+    let left = Pos2::new(pos.x - size * 0.80, pos.y + size * (0.08 - 0.30 * up));
+    let right = Pos2::new(pos.x + size * 1.00, pos.y + size * (0.22 - 0.78 * up));
+    let stroke = Stroke::new((size * 0.16).clamp(1.0, 1.7), col);
+    painter.line_segment([left, vertex], stroke);
+    painter.line_segment([vertex, right], stroke);
+}
+
+fn draw_leaf(
+    painter: &Painter,
+    pos: Pos2,
+    len: f32,
+    angle: f32,
+    flutter: f32,
+    alpha: f32,
+    tone: f32,
+) {
+    let col = gray_color(tone, alpha);
+    let dir = Vec2::new(angle.cos(), angle.sin());
+    let nrm = Vec2::new(-dir.y, dir.x);
+    let width = len * 0.36 * (0.32 + 0.68 * flutter.clamp(0.0, 1.0));
+    let front = pos + dir * (len * 0.55);
+    let back = pos - dir * (len * 0.45);
+    let mid_a = pos + dir * (len * 0.04) + nrm * width;
+    let mid_b = pos + dir * (len * 0.04) - nrm * width;
+    let stroke = Stroke::new((len * 0.15).clamp(0.75, 1.45), col);
+    painter.add(Shape::line(vec![front, mid_a, back, mid_b, front], stroke));
+    let vein = gray_color(tone * 0.86, alpha * 0.62);
+    painter.line_segment(
+        [back + dir * (len * 0.08), pos + dir * (len * 0.28)],
+        Stroke::new((len * 0.10).clamp(0.6, 1.0), vein),
+    );
 }
 
 fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
