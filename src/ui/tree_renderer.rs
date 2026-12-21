@@ -1,10 +1,11 @@
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+#![allow(dead_code)]
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use crate::git::{GraphEdgeKind, GraphNodeKind};
 
 use super::canvas::CanvasCamera;
 use super::decor::Decor;
-use super::tree_layout::{Limb, NODE_RADIUS, TreeBranch, TreeBranchRoute, TreeLayout, TreePoint};
+use super::tree_layout::{Limb, TreeBranch, TreeBranchRoute, TreeLayout, TreePoint};
 
 const BRANCH_FIRST: Color32 = Color32::from_rgb(132, 138, 134);
 const BRANCH_ADDITIONAL: Color32 = Color32::from_rgb(86, 92, 88);
@@ -30,253 +31,25 @@ pub(crate) fn paint_scene(
     reveal: f32,
     motion_time: f32,
     time: f32,
-    decor: Option<&Decor>,
-    branch_scratch: &mut Vec<usize>,
+    _decor: Option<&Decor>,
+    _branch_scratch: &mut Vec<usize>,
 ) {
-    let painter = ui.painter().with_clip_rect(viewport);
     let reveal = reveal.clamp(0.0, 1.0);
     if reveal <= 0.001 {
         return;
     }
-    if let Some(decor) = decor {
-        decor.paint_ground(&painter, camera, viewport, time);
-    }
-    let to_screen = |point: TreePoint| camera.world_to_screen(point, viewport);
-    let visible = camera
-        .visible_world_bounds(viewport)
-        .expand(32.0 / camera.zoom.max(0.001));
-
-    for limb in &layout.limbs {
-        paint_limb(
-            &painter,
-            limb,
-            camera,
-            viewport,
-            reveal,
-            selected_commit_id,
-            decor,
-            &to_screen,
-        );
-    }
-    layout.branches_in_bounds(&visible, branch_scratch);
-    for &index in branch_scratch.iter() {
-        let branch = &layout.branches[index];
-        paint_branch(
-            &painter,
-            branch,
-            camera,
-            viewport,
-            reveal,
-            selected_commit_id,
-            &to_screen,
-        );
-    }
-    let twig_node_range = layout.nodes_in_y_range(visible.min_y, visible.max_y);
-    for node in &layout.nodes[twig_node_range.clone()] {
-        let anchor = to_screen(node.twig_anchor);
-        let tip = to_screen(node.position);
-        if anchor.distance(tip) < 0.8 {
-            continue;
-        }
-        let limb = layout.limbs.get(node.branch_index);
-        let depth = limb.map(|limb| limb.depth).unwrap_or(0);
-        let base_width = decor
-            .map(|decor| decor.twig_screen_width(depth, camera.zoom))
-            .unwrap_or(1.2);
-        let highlighted = selected_commit_id == Some(node.commit_id.as_str())
-            || head_commit_id == Some(node.commit_id.as_str());
-        let width = if highlighted {
-            base_width * 1.18
-        } else {
-            base_width
-        };
-        let tone = match depth {
-            0 => 118u8,
-            1 => 102,
-            _ => 88,
-        };
-        let color = if highlighted {
-            mix(Color32::from_rgb(tone, tone, tone), NODE_SELECTED, 0.28)
-        } else {
-            Color32::from_rgb(tone, tone, tone)
-        };
-        let phase = node.commit_id.bytes().fold(0u32, |acc, byte| {
-            acc.wrapping_mul(31).wrapping_add(byte as u32)
-        }) as f32
-            * 0.019;
-        let sway =
-            ((time * 1.15 + phase).sin() * 0.65 + (time * 0.47 + phase * 1.7).sin() * 0.35) * 0.032;
-        paint_curved_twig(
-            &painter,
-            anchor,
-            tip,
-            width,
-            fade(color, reveal * 0.94),
-            sway,
-        );
-    }
-    if let Some(decor) = decor {
-        decor.paint_foliage(&painter, camera, viewport, time);
-    }
-
-    let node_range = layout.nodes_in_y_range(visible.min_y, visible.max_y);
-    for indicator in &layout.indicators {
-        if indicator.point.x < visible.min_x - 16.0
-            || indicator.point.x > visible.max_x + 16.0
-            || indicator.point.y < visible.min_y - 16.0
-            || indicator.point.y > visible.max_y + 16.0
-        {
-            continue;
-        }
-        let center = to_screen(indicator.point);
-        let radius = (4.0 * camera.zoom).clamp(2.2, 4.5);
-        painter.circle_filled(center, radius, fade(NODE_FILL, reveal));
-        painter.circle_stroke(
-            center,
-            radius,
-            Stroke::new(1.0, fade(BOUNDARY_COLOR, reveal * 0.85)),
-        );
-    }
-
-    for node in &layout.nodes[node_range] {
-        let screen = to_screen(node.position);
-        if !viewport.expand(72.0).contains(screen) {
-            continue;
-        }
-        let is_selected = selected_commit_id == Some(node.commit_id.as_str());
-        let is_head = head_commit_id == Some(node.commit_id.as_str());
-        let is_hovered = hovered_commit_id == Some(node.commit_id.as_str());
-        let select_t = ui.ctx().animate_bool_with_time(
-            ui.scope_id().with(("tree-select", node.commit_id.as_str())),
-            is_selected,
-            motion_time,
-        );
-        let base_radius = (NODE_RADIUS * camera.zoom * 0.62).clamp(1.8, 6.5);
-        let color = mix(
-            match node.kind {
-                GraphNodeKind::Normal => NODE_NORMAL,
-                GraphNodeKind::Merge | GraphNodeKind::Root => NODE_HEAD,
-            },
-            NODE_SELECTED,
-            select_t,
-        );
-
-        let pulse = (time * 3.1).sin();
-        if select_t > 0.01 {
-            let halo_radius = base_radius + 4.2 + pulse * 0.7 * select_t;
-            painter.circle_stroke(
-                screen,
-                halo_radius,
-                Stroke::new(
-                    1.35,
-                    fade(NODE_SELECTED, reveal * select_t * (0.78 + 0.14 * pulse)),
-                ),
-            );
-        }
-        if is_hovered && !is_selected {
-            let hover_wave = (time * 4.6).sin() * 0.45;
-            painter.circle_stroke(
-                screen,
-                base_radius + 3.0 + hover_wave,
-                Stroke::new(1.0, fade(NODE_NORMAL, reveal * 0.55)),
-            );
-        }
-        if is_head {
-            painter.circle_stroke(
-                screen,
-                base_radius + 6.2,
-                Stroke::new(1.0, fade(HEAD_COLOR, reveal * 0.85)),
-            );
-            if camera.zoom >= 0.5 {
-                let indicator = Pos2::new(screen.x - base_radius - 12.0, screen.y);
-                painter.text(
-                    indicator,
-                    Align2::RIGHT_CENTER,
-                    "HEAD",
-                    FontId::monospace(9.5),
-                    fade(HEAD_COLOR, reveal * 0.9),
-                );
-            }
-        }
-
-        if node.kind == GraphNodeKind::Root {
-            paint_root_flare(&painter, screen, base_radius, reveal);
-        }
-        paint_node(
-            &painter,
-            screen,
-            base_radius,
-            node.kind,
-            color,
-            select_t,
-            reveal,
-        );
-
-        let zoomed_labels = camera.zoom >= 1.25;
-        if zoomed_labels || is_selected || is_head || is_hovered {
-            let short = short_id(&node.commit_id);
-            let subject = elide_chars(&node.subject, 44);
-            let text = if zoomed_labels || is_selected {
-                format!("{short}  {subject}")
-            } else if is_head {
-                format!("{short}  HEAD")
-            } else {
-                short.to_owned()
-            };
-            let color = if is_selected {
-                fade(LABEL_SELECTED, reveal)
-            } else if is_head {
-                fade(HEAD_COLOR, reveal * 0.92)
-            } else if is_hovered {
-                fade(LABEL_SELECTED, reveal * 0.82)
-            } else {
-                fade(LABEL_COLOR, reveal * 0.9)
-            };
-            let position = Pos2::new(screen.x + base_radius + 10.0, screen.y);
-            painter.text(
-                position,
-                Align2::LEFT_CENTER,
-                text,
-                FontId::monospace(10.5),
-                color,
-            );
-        }
-    }
-    for (index, limb) in layout.limbs.iter().enumerate() {
-        if index == 0 {
-            continue;
-        }
-        let Some(name) = &limb.name else {
-            continue;
-        };
-        let Some(&tip) = limb.path.last() else {
-            continue;
-        };
-        let screen = to_screen(tip);
-        if !viewport.expand(90.0).contains(screen) {
-            continue;
-        }
-        let side = if limb.side < 0.0 { -1.0 } else { 1.0 };
-        let label_color = Color32::from_rgb(158, 170, 162);
-        let galley = painter.layout_no_wrap(
-            name.clone(),
-            FontId::monospace(9.5),
-            fade(label_color, reveal),
-        );
-        let size = galley.size();
-        let pos = if side < 0.0 {
-            Pos2::new(screen.x - 10.0 - size.x, screen.y - 18.0)
-        } else {
-            Pos2::new(screen.x + 10.0, screen.y - 18.0)
-        };
-        let rect = Rect::from_min_size(pos, size).expand(2.5);
-        painter.rect_filled(
-            rect,
-            3.0,
-            fade(Color32::from_rgb(13, 17, 14), reveal * 0.86),
-        );
-        painter.galley(pos, galley, fade(label_color, reveal));
-    }
+    let painter = ui.painter().with_clip_rect(viewport);
+    crate::ui::bonsai::render::paint(
+        &painter,
+        layout,
+        camera,
+        viewport,
+        selected_commit_id,
+        head_commit_id,
+        hovered_commit_id,
+        time,
+        motion_time <= 0.001,
+    );
 }
 
 fn paint_curved_twig(

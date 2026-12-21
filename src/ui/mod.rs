@@ -1,3 +1,4 @@
+mod bonsai;
 mod canvas;
 mod decor;
 mod tree_layout;
