@@ -56,6 +56,7 @@ pub(crate) struct HistoryCache {
     revealed_generation: Option<u64>,
     banner_error: Option<String>,
     banner_notice: Option<String>,
+    inspector_motion: InspectorMotion,
     canvas: CanvasState,
     visible_branches: Vec<usize>,
     #[cfg(test)]
@@ -73,6 +74,7 @@ impl Default for HistoryCache {
             revealed_generation: None,
             banner_error: None,
             banner_notice: None,
+            inspector_motion: InspectorMotion::default(),
             canvas: CanvasState::default(),
             visible_branches: Vec::new(),
             #[cfg(test)]
@@ -371,6 +373,7 @@ fn canvas_screen(
         cache.revealed_generation = Some(generation);
         cache.inspector_revealed = false;
         cache.pending_clear_selection = false;
+        cache.inspector_motion.reset();
     }
     let selected_id = state.selected_commit_id().map(ToOwned::to_owned);
     let active_selected = if cache.inspector_revealed {
@@ -430,12 +433,25 @@ fn canvas_screen(
         &mut cache.banner_notice,
     );
     let inspector_rect = if open_t > 0.001 && state.selected_commit_id().is_some() {
-        inspector_overlay(&ctx, viewport, state, actions, inspector_screen, open_t)
+        inspector_overlay(
+            &ctx,
+            viewport,
+            state,
+            actions,
+            inspector_screen,
+            open_t,
+            dt,
+            &mut cache.inspector_motion,
+        )
     } else {
+        if open_t <= 0.001 {
+            cache.inspector_motion.reset();
+        }
         None
     };
     if cache.pending_clear_selection && !cache.inspector_revealed && open_t <= 0.001 {
         cache.pending_clear_selection = false;
+        cache.inspector_motion.reset();
         if state.selected_commit_id().is_some() && state.clear_selection() {
             ctx.request_repaint();
         }
@@ -641,6 +657,45 @@ fn canvas_click(
 enum InspectorDock {
     Left,
     Right,
+}
+
+#[derive(Debug, Clone, Default)]
+struct InspectorMotion {
+    x: f32,
+    vx: f32,
+    initialized: bool,
+}
+
+impl InspectorMotion {
+    fn reset(&mut self) {
+        self.vx = 0.0;
+        self.initialized = false;
+    }
+
+    fn advance(&mut self, target: f32, dt: f32, ctx: &egui::Context) -> f32 {
+        if !self.initialized {
+            self.x = target;
+            self.vx = 0.0;
+            self.initialized = true;
+            return target;
+        }
+        let dt = dt.clamp(0.0, 0.05);
+        if dt > 0.0 {
+            let stiffness = 120.0;
+            let damping = 22.0;
+            let accel = (target - self.x) * stiffness - self.vx * damping;
+            self.vx += accel * dt;
+            self.x += self.vx * dt;
+            if (target - self.x).abs() < 0.05 && self.vx.abs() < 0.4 {
+                self.x = target;
+                self.vx = 0.0;
+            }
+        }
+        if (target - self.x).abs() > 0.01 || self.vx.abs() > 0.5 {
+            ctx.request_repaint();
+        }
+        self.x
+    }
 }
 
 fn inspector_layout(viewport: Rect, selected_screen: Option<Pos2>) -> (Rect, InspectorDock) {
@@ -889,6 +944,8 @@ fn inspector_overlay(
     actions: &mut Vec<UiAction>,
     selected_screen: Option<Pos2>,
     open_t: f32,
+    dt: f32,
+    motion: &mut InspectorMotion,
 ) -> Option<Rect> {
     let Some(selected_id) = state.selected_commit_id().map(ToOwned::to_owned) else {
         return None;
@@ -899,14 +956,15 @@ fn inspector_overlay(
         motion_time(ctx, 0.2),
     );
     let (rect, dock) = inspector_layout(viewport, selected_screen);
+    let animated_x = motion.advance(rect.left(), dt, ctx);
     let eased = {
         let t = open_t.clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
     let slide = (1.0 - eased) * 26.0;
     let position = match dock {
-        InspectorDock::Left => rect.min + Vec2::new(-slide, 0.0),
-        InspectorDock::Right => rect.min + Vec2::new(slide, 0.0),
+        InspectorDock::Left => Pos2::new(animated_x - slide, rect.top()),
+        InspectorDock::Right => Pos2::new(animated_x + slide, rect.top()),
     };
     let inner_width = (rect.width() - 20.0).max(120.0);
     let inner_height = (rect.height() - 16.0).max(80.0);
