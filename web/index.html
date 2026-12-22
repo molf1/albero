@@ -3,92 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Albero — Git history visualizer, grown as a living bonsai</title>
-  <meta name="description" content="Albero is a local-first Git history visualizer that grows your repository as a living bonsai in the terminal or native window.">
-  <meta name="author" content="MOLF1">
-  <meta name="robots" content="index, follow">
+  <title>Albero — Git history, grown as a living bonsai</title>
+  <meta name="description" content="Git history, grown as a living bonsai. Read-only, local-first, terminal-native.">
   <meta name="google-site-verification" content="GMf3n80al3F78MF0ghcXTWnHgCGyUHYWMEgSVdoZqYw">
   <meta name="theme-color" content="#000000">
-  <link rel="canonical" href="https://molf1.github.io/albero/">
-  <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Albero">
-  <meta property="og:title" content="Albero — Git history visualizer, grown as a living bonsai">
-  <meta property="og:description" content="A fast, local-first Git history visualizer for Linux and Windows. Explore commits, branches, merges, and diffs as a living bonsai in your terminal or native window.">
-  <meta property="og:url" content="https://molf1.github.io/albero/">
-  <meta property="og:image" content="https://molf1.github.io/albero/social-card.png">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Albero — Git history, grown as a living bonsai">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Albero — Git history visualizer, grown as a living bonsai">
-  <meta name="twitter:description" content="A fast, local-first Git history visualizer for Linux and Windows. Explore commits, branches, merges, and diffs as a living bonsai.">
-  <meta name="twitter:image" content="https://molf1.github.io/albero/social-card.png">
   <link rel="icon" type="image/png" href="favicon.png">
-  <link rel="apple-touch-icon" href="favicon.png">
   <link rel="stylesheet" href="styles.css">
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "WebSite",
-        "@id": "https://molf1.github.io/albero/#website",
-        "url": "https://molf1.github.io/albero/",
-        "name": "Albero",
-        "description": "Albero is a local-first Git history visualizer that grows your repository as a living bonsai in the terminal or native window.",
-        "inLanguage": "en"
-      },
-      {
-        "@type": "SoftwareApplication",
-        "@id": "https://molf1.github.io/albero/#app",
-        "name": "Albero",
-        "alternateName": "Albero Git history visualizer",
-        "softwareVersion": "0.1.4",
-        "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "Linux, Windows",
-        "url": "https://molf1.github.io/albero/",
-        "downloadUrl": "https://github.com/molf1/albero/releases/latest",
-        "codeRepository": "https://github.com/molf1/albero",
-        "image": "https://molf1.github.io/albero/social-card.png",
-        "description": "A local-first Git history visualizer and Git tree viewer for Linux and Windows. Explore commits, branches, merges, and diffs as a living bonsai rendered from terminal glyphs.",
-        "programmingLanguage": "Rust",
-        "featureList": [
-          "Real Git DAG and branch tree layout",
-          "Terminal-native Sixel and Kitty rendering",
-          "Native desktop window",
-          "Commit inspector and unified diffs",
-          "Read-only and offline usage",
-          "Native Linux packages for apt, dnf, pacman, and apk"
-        ],
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        },
-        "author": {
-          "@type": "Person",
-          "name": "MOLF1",
-          "url": "https://github.com/molf1"
-        }
-      }
-    ]
-  }
-  </script>
 </head>
 <body>
-  <a class="skip-link" href="#features">Skip to content</a>
   <canvas id="bonsai-canvas" aria-hidden="true"></canvas>
 
   <header class="top-bar">
-    <nav class="top-nav" aria-label="Primary">
-      <a href="#features">Features</a>
-      <a href="#showcase">Showcase</a>
-      <a href="#install">Install</a>
-      <a class="handle" href="https://github.com/molf1" target="_blank" rel="noopener noreferrer" aria-label="MOLF1 on GitHub">MOLF1</a>
-    </nav>
+    <a class="handle" href="https://github.com/molf1" target="_blank" rel="noopener noreferrer" aria-label="MOLF1 on GitHub">MOLF1</a>
   </header>
 
-  <main class="stage" id="top">
+  <main class="stage">
     <div class="tree-spacer" aria-hidden="true"></div>
 
     <section class="hero" aria-label="Albero">
@@ -134,132 +63,12 @@
         </div>
       </div>
     </section>
-
-    <footer class="quote-footer">
-      <p class="quote-text">“Simplicity is the ultimate sophistication.”</p>
-      <p class="quote-cite">— attributed to Leonardo da Vinci</p>
-    </footer>
   </main>
 
-  <div class="site-content">
-    <div class="content-inner">
-      <section id="features" class="content-section" aria-labelledby="about-title">
-        <p class="section-kicker">Git history visualizer</p>
-        <h2 id="about-title">See your Git history grow as a living bonsai</h2>
-        <p class="lead">Albero is a fast, local-first <strong>Git history visualizer</strong> for Linux and Windows. It reads your repository offline and grows branches, merges, commits, and tags into a bonsai rendered with terminal glyphs — in your terminal or in a native desktop window.</p>
-
-        <div class="feature-grid">
-          <article class="feature-card">
-            <h3>Real Git DAG layout</h3>
-            <p>The default branch is always the trunk, branches grow as limbs, and merge commits arc between parents. Click any commit to inspect metadata, parents, changed files, and unified diffs.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Terminal-native or native window</h3>
-            <p>Render inline in a terminal with Sixel or Kitty graphics, or launch a lightweight native window powered by Rust, egui, and OpenGL. Read-only and local-first by design.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Scales from seedlings to giant trees</h3>
-            <p>From a five-commit seedling to 20,000+ commits, Albero builds a readable Git tree, samples dense crowns, and loads history in 100-commit pages with explicit “Load more”.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Living bonsai art</h3>
-            <p>A monochrome glyph canopy with subtle branch tints, falling leaves, tiny insects, and a warm amber light for HEAD. Four built-in themes are configurable in <code>albero.toml</code>.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Linux packages and easy removal</h3>
-            <p>Native packages for Debian/Ubuntu (apt), Fedora/RHEL/openSUSE (dnf), Arch Linux (pacman), and Alpine Linux (apk), plus a Windows installer. Remove Albero with one package-manager command.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Fast, offline, private</h3>
-            <p>No network calls, no telemetry, no account. Albero opens a local Git repository and stays out of your way, with a small memory footprint and smooth pan and zoom.</p>
-          </article>
-        </div>
-      </section>
-
-      <section id="showcase" class="content-section" aria-labelledby="showcase-title">
-        <p class="section-kicker">Showcase</p>
-        <h2 id="showcase-title">Every repository has its own silhouette</h2>
-        <p class="lead">One universal layout pipeline handles tiny projects and massive histories without per-repository presets. Sparse or very large crowns receive procedural bonsai boughs scaled to the tree height.</p>
-
-        <div class="showcase-grid">
-          <figure class="showcase-card">
-            <img src="showcase-medium.png" alt="Albero Git history visualizer screenshot showing a 320-commit repository with 10 branches rendered as a terminal-glyph bonsai tree" width="1000" height="700" loading="lazy" decoding="async">
-            <figcaption><strong>03-medium</strong> — 320 commits and 10 branches. Branch labels, merge arcs, commit markers, and a readable trunk are drawn as living glyphs.</figcaption>
-          </figure>
-          <figure class="showcase-card">
-            <img src="showcase-gigantic.png" alt="Albero Git tree viewer screenshot of a 20,000-commit repository compacted into a readable giant bonsai with 56 branches" width="1000" height="700" loading="lazy" decoding="async">
-            <figcaption><strong>05-gigantic</strong> — 20,000 commits and 56 branches. Huge histories compact into a readable skeleton while the crown widens with the tree.</figcaption>
-          </figure>
-        </div>
-      </section>
-
-      <section id="install" class="content-section" aria-labelledby="install-title">
-        <p class="section-kicker">Install</p>
-        <h2 id="install-title">Install Albero in seconds</h2>
-        <p class="lead">On Linux the install script uses your system package manager when available (<code>apt</code>, <code>dnf</code>, <code>yum</code>, <code>zypper</code>, <code>pacman</code>, or <code>apk</code>) and falls back to a user-local install with <code>albero uninstall</code>. Windows users get a native installer and an uninstall entry in Settings → Apps.</p>
-
-        <div class="install-grid">
-          <div class="tui-box">
-            <div class="tui-box-head">
-              <span class="tui-box-title">linux</span>
-              <button type="button" class="tui-copy" data-copy="curl -fsSL https://molf1.github.io/albero/install.sh | sh">[copy]</button>
-            </div>
-            <pre class="tui-code"><span class="tui-prompt" aria-hidden="true">$ </span><code>curl -fsSL https://molf1.github.io/albero/install.sh | sh</code></pre>
-          </div>
-          <div class="tui-box">
-            <div class="tui-box-head">
-              <span class="tui-box-title">windows</span>
-              <button type="button" class="tui-copy" data-copy="irm https://molf1.github.io/albero/install.ps1 | iex">[copy]</button>
-            </div>
-            <pre class="tui-code"><span class="tui-prompt" aria-hidden="true">&gt; </span><code>irm https://molf1.github.io/albero/install.ps1 | iex</code></pre>
-          </div>
-        </div>
-
-        <div class="package-note">
-          <h3>Native Linux packages</h3>
-          <ul class="package-list">
-            <li><strong>Debian / Ubuntu:</strong> <code>sudo apt install ./albero_amd64.deb</code> · remove with <code>sudo apt remove albero</code></li>
-            <li><strong>Fedora / RHEL / openSUSE:</strong> <code>sudo dnf install ./albero_x86_64.rpm</code> · remove with <code>sudo dnf remove albero</code></li>
-            <li><strong>Arch Linux:</strong> <code>sudo pacman -U ./albero_x86_64.pkg.tar.zst</code> · remove with <code>sudo pacman -R albero</code></li>
-            <li><strong>Alpine Linux:</strong> <code>sudo apk add --allow-untrusted --force-non-repository ./albero_x86_64.apk</code> · remove with <code>sudo apk del albero</code></li>
-          </ul>
-          <p>Prebuilt archives, <code>.deb</code>, <code>.rpm</code>, <code>.pkg.tar.zst</code>, and <code>.apk</code> packages for x86_64 and arm64 are published on <a href="https://github.com/molf1/albero/releases/latest">GitHub Releases</a>.</p>
-        </div>
-      </section>
-
-      <section id="faq" class="content-section" aria-labelledby="faq-title">
-        <p class="section-kicker">FAQ</p>
-        <h2 id="faq-title">Frequently asked questions</h2>
-        <dl class="faq-list">
-          <div class="faq-item">
-            <dt>Is Albero a read-only Git client?</dt>
-            <dd>Yes. Albero only reads history and never modifies your repository. It is designed for exploring commits, branches, merges, and diffs safely.</dd>
-          </div>
-          <div class="faq-item">
-            <dt>Does Albero work offline?</dt>
-            <dd>Yes. Albero is local-first: it opens a Git repository on your machine, makes no network requests, and collects no telemetry.</dd>
-          </div>
-          <div class="faq-item">
-            <dt>Which operating systems and package managers are supported?</dt>
-            <dd>Linux x86_64 and arm64, plus Windows x86_64. Native packages are available for apt (.deb), dnf/yum/zypper (.rpm), pacman (.pkg.tar.zst), and Alpine apk (.apk).</dd>
-          </div>
-          <div class="faq-item">
-            <dt>How do I uninstall Albero?</dt>
-            <dd>If you installed a native package, use your package manager, for example <code>sudo apt remove albero</code>, <code>sudo dnf remove albero</code>, <code>sudo pacman -R albero</code>, or <code>sudo apk del albero</code>. A user-local install can be removed with <code>albero uninstall</code>.</dd>
-          </div>
-          <div class="faq-item">
-            <dt>Can Albero handle large Git repositories?</dt>
-            <dd>Yes. History loads in 100-commit pages with explicit “Load more”, and dense trees are sampled into a readable skeleton. Showcase trees include repositories with 20,000 commits and 56 branches.</dd>
-          </div>
-        </dl>
-      </section>
-
-      <footer class="site-footer">
-        <p><a href="https://github.com/molf1/albero">Source code on GitHub</a> · <a href="https://github.com/molf1/albero/releases/latest">Releases</a> · <a href="https://molf1.github.io/albero/install.sh">install.sh</a></p>
-        <p>Albero — Git history visualizer built with Rust and egui. © 2026 MOLF1.</p>
-      </footer>
-    </div>
-  </div>
+  <footer class="quote-footer">
+    <p class="quote-text">“Simplicity is the ultimate sophistication.”</p>
+    <p class="quote-cite">— attributed to Leonardo da Vinci</p>
+  </footer>
 
   <script type="module" src="app.js"></script>
 </body>

@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://molf1.github.io/albero/sitemap.xml
