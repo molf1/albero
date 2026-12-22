@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::{Command, Stdio};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -378,6 +379,7 @@ fn unregister_windows(dir: &Path) {
 
 fn register(quiet: bool) -> Result<(), String> {
     let exe = current_exe()?;
+    #[cfg(windows)]
     let dir = exe
         .parent()
         .ok_or_else(|| "cannot locate install directory".to_owned())?
