@@ -104,15 +104,20 @@ impl HistoryCache {
                 Some(Head::Unborn { branch }) => branch.clone(),
                 _ => String::new(),
             };
-            let local_branches: Vec<_> = state
+            let all_branches: Vec<_> = state
                 .repository()
-                .map(|repo| {
-                    repo.branches
-                        .iter()
-                        .filter(|branch| branch.kind == BranchKind::Local)
-                        .collect()
-                })
+                .map(|repo| repo.branches.iter().collect())
                 .unwrap_or_default();
+            let local_branches: Vec<_> = all_branches
+                .iter()
+                .copied()
+                .filter(|branch| branch.kind == BranchKind::Local)
+                .collect();
+            let remote_branches: Vec<_> = all_branches
+                .iter()
+                .copied()
+                .filter(|branch| branch.kind == BranchKind::Remote)
+                .collect();
             let default_branch = local_branches
                 .iter()
                 .find(|branch| branch.name == "main")
@@ -122,10 +127,27 @@ impl HistoryCache {
                         .iter()
                         .find(|branch| branch.name == main_name)
                 })
-                .or_else(|| local_branches.first());
+                .or_else(|| local_branches.first())
+                .or_else(|| {
+                    remote_branches.iter().find(|branch| {
+                        branch.name.split_once('/').map(|(_, tail)| tail) == Some("main")
+                    })
+                })
+                .or_else(|| {
+                    remote_branches.iter().find(|branch| {
+                        branch.name.split_once('/').map(|(_, tail)| tail) == Some("master")
+                    })
+                });
             let mut branch_pairs: Vec<(String, String)> = Vec::new();
             if let Some(branch) = default_branch {
-                branch_pairs.push((branch.name.clone(), branch.commit.clone()));
+                let name = branch
+                    .name
+                    .split_once('/')
+                    .map(|(_, tail)| tail)
+                    .filter(|_| branch.kind == BranchKind::Remote)
+                    .unwrap_or(&branch.name)
+                    .to_owned();
+                branch_pairs.push((name, branch.commit.clone()));
             } else if !head_sha.is_empty() {
                 let name = if main_name.is_empty() {
                     "HEAD".to_owned()
@@ -140,19 +162,34 @@ impl HistoryCache {
                     branch_pairs.push((branch.name.clone(), branch.commit.clone()));
                 }
             }
+            for branch in &remote_branches {
+                if branch.name.ends_with("/HEAD") {
+                    continue;
+                }
+                let display = branch
+                    .name
+                    .split_once('/')
+                    .map(|(_, tail)| tail.to_owned())
+                    .unwrap_or_else(|| branch.name.clone());
+                let duplicate = branch_pairs.iter().any(|(name, commit)| {
+                    commit == &branch.commit && (name == &display || name == &branch.name)
+                });
+                if duplicate {
+                    continue;
+                }
+                let name = if branch_pairs.iter().any(|(name, _)| name == &display) {
+                    branch.name.clone()
+                } else {
+                    display
+                };
+                branch_pairs.push((name, branch.commit.clone()));
+            }
             self.layout = Some(TreeLayout::build_with_branches(
                 state.pages(),
                 state.graph_state(),
                 &branch_pairs,
             ));
-            let head_id = state
-                .repository()
-                .and_then(|repo| head_commit_id(&repo.head))
-                .map(ToOwned::to_owned);
-            self.decor = self
-                .layout
-                .as_ref()
-                .map(|layout| decor::Decor::build(layout, head_id.as_deref()));
+            self.decor = None;
             self.layout_key = Some(key);
             #[cfg(test)]
             {
@@ -392,14 +429,12 @@ fn canvas_screen(
         .as_deref()
         .and_then(|id| layout.node(id))
         .map(|node| node.position);
-    let fit_bounds = cache
-        .decor
-        .as_ref()
-        .map(|decor| decor.fit_bounds())
-        .unwrap_or(layout.bounds);
-    cache
-        .canvas
-        .ensure_initialized(state.generation(), &fit_bounds, viewport, selected_position);
+    cache.canvas.ensure_initialized(
+        state.generation(),
+        &layout.bounds,
+        viewport,
+        selected_position,
+    );
     let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.1);
     if cache.canvas.advance(dt) {
         ctx.request_repaint();
@@ -609,20 +644,6 @@ fn canvas_screen(
         cache.decor.as_ref(),
         &mut cache.visible_branches,
     );
-
-    let near_bottom = cache.canvas.camera.visible_world_bounds(canvas_rect).max_y
-        >= layout.bounds.max_y - tree_layout::ROW_SPACING * 4.0;
-    if near_bottom
-        && !state.end_of_history()
-        && !state.is_loading()
-        && state.error().is_none()
-        && state.cursor().is_some()
-        && !actions
-            .iter()
-            .any(|action| matches!(action, UiAction::LoadMore))
-    {
-        actions.push(UiAction::LoadMore);
-    }
 }
 
 pub(crate) fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {

@@ -22,13 +22,14 @@ const CURSOR_MAGIC: [u8; 4] = *b"ALBC";
 const CURSOR_VERSION: u8 = 1;
 const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
-const FRONTIER_ENTRY_BYTES: usize = 20 + 8;
+const FRONTIER_ENTRY_BYTES: usize = 20 + 8 + 1;
 const EMITTED_ENTRY_BYTES: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrontierEntry {
     timestamp: i64,
     id: ObjectId,
+    priority: u8,
 }
 
 impl PartialOrd for FrontierEntry {
@@ -39,8 +40,9 @@ impl PartialOrd for FrontierEntry {
 
 impl Ord for FrontierEntry {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.timestamp
-            .cmp(&other.timestamp)
+        self.priority
+            .cmp(&other.priority)
+            .then_with(|| self.timestamp.cmp(&other.timestamp))
             .then_with(|| other.id.as_slice().cmp(self.id.as_slice()))
     }
 }
@@ -161,12 +163,40 @@ impl Repository {
                 }
                 Some(commit) => {
                     let id = commit.id().detach();
-                    let timestamp = commit
-                        .time()
-                        .map_err(|err| read_error("failed to read commit time", err))?
-                        .seconds;
                     let mut frontier = BinaryHeap::new();
-                    frontier.push(FrontierEntry { timestamp, id });
+                    let mut seeds = HashSet::new();
+                    for seed_id in self.history_seed_commits(&commit)? {
+                        if !seeds.insert(seed_id) {
+                            continue;
+                        }
+                        let seed = if seed_id == id {
+                            None
+                        } else {
+                            Some(
+                                self.inner
+                                    .find_commit(seed_id)
+                                    .map_err(|err| read_error("failed to read branch tip", err))?,
+                            )
+                        };
+                        let timestamp = match &seed {
+                            Some(seed) => {
+                                seed.time()
+                                    .map_err(|err| read_error("failed to read commit time", err))?
+                                    .seconds
+                            }
+                            None => {
+                                commit
+                                    .time()
+                                    .map_err(|err| read_error("failed to read commit time", err))?
+                                    .seconds
+                            }
+                        };
+                        frontier.push(FrontierEntry {
+                            timestamp,
+                            id: seed_id,
+                            priority: if seed_id == id { 3 } else { 2 },
+                        });
+                    }
                     (frontier, HashSet::new(), None, id)
                 }
             },
@@ -229,7 +259,7 @@ impl Repository {
             emitted_tie.insert(entry.id);
             let model = commit_to_model(&commit)?;
 
-            for parent in commit.parent_ids() {
+            for (parent_index, parent) in commit.parent_ids().enumerate() {
                 let parent_id = parent.detach();
                 if seen.insert(parent_id) {
                     let parent = self
@@ -240,9 +270,16 @@ impl Repository {
                         .time()
                         .map_err(|err| read_error("failed to read parent commit time", err))?
                         .seconds;
+                    let priority =
+                        if parent_index == 0 && (entry.priority == 1 || entry.priority == 3) {
+                            1
+                        } else {
+                            0
+                        };
                     frontier.push(FrontierEntry {
                         timestamp: parent_timestamp,
                         id: parent_id,
+                        priority,
                     });
                 }
             }
@@ -594,6 +631,47 @@ impl Repository {
         Ok(Some(commit))
     }
 
+    fn history_seed_commits(&self, head: &gix::Commit<'_>) -> Result<Vec<gix::ObjectId>, GitError> {
+        let mut seeds = vec![head.id().detach()];
+        let head_ref = self
+            .inner
+            .head()
+            .map_err(|err| read_error("failed to read HEAD", err))?;
+        if head_ref.is_detached() {
+            return Ok(seeds);
+        }
+        let references = self
+            .inner
+            .references()
+            .map_err(|err| read_error("failed to list references", err))?;
+        for item in references
+            .local_branches()
+            .map_err(|err| read_error("failed to list local branches", err))?
+        {
+            let mut reference =
+                item.map_err(|err| read_error("failed to read local branch", err))?;
+            let commit = reference
+                .peel_to_commit()
+                .map_err(|err| read_error("failed to resolve local branch commit", err))?;
+            seeds.push(commit.id().detach());
+        }
+        for item in references
+            .remote_branches()
+            .map_err(|err| read_error("failed to list remote branches", err))?
+        {
+            let mut reference =
+                item.map_err(|err| read_error("failed to read remote branch", err))?;
+            if reference.target().try_id().is_none() {
+                continue;
+            }
+            let commit = reference
+                .peel_to_commit()
+                .map_err(|err| read_error("failed to resolve remote branch commit", err))?;
+            seeds.push(commit.id().detach());
+        }
+        Ok(seeds)
+    }
+
     fn repository_tag(&self) -> u64 {
         let path = self.inner.git_dir().to_string_lossy();
         fnv1a64(FNV_OFFSET_BASIS, path.as_bytes())
@@ -657,8 +735,9 @@ fn encode_cursor(
 ) -> String {
     let mut frontier: Vec<FrontierEntry> = frontier.iter().copied().collect();
     frontier.sort_unstable_by(|a, b| {
-        a.timestamp
-            .cmp(&b.timestamp)
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.timestamp.cmp(&b.timestamp))
             .then_with(|| a.id.as_slice().cmp(b.id.as_slice()))
     });
     let mut emitted: Vec<ObjectId> = emitted_tie.iter().copied().collect();
@@ -691,6 +770,7 @@ fn encode_cursor(
     for entry in frontier {
         bytes.extend_from_slice(entry.id.as_slice());
         bytes.extend_from_slice(&entry.timestamp.to_le_bytes());
+        bytes.push(entry.priority);
     }
     bytes.extend_from_slice(&(emitted.len() as u32).to_le_bytes());
     for id in &emitted {
@@ -757,12 +837,22 @@ fn decode_cursor(token: &str) -> Result<DecodedCursor, GitError> {
     for _ in 0..frontier_count {
         let id = read_oid(&mut rest)?;
         let timestamp = i64::from_le_bytes(take_array(&mut rest)?);
+        let priority = take_bytes(&mut rest, 1)?[0];
+        if priority > 3 {
+            return Err(GitError::InvalidCursor(
+                "history cursor has an invalid priority",
+            ));
+        }
         if !frontier_ids.insert(id) {
             return Err(GitError::InvalidCursor(
                 "history cursor contains duplicate frontier commits",
             ));
         }
-        frontier.push(FrontierEntry { timestamp, id });
+        frontier.push(FrontierEntry {
+            timestamp,
+            id,
+            priority,
+        });
     }
 
     let emitted_count = u32::from_le_bytes(take_array(&mut rest)?) as usize;
@@ -1489,6 +1579,33 @@ mod tests {
                 .iter()
                 .all(|branch| branch.name != "origin/HEAD")
         );
+    }
+
+    #[test]
+    fn history_includes_branch_tips_beyond_head() {
+        let dir = TempDir::new("all-branches");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        let main = commit(&git_repo, "main", "A", "a@example.com", 200, &[root]);
+        let other = commit(&git_repo, "other", "B", "b@example.com", 150, &[root]);
+        let remote = commit(&git_repo, "remote", "C", "c@example.com", 120, &[root]);
+        set_branch(&git_repo, "main", main);
+        set_branch(&git_repo, "feature", other);
+        set_ref(&git_repo, "refs/remotes/origin/topic", remote);
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let ids: BTreeSet<String> = repo
+            .history(10)
+            .unwrap()
+            .commits
+            .into_iter()
+            .map(|commit| commit.id)
+            .collect();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.contains(&main.to_string()));
+        assert!(ids.contains(&other.to_string()));
+        assert!(ids.contains(&remote.to_string()));
+        assert!(ids.contains(&root.to_string()));
     }
 
     #[test]

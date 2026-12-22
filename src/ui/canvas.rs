@@ -56,6 +56,7 @@ impl CanvasCamera {
         self.center.y -= delta.y / self.zoom;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn visible_world_bounds(&self, viewport: Rect) -> TreeBounds {
         let top_left = self.screen_to_world(viewport.left_top(), viewport);
         let bottom_right = self.screen_to_world(viewport.right_bottom(), viewport);

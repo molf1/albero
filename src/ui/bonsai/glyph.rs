@@ -914,8 +914,16 @@ impl GlyphGrid {
         }
 
         let decor = lod.decor_t;
+        let age_t = ((scene.dag.commits.len() as f32 - 30.0) / 70.0).clamp(0.0, 1.0);
+        let max_weight = scene
+            .pads
+            .iter()
+            .map(|p| p.weight.max(0.0))
+            .fold(1.0f32, f32::max)
+            .max(2.0);
+        let hole_cut = 0.68 - 0.45 * age_t;
         // Occupancy is zoom-independent: only glyph detail changes with zoom, never canopy volume.
-        let edge_cut = -0.10f32;
+        let edge_cut = -0.10f32 - 0.14 * age_t;
         let edge_noise = 0.12f32;
         for row in 0..rows {
             let cy = self.oy + (row as f32 + 0.5) * self.ch;
@@ -938,13 +946,14 @@ impl GlyphGrid {
                     .get(self.field_pad[idx])
                     .map(|pad| (pad.weight.max(0.0), pad.branch))
                     .unwrap_or((1.0, 0));
-                let total = scene.dag.commits.len().max(1) as f32;
-                let wnorm = ((weight / total).sqrt()).clamp(0.0, 1.0);
-                let shape = f + edge_noise * (n1 - 0.5) + (wnorm - 0.30) * 0.14;
+                let wnorm = (weight.max(1.0).ln() / max_weight.ln())
+                    .sqrt()
+                    .clamp(0.0, 1.0);
+                let shape = f + edge_noise * (n1 - 0.5) + (wnorm - 0.36) * 0.14;
                 if shape < edge_cut {
                     continue;
                 }
-                if n2 < 0.01 && f < 0.68 {
+                if n2 < 0.01 && f < hole_cut {
                     continue;
                 }
                 let dxn = (wx - crown_cx) / crown_rx;

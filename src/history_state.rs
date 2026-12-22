@@ -221,6 +221,7 @@ impl HistoryState {
         self.generation
     }
 
+    #[allow(dead_code)]
     pub fn cursor(&self) -> Option<&HistoryCursor> {
         self.cursor.as_ref()
     }
@@ -241,6 +242,7 @@ impl HistoryState {
         self.loading
     }
 
+    #[allow(dead_code)]
     pub fn is_loading(&self) -> bool {
         self.loading.is_loading()
     }

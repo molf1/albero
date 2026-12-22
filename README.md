@@ -1,78 +1,117 @@
 <div align="center">
 
+<img src="assets/icon.png" alt="Albero bonsai icon" width="72">
+
 # Albero
 
 **Git history, grown as a living bonsai.**
 
-<img src="assets/cover.png" alt="Albero — a Git history rendered as a terminal-glyph bonsai" width="560">
-
 <sub>Read-only · local-first · terminal-native</sub>
+
+<br>
+
+<!-- website placeholder: replace this URL with the live site -->
+<a href="https://albero.example"><b>albero.example ↗</b></a>
+&nbsp;·&nbsp;
+<a href="#demo">Demo</a>
+&nbsp;·&nbsp;
+<a href="#showcase">Showcase</a>
+&nbsp;·&nbsp;
+<a href="#features">Features</a>
+&nbsp;·&nbsp;
+<a href="#build">Build</a>
+
+<img src="assets/cover.png" alt="Albero — a single terminal-glyph bonsai centered on black" width="820">
+
+<sub>◆</sub>
+
+*“Simplicity is the ultimate sophistication.”*
+
+<sub>— attributed to Leonardo da Vinci</sub>
 
 </div>
 
-Albero turns a Git repository's commit graph into an animated bonsai drawn with
-terminal glyphs. Branches grow as independent limbs, commits become nodes,
-merges arc between parents, and refs sit on the tips they actually point to.
-The result is a history you can read like a tree — and inspect like a repository.
+---
+
+<div align="center">
+
+## Demo
+
+<img src="assets/demo.gif" alt="Albero demo: inspect a commit, open a diff, zoom the tree and pan the canvas" width="780">
+
+<sub>Click a commit to inspect it, open a changed file for its diff, wheel-zoom into the foliage, then drag the canvas.</sub>
+
+## Showcase
+
+One universal layout pipeline — no per-repository presets. The same rules grow a five-commit seedling and a 20,000-commit tree; sparse or very large crowns receive procedural bonsai boughs scaled to height.
+
+<table align="center">
+<tr>
+<td align="center"><a href="assets/showcase/01-tiny.png"><img src="assets/showcase/01-tiny.png" width="150" alt="01-tiny"></a><br><b>01-tiny</b><br><sub>5 commits<br>2 branches</sub></td>
+<td align="center"><a href="assets/showcase/02-small.png"><img src="assets/showcase/02-small.png" width="150" alt="02-small"></a><br><b>02-small</b><br><sub>45 commits<br>5 branches</sub></td>
+<td align="center"><a href="assets/showcase/03-medium.png"><img src="assets/showcase/03-medium.png" width="150" alt="03-medium"></a><br><b>03-medium</b><br><sub>320 commits<br>10 branches</sub></td>
+<td align="center"><a href="assets/showcase/04-large.png"><img src="assets/showcase/04-large.png" width="150" alt="04-large"></a><br><b>04-large</b><br><sub>2,400 commits<br>23 branches</sub></td>
+<td align="center"><a href="assets/showcase/05-gigantic.png"><img src="assets/showcase/05-gigantic.png" width="150" alt="05-gigantic"></a><br><b>05-gigantic</b><br><sub>20,000 commits<br>56 branches</sub></td>
+</tr>
+</table>
 
 ## Features
 
-**Living Git tree**
-- Real DAG layout: first-parent chains form trunk and limbs, with each local branch growing its own limb and commits.
-- Merges drawn as curved edges; branch labels attached to the commit each ref actually points to.
-- Collision-free commit placement in an unbounded world — large histories expand naturally instead of collapsing into a fixed silhouette.
-- Long histories become long limbs; short branches stay short. Tiny seed repositories still look like small trees.
+**Living Git tree**<br>
+<sub>Real DAG layout: the default branch is always the trunk, branches grow as limbs, merges arc between parents, and refs sit on the commits they actually point to.</sub>
 
-**Terminal-glyph art**
-- Monochrome base with an age gradient: older commits and lower trunk dimmer, fresh tips brighter.
-- Warm amber accent and a soft glow for `HEAD` and the newest nodes.
-- Subtle per-branch leaf tints so branches read without labels.
-- Data-driven foliage: denser, brighter pads where a branch holds more commits; sparser and dimmer on old branches.
-- Sparse falling leaf glyphs, tiny cross-shaped insects, gentle foliage sway and shimmer.
-- Roots, exposed trunk flare and a soft horizon line with mist and a faint reflection.
+<br>
 
-**Zoom & readability**
-- Far zoom shows only clean commit diamonds: hollow diamonds for regular commits, filled double-contour diamonds for merges.
-- Medium and close zoom reveal fuller glyph detail while canopy volume and silhouette stay constant.
-- Smooth subpixel glyph placement and clipped-free edges at every zoom level.
-- Hovering and selection animate markers without hiding the history.
+**Universal scale**<br>
+<sub>Tiny seeds stay small; giant repositories compact to a readable skeleton while the crown widens and grows with tree height and commit age.</sub>
 
-**Inspection**
-- Select a commit to open a docked inspector with commit metadata, message, parents and changed files.
-- Selecting a file reveals a unified diff in its own lower pane; the pane expands smoothly and only as far as the code needs.
-- The inspector glides between left and right docks as you pan the canvas, and closes only on a canvas click.
-- Collapsible commit details, parent comparison for merges, diff coloring, binary/oversized/submodule notices.
+<br>
 
-**Motion & feel**
-- Weighty camera inertia, smooth wheel zoom and eased focus.
-- Tree grow-in reveal, animated HUD, banners, status panel and inspector open/close transitions.
-- Ambient life keeps running without mouse movement; motion respects reduced-motion settings.
+**Terminal-glyph art**<br>
+<sub>Monochrome glyphs, an age gradient, subtle branch tints, sparse falling leaves, tiny insects, and a single warm amber light for HEAD.</sub>
 
-**Terminal-native**
-- Inline rendering in Windows Terminal and Kitty using Kitty graphics or Sixel, auto-detected and preferred in that order.
-- Borderless fallback window with a custom top bar when no inline terminal is available.
-- Paginated history that pages forward as you explore large repositories.
+<br>
 
-**Quiet by design**
-- Read-only and local: Albero reads your repository only, with no network access and no commands that mutate Git state.
-- SHA-1 repositories only.
-- Deterministic rendering for the same repository and history.
+**Inspection on demand**<br>
+<sub>Click a commit for metadata, parents and changed files; click a file for its unified diff. The inspector glides between docks as you pan.</sub>
 
-## Requirements
+<br>
 
-- Stable Rust 1.95 or newer to build from source
-- Git CLI on `PATH` for tests
-- Windows Terminal 1.22+ (Sixel), Kitty, or an OpenGL-capable desktop for the window fallback
-- On Windows with the GNU toolchain: GNU binutils (`as`, `dlltool`) on `PATH`
+**Quiet and local**<br>
+<sub>Read-only, offline, SHA-1 repositories only. History loads in 100-commit pages with explicit <b>Load more</b>; zooming never reloads the tree.</sub>
 
-## Releases
+## Specs
 
-Release packaging is planned through **cargo-dist**. Prebuilt archives and
-future install instructions will live in this section once the release
-pipeline is enabled.
+<sub>
+Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
+Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
+Rendering: terminal glyphs · Kitty graphics / Sixel / OpenGL window fallback<br>
+Stack: Rust 1.95+ · eframe/glow · gix
+</sub>
 
-## Status
+## Controls
 
-Early development. Albero is a read-only local Git history viewer; branch
-operations, write actions, formatted patches and remote synchronization are
-intentionally out of scope.
+<sub>
+<b>Drag</b> pan &nbsp;·&nbsp; <b>Wheel</b> zoom &nbsp;·&nbsp; <b>Click commit</b> inspect &nbsp;·&nbsp; <b>Click file</b> diff<br>
+<b>Drag top bar</b> move window &nbsp;·&nbsp; <b>Double-click top bar</b> maximize
+</sub>
+
+## Build
+
+`cargo build --release`<br>
+`./target/release/albero`<br>
+`./target/release/albero --window`
+
+<br>
+
+<sub>
+Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code>.<br>
+Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
+Needs Rust 1.95+, Git CLI for tests, and Windows Terminal 1.22+ / Kitty / an OpenGL desktop.
+</sub>
+
+<br><br>
+
+<sub>Early development · read-only by design — Albero never writes to Git state and never touches the network.</sub>
+
+</div>

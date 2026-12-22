@@ -370,7 +370,12 @@ impl TreeLayout {
                 graph_position: r.graph_position,
                 kind: r.kind,
                 twig_anchor: tp(scene.commit_pos[i]),
-                branch_index: scene.chain_of.get(i).copied().unwrap_or(0),
+                branch_index: scene
+                    .chain_of
+                    .get(i)
+                    .copied()
+                    .filter(|&cid| cid < scene.chain_nodes.len())
+                    .unwrap_or(0),
             })
             .collect();
         let mut out_branches = Vec::new();
@@ -415,7 +420,10 @@ impl TreeLayout {
         let mut chain_names: HashMap<usize, String> = HashMap::new();
         for (bi, branch) in scene.dag.branches.iter().enumerate() {
             let tip = branch.tip;
-            let cid = scene.chain_of.get(tip).copied().unwrap_or(0);
+            let cid = scene.chain_of.get(tip).copied().unwrap_or(usize::MAX);
+            if cid >= scene.chain_nodes.len() {
+                continue;
+            }
             if let Some(name) = scene
                 .dag
                 .branch_names
@@ -496,7 +504,11 @@ impl TreeLayout {
             return None;
         }
         let mut best: Option<(usize, f32)> = None;
+        let hidden = self.bonsai.as_ref().map(|scene| &scene.chain_of);
         for (index, node) in self.nodes.iter().enumerate() {
+            if hidden.and_then(|chains| chains.get(index)).copied() == Some(usize::MAX) {
+                continue;
+            }
             let dx = node.position.x - point.x;
             let dy = node.position.y - point.y;
             let d = dx * dx + dy * dy;
@@ -684,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn long_stacked_branch_becomes_the_trunk_keeping_each_branch_limb() {
+    fn long_stacked_branch_keeps_default_trunk_and_each_branch_limb() {
         let mut commits = Vec::new();
         for index in (0..=8).rev() {
             let id = format!("c{index}");
@@ -703,8 +715,12 @@ mod tests {
         ];
         let layout = layout(commits, &branches);
         let scene = layout.bonsai.as_ref().unwrap();
-        assert_eq!(scene.chain_nodes[0].len(), 5);
-        assert_eq!(layout.limbs[0].name.as_deref(), Some("develop/M2"));
+        assert_eq!(scene.chain_nodes[0].len(), 1);
+        assert_eq!(layout.limbs[0].name.as_deref(), Some("main"));
+        assert_eq!(
+            scene.chain_nodes[layout.node("c6").unwrap().branch_index].len(),
+            5
+        );
         for (name, tip) in &branches {
             assert!(
                 scene.branch_labels.iter().any(
@@ -749,5 +765,77 @@ mod tests {
             layout.node("B").unwrap().branch_index,
             layout.node("M").unwrap().branch_index
         );
+    }
+
+    #[test]
+    fn huge_partial_history_compacts_into_one_readable_tree() {
+        let mut commits = Vec::new();
+        for i in (0..60).rev() {
+            let id = format!("m{i}");
+            if i == 0 {
+                commits.push(commit(&id, &[]));
+            } else {
+                let parent = format!("m{}", i - 1);
+                commits.push(commit(&id, &[&parent]));
+            }
+        }
+        for branch in 0..24 {
+            let base = branch % 55;
+            let mut parent = format!("m{base}");
+            for step in 0..4 {
+                let id = format!("s{branch}_{step}");
+                commits.push(commit(&id, &[&parent]));
+                parent = id;
+            }
+        }
+        let layout = layout(commits, &[("main".to_owned(), "m59".to_owned())]);
+        let scene = layout.bonsai.as_ref().unwrap();
+        assert_eq!(scene.chain_nodes.len(), 12);
+        assert!(scene.chain_nodes.iter().map(Vec::len).sum::<usize>() <= 170);
+        assert_eq!(
+            scene
+                .chain_depth
+                .iter()
+                .filter(|&&depth| depth == 0)
+                .count(),
+            1
+        );
+        for depth in &scene.chain_depth {
+            assert!(*depth < scene.chain_nodes.len());
+        }
+        for limb in &layout.limbs {
+            if let Some(parent) = limb.parent {
+                assert!(parent < layout.limbs.len());
+            }
+        }
+        let (min_x, min_y, max_x, max_y) = scene.bounds;
+        assert!(min_x.is_finite() && max_x.is_finite());
+        assert!(max_x - min_x < 4000.0);
+        assert!(max_y - min_y < 4000.0);
+        for node in &layout.nodes {
+            assert!(node.branch_index < layout.limbs.len());
+        }
+    }
+
+    #[test]
+    fn huge_linear_history_is_sampled_to_a_bounded_height() {
+        let commits: Vec<_> = (0..320)
+            .rev()
+            .map(|i| {
+                let id = format!("c{i}");
+                if i == 0 {
+                    commit(&id, &[])
+                } else {
+                    let parent = format!("c{}", i - 1);
+                    commit(&id, &[&parent])
+                }
+            })
+            .collect();
+        let layout = layout(commits, &[("main".to_owned(), "c319".to_owned())]);
+        let scene = layout.bonsai.as_ref().unwrap();
+        assert_eq!(scene.chain_nodes.len(), 1);
+        assert!(scene.chain_nodes[0].len() <= 40);
+        let (_, min_y, _, max_y) = scene.bounds;
+        assert!(max_y - min_y < 3000.0);
     }
 }
