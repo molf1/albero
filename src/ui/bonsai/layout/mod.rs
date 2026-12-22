@@ -1,0 +1,402 @@
+#![allow(dead_code)]
+mod chains;
+mod foliage;
+mod ground;
+mod labels;
+mod ribbons;
+mod roots;
+mod trunk;
+
+use super::geom::GP;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Root,
+    Normal,
+    Merge,
+}
+
+#[derive(Clone)]
+pub struct DagCommit {
+    pub parents: Vec<usize>,
+    pub branch: usize,
+    pub is_head: bool,
+    pub kind: Kind,
+}
+#[derive(Clone)]
+pub struct BranchInfo {
+    pub tip: usize,
+}
+#[derive(Clone)]
+pub struct Dag {
+    pub commits: Vec<DagCommit>,
+    pub head: usize,
+    pub seed: u64,
+    pub branches: Vec<BranchInfo>,
+    pub branch_names: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WoodRole {
+    Trunk,
+    Limb,
+    Bough,
+    Twig,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BranchLabel {
+    pub name: String,
+    pub pos: GP,
+    pub side: f32,
+    pub commit: usize,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Pad {
+    pub center: GP,
+    pub rx: f32,
+    pub ry: f32,
+    pub level: u8,
+    pub weight: f32,
+    pub branch: usize,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct WoodRibbon {
+    pub pts: Vec<GP>,
+    pub w0: f32,
+    pub w1: f32,
+    pub taper: f32,
+    pub shade: f32,
+    pub role: WoodRole,
+    pub level: u8,
+    pub lod_min: f32,
+    pub min: GP,
+    pub max: GP,
+}
+
+#[derive(Clone)]
+pub struct GrassBlade {
+    pub base: GP,
+    pub height: f32,
+    pub lean: f32,
+    pub phase: f32,
+    pub tone: f32,
+}
+#[derive(Clone)]
+pub struct Pebble {
+    pub pos: GP,
+    pub rx: f32,
+    pub ry: f32,
+    pub seed: u64,
+    pub tone: f32,
+}
+#[derive(Clone)]
+pub struct Ground {
+    pub base: GP,
+    pub rx: f32,
+    pub mound_ry: f32,
+    pub grass: Vec<GrassBlade>,
+    pub pebbles: Vec<Pebble>,
+}
+
+#[derive(Clone)]
+pub struct Scene {
+    pub seed: u64,
+    pub merge_edges: Vec<(usize, usize)>,
+    pub dag: Dag,
+    pub commit_pos: Vec<GP>,
+    pub key_commits: Vec<bool>,
+    pub branch_labels: Vec<BranchLabel>,
+    pub pads: Vec<Pad>,
+    pub ribbons: Vec<WoodRibbon>,
+    pub roots: Vec<WoodRibbon>,
+    pub ground: Ground,
+    pub bounds: (f32, f32, f32, f32),
+    pub chain_of: Vec<usize>,
+    pub chain_nodes: Vec<Vec<usize>>,
+    pub chain_parent: Vec<Option<usize>>,
+    pub chain_depth: Vec<usize>,
+    pub chain_side: Vec<f32>,
+    pub chain_girth: Vec<(f32, f32)>,
+    pub chain_paths: Vec<Vec<GP>>,
+}
+
+pub const COMMIT_SEP: f32 = 30.0;
+pub const MIN_SEP: f32 = 22.0;
+
+pub fn layout_scene(scene: &mut Scene) {
+    let seed = scene.dag.seed;
+    let commits = scene.dag.commits.len();
+    let chains = chains::simplify_chains(
+        &scene.dag,
+        chains::decompose(&scene.dag),
+        chains::MAX_DISPLAY_CHAINS,
+        chains::MAX_DISPLAY_NODES,
+    );
+    let max_depth = chains.iter().map(|c| c.depth).max().unwrap_or(0);
+    let main_len = chains[0].nodes.len();
+    let max_chain_len = chains
+        .iter()
+        .map(|c| c.nodes.len())
+        .max()
+        .unwrap_or(main_len);
+    let skeleton_len = main_len.max(max_chain_len);
+    let height = trunk::trunk_height(skeleton_len, max_depth, seed);
+    let amp = trunk::trunk_amp(skeleton_len);
+    let old_t = ((commits as f32 - 30.0) / 70.0).clamp(0.0, 1.0);
+    let trunk_w0 = (height * (0.075 + 0.11 * old_t)).clamp(6.0, 700.0);
+    let sway_cap = (height * 0.75).clamp(240.0, 900.0);
+    let trunk = |t: f32| {
+        GP::new(
+            (height * amp).min(sway_cap) * trunk::trunk_shape(t, seed),
+            -height * t,
+        )
+    };
+    let mut commit_pos = vec![GP::default(); commits];
+    let mut init = vec![GP::default(); commits];
+    let mut fixed = vec![false; commits];
+
+    let m = chains[0].nodes.len();
+    let mut main_path = Vec::with_capacity(257);
+    for i in 0..=256 {
+        main_path.push(trunk(i as f32 / 256.0));
+    }
+    let mut main_cum = vec![0.0f32; main_path.len()];
+    for i in 1..main_path.len() {
+        main_cum[i] = main_cum[i - 1] + main_path[i].dist(main_path[i - 1]);
+    }
+    let main_total = *main_cum.last().unwrap_or(&1.0);
+    for (i, &node) in chains[0].nodes.iter().enumerate() {
+        let frac = if m == 1 {
+            0.88
+        } else {
+            0.06 + 0.88 * i as f32 / (m - 1) as f32
+        };
+        let p = trunk::sample_polyline(&main_path, &main_cum, main_total * frac);
+        commit_pos[node] = p;
+        init[node] = p;
+        fixed[node] = true;
+    }
+    let mut chains = chains;
+    trunk::place_chain_children(0, &mut chains, &mut commit_pos, &mut init, seed, height);
+    let mut active = vec![false; commits];
+    for ch in &chains {
+        for &node in &ch.nodes {
+            active[node] = true;
+        }
+    }
+    trunk::resolve_collisions(&mut commit_pos, &fixed, &init, &active, seed);
+    trunk::enforce_separation(&mut commit_pos, &fixed, &active);
+    let mut chain_of = vec![usize::MAX; commits];
+    for (cid, ch) in chains.iter().enumerate() {
+        for &node in &ch.nodes {
+            chain_of[node] = cid;
+        }
+    }
+
+    // Final branch paths through resolved commit positions.
+    let paths = ribbons::build_paths(&chains, &commit_pos, &main_path);
+    let ground_ry = (trunk_w0 * 0.45).clamp(6.0, 80.0);
+    let pad_scale = (height / 550.0).clamp(0.5, 12.0);
+    let density_pad = if chains.len() > 4 {
+        (50.0 / (50.0 + chains.len() as f32)).sqrt().max(0.28)
+    } else {
+        1.0
+    };
+    let pad_scale = pad_scale * density_pad;
+    let mut chain_reach: Vec<f32> = chains
+        .iter()
+        .skip(1)
+        .map(|ch| {
+            ch.nodes
+                .iter()
+                .map(|&node| commit_pos[node].x.abs())
+                .fold(0.0f32, f32::max)
+        })
+        .collect();
+    chain_reach.sort_by(|a, b| a.total_cmp(b));
+    let real_reach = chain_reach
+        .get(chain_reach.len() / 2)
+        .copied()
+        .unwrap_or(0.0);
+    let crown_fill = ((height * 0.40 - real_reach) / (height * 0.40)).clamp(0.0, 1.0);
+    let crown_fill = if commits > 3 && crown_fill > 0.15 {
+        crown_fill
+    } else {
+        0.0
+    };
+
+    // Wood ribbons.
+    let mut ribbons =
+        ribbons::build_wood_ribbons(&chains, &paths, height, trunk_w0, old_t, ground_ry);
+
+    // Foliage pads. Large or narrow crowns get procedural boughs so every
+    // repository reads as a full, tiered bonsai silhouette.
+    let (pads, foliage_ribbons) = foliage::build_foliage(
+        seed,
+        commits,
+        &chains,
+        &commit_pos,
+        &trunk,
+        pad_scale,
+        crown_fill,
+        old_t,
+        skeleton_len,
+        trunk_w0,
+        height,
+    );
+    ribbons.extend(foliage_ribbons);
+
+    // Root depth and reach follow the whole above-ground tree size.
+    let roots = roots::build_roots(seed, commits, &ribbons, &pads, height, trunk_w0, ground_ry);
+    let ground_rx = roots::ground_radius(&roots, trunk_w0);
+
+    // Ground with grass and pebbles scaled to the root zone.
+    let ground = ground::build_ground(seed, ground_rx, ground_ry);
+
+    // Branch labels attached to actual reference tip commits.
+    let branch_labels = labels::build_branch_labels(scene, commits, &chain_of, &commit_pos);
+
+    // Key leaf commits: tips of the heaviest chains (plus all tips for small trees).
+    let key_commits = labels::build_key_commits(scene, &chains, commits);
+
+    // Bounds.
+    let (min_x, min_y, max_x, max_y) =
+        ground::scene_bounds(&commit_pos, &ribbons, &roots, &pads, ground_rx, ground_ry);
+
+    scene.commit_pos = commit_pos;
+    scene.key_commits = key_commits;
+    scene.branch_labels = branch_labels;
+    scene.pads = pads;
+    scene.ribbons = ribbons;
+    scene.roots = roots;
+    scene.ground = ground;
+    scene.bounds = (min_x, min_y, max_x, max_y);
+    let mut chain_nodes = Vec::with_capacity(chains.len());
+    let mut chain_parent = Vec::with_capacity(chains.len());
+    let mut chain_depth = Vec::with_capacity(chains.len());
+    let mut chain_side = Vec::with_capacity(chains.len());
+    let mut chain_girth = Vec::with_capacity(chains.len());
+    for ch in chains.iter() {
+        chain_nodes.push(ch.nodes.clone());
+        chain_parent.push(ch.parent);
+        chain_depth.push(ch.depth);
+        chain_side.push(ch.side);
+        chain_girth.push((ch.subtree.max(ch.nodes.len()) as f32, ch.depth as f32));
+    }
+    chain_girth = chain_girth
+        .into_iter()
+        .enumerate()
+        .map(|(cid, (sub, depth))| {
+            let g = if cid == 0 {
+                trunk_w0
+            } else {
+                let base = trunk_w0
+                    * match depth as usize {
+                        1 => 0.50,
+                        2 => 0.34,
+                        3 => 0.22,
+                        _ => 0.14,
+                    };
+                (base * (0.62 + 0.38 * (sub / 12.0).min(1.0))).max(1.5)
+            };
+            (g, g * 0.16)
+        })
+        .collect();
+    scene.chain_of = chain_of;
+    scene.chain_nodes = chain_nodes;
+    scene.chain_parent = chain_parent;
+    scene.chain_depth = chain_depth;
+    scene.chain_side = chain_side;
+    scene.chain_girth = chain_girth;
+    scene.chain_paths = paths;
+    let mut merge_edges = Vec::new();
+    for (i, c) in scene.dag.commits.iter().enumerate() {
+        if c.kind != Kind::Merge
+            || scene.chain_of.get(i).copied().unwrap_or(usize::MAX) == usize::MAX
+        {
+            continue;
+        }
+        for &p in c.parents.iter().skip(1) {
+            if scene.chain_of.get(p).copied().unwrap_or(usize::MAX) != usize::MAX {
+                merge_edges.push((p, i));
+            }
+        }
+    }
+    scene.merge_edges = merge_edges;
+}
+
+/// Builds the approved glyph bonsai layout for an arbitrary Git commit DAG.
+pub fn build_bonsai(
+    seed: u64,
+    head: usize,
+    parents: &[Vec<usize>],
+    kinds: &[Kind],
+    branch_names: Vec<String>,
+    branch_tips: Vec<usize>,
+) -> Scene {
+    let commits = parents
+        .iter()
+        .enumerate()
+        .map(|(i, ps)| DagCommit {
+            parents: ps.clone(),
+            branch: 0,
+            is_head: i == head,
+            kind: kinds[i],
+        })
+        .collect();
+    let branches = branch_tips.iter().map(|&tip| BranchInfo { tip }).collect();
+    let dag = Dag {
+        commits,
+        head,
+        seed,
+        branches,
+        branch_names,
+    };
+    let mut scene = Scene {
+        seed,
+        merge_edges: Vec::new(),
+        dag,
+        commit_pos: Vec::new(),
+        key_commits: Vec::new(),
+        branch_labels: Vec::new(),
+        pads: Vec::new(),
+        ribbons: Vec::new(),
+        roots: Vec::new(),
+        ground: Ground {
+            base: GP::default(),
+            rx: 0.0,
+            mound_ry: 0.0,
+            grass: Vec::new(),
+            pebbles: Vec::new(),
+        },
+        bounds: (0.0, 0.0, 0.0, 0.0),
+        chain_of: Vec::new(),
+        chain_nodes: Vec::new(),
+        chain_parent: Vec::new(),
+        chain_depth: Vec::new(),
+        chain_side: Vec::new(),
+        chain_girth: Vec::new(),
+        chain_paths: Vec::new(),
+    };
+    layout_scene(&mut scene);
+    scene
+}
+
+impl std::fmt::Debug for Scene {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scene")
+            .field("bounds", &self.bounds)
+            .finish()
+    }
+}
+
+impl PartialEq for Scene {
+    fn eq(&self, other: &Self) -> bool {
+        self.seed == other.seed
+            && self.bounds == other.bounds
+            && self.commit_pos.len() == other.commit_pos.len()
+    }
+}
