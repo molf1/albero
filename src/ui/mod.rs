@@ -4,6 +4,8 @@ mod decor;
 mod tree_layout;
 mod tree_renderer;
 
+pub use bonsai::layout::{Kind, build_bonsai};
+
 use eframe::egui::{
     self, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
