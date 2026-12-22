@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: linux-packages-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-linux-packages:
     runs-on: ubuntu-22.04
@@ -59,4 +63,12 @@ jobs:
         run: bash packaging/linux/build-packages.sh "$RELEASE_TAG" downloads dist
 
       - name: Upload packages to release
-        run: gh release upload "$RELEASE_TAG" dist/* --clobber
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" dist/* --clobber; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
