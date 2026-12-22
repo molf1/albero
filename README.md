@@ -11,7 +11,7 @@
 <br>
 
 <!-- website placeholder: replace this URL with the live site -->
-<a href="https://albero.example"><b>albero.example ↗</b></a>
+<a href="https://molf1.github.io/albero/"><b>albero site ↗</b></a>
 &nbsp;·&nbsp;
 <a href="#demo">Demo</a>
 &nbsp;·&nbsp;
