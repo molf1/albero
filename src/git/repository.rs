@@ -1173,7 +1173,14 @@ mod tests {
     fn set_ref(repo: &gix::Repository, full_name: &str, target: ObjectId) {
         let full_name: FullName = full_name.try_into().unwrap();
         let edit = RefEdit::update(full_name, target, PreviousValue::Any, "");
-        repo.edit_reference(edit).unwrap();
+        let time = "0 +0000";
+        let committer = gix::actor::SignatureRef {
+            name: BStr::new("Committer"),
+            email: BStr::new("committer@example.com"),
+            time,
+        };
+        repo.edit_references_as(Some(edit), Some(committer))
+            .unwrap();
     }
 
     fn set_branch(repo: &gix::Repository, name: &str, target: ObjectId) {

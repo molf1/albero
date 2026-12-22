@@ -299,6 +299,11 @@ mod tests {
             email: gix::bstr::BStr::new("author@example.com"),
             time,
         };
+        let committer = gix::actor::SignatureRef {
+            name: gix::bstr::BStr::new("Committer"),
+            email: gix::bstr::BStr::new("committer@example.com"),
+            time,
+        };
         let commit = repo
             .new_commit_as(
                 author,
@@ -316,7 +321,8 @@ mod tests {
             gix::refs::transaction::PreviousValue::Any,
             "",
         );
-        repo.edit_reference(edit).unwrap();
+        repo.edit_references_as(Some(edit), Some(committer))
+            .unwrap();
         commit_id
     }
 
