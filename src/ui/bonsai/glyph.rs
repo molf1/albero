@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
 
 use super::geom::{GP, PI, hash_u};
@@ -68,14 +67,6 @@ impl Glyph {
     }
 }
 
-pub const FALL_GLYPHS: [Glyph; 5] = [
-    Glyph::Quote,
-    Glyph::Comma,
-    Glyph::Star,
-    Glyph::Tilde,
-    Glyph::Backtick,
-];
-
 fn a8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
@@ -120,34 +111,6 @@ fn tone_color(role: GlyphRole, tone: f32, alpha: f32, tint: [i16; 3]) -> Color32
         (base.b() as i16 + t[2]).clamp(0, 255) as u8,
         a8(alpha),
     )
-}
-
-/// Draws one terminal character as a small set of vector strokes/dots.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_glyph(
-    painter: &Painter,
-    glyph: Glyph,
-    center: Pos2,
-    w: f32,
-    h: f32,
-    rot: f32,
-    tone: f32,
-    alpha: f32,
-    thick: f32,
-) {
-    draw_glyph_role(
-        painter,
-        GlyphRole::Ink,
-        glyph,
-        center,
-        w,
-        h,
-        rot,
-        tone,
-        alpha,
-        thick,
-        [0, 0, 0],
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -262,14 +225,6 @@ struct Cell {
     dy: f32,
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct GlyphCounts {
-    pub total: usize,
-    pub canopy: usize,
-    pub wood: usize,
-    pub ground: usize,
-}
-
 struct Lobe {
     cx: f32,
     cy: f32,
@@ -318,7 +273,6 @@ pub struct GlyphGrid {
     field: Vec<f32>,
     field_pad: Vec<usize>,
     lobes: Vec<Lobe>,
-    counts: GlyphCounts,
 }
 
 impl Default for GlyphGrid {
@@ -335,7 +289,6 @@ impl Default for GlyphGrid {
             field: Vec::new(),
             field_pad: Vec::new(),
             lobes: Vec::new(),
-            counts: GlyphCounts::default(),
         }
     }
 }
@@ -397,10 +350,6 @@ const SET_F: [Glyph; 6] = [
 ];
 
 impl GlyphGrid {
-    pub fn counts(&self) -> GlyphCounts {
-        self.counts
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn write_cell(
         &mut self,
@@ -1106,24 +1055,6 @@ impl GlyphGrid {
                 self.write_empty(col, row, PRIO_GROUND, glyph, blade_tone, a);
             }
         }
-
-        self.recount();
-    }
-
-    fn recount(&mut self) {
-        let mut c = GlyphCounts::default();
-        for cell in &self.cells {
-            if cell.prio == 0 {
-                continue;
-            }
-            c.total += 1;
-            match cell.prio {
-                PRIO_CANOPY => c.canopy += 1,
-                PRIO_GROUND => c.ground += 1,
-                _ => c.wood += 1,
-            }
-        }
-        self.counts = c;
     }
 
     pub fn draw(&self, painter: &Painter, lod: &Lod, time: f32, reduced: bool, reveal: f32) {

@@ -11,11 +11,9 @@ use super::diff::{
     MAX_CHANGED_FILES, MAX_DIFF_BLOB_BYTES, build_text_diff_cancellable,
 };
 use super::{
-    Branch, BranchKind, Commit, CommitBatch, CommitPage, GitError, Head, HistoryCursor,
-    RepositoryOverview,
+    Branch, BranchKind, Commit, CommitPage, GitError, Head, HistoryCursor, RepositoryOverview,
 };
 
-#[allow(dead_code)]
 pub const MAX_HISTORY_BATCH: usize = 200;
 
 const CURSOR_MAGIC: [u8; 4] = *b"ALBC";
@@ -303,16 +301,6 @@ impl Repository {
         })
     }
 
-    /// Returns the first bounded history page without pagination.
-    #[allow(dead_code)]
-    pub fn history(&self, limit: usize) -> Result<CommitBatch, GitError> {
-        let page = self.history_page(None, limit)?;
-        Ok(CommitBatch {
-            commits: page.commits,
-            has_more: page.has_more,
-        })
-    }
-
     pub fn commit_changes(
         &self,
         commit_id: &str,
@@ -371,16 +359,6 @@ impl Repository {
             total_files,
             truncated,
         })
-    }
-
-    #[allow(dead_code)]
-    pub fn file_diff(
-        &self,
-        commit_id: &str,
-        parent_index: Option<usize>,
-        path: &[u8],
-    ) -> Result<FileDiff, GitError> {
-        self.file_diff_cancellable(commit_id, parent_index, path, &|| false)
     }
 
     pub(crate) fn file_diff_cancellable(
@@ -1278,6 +1256,15 @@ mod tests {
         (commits, page_lengths, cursor_lengths)
     }
 
+    fn file_diff(
+        repo: &Repository,
+        commit_id: &str,
+        parent_index: Option<usize>,
+        path: &[u8],
+    ) -> Result<FileDiff, GitError> {
+        repo.file_diff_cancellable(commit_id, parent_index, path, &|| false)
+    }
+
     #[test]
     fn rejects_missing_and_non_repository_paths() {
         let dir = TempDir::new("invalid");
@@ -1338,7 +1325,7 @@ mod tests {
         assert!(overview.branches.is_empty());
         assert!(overview.latest_commit.is_none());
 
-        let batch = repo.history(10).unwrap();
+        let batch = repo.history_page(None, 10).unwrap();
         assert!(batch.commits.is_empty());
         assert!(!batch.has_more);
     }
@@ -1384,7 +1371,7 @@ mod tests {
         assert_eq!(latest.committer_email, "committer@example.com");
         assert_eq!(latest.timestamp, 200);
 
-        let batch = repo.history(10).unwrap();
+        let batch = repo.history_page(None, 10).unwrap();
         assert_eq!(batch.commits.len(), 2);
         assert!(!batch.has_more);
         assert_eq!(batch.commits[0].id, child.to_string());
@@ -1406,7 +1393,7 @@ mod tests {
         let dir = TempDir::new("ordering");
         let (_git_repo, ids) = merge_fixture(&dir.path);
         let repo = Repository::open(&dir.path).unwrap();
-        let batch = repo.history(10).unwrap();
+        let batch = repo.history_page(None, 10).unwrap();
 
         let actual: Vec<String> = batch
             .commits
@@ -1454,7 +1441,7 @@ mod tests {
         set_branch(&git_repo, "feature", feature);
 
         let repo = Repository::open(&dir.path).unwrap();
-        let batch = repo.history(10).unwrap();
+        let batch = repo.history_page(None, 10).unwrap();
         let timestamps: Vec<i64> = batch
             .commits
             .iter()
@@ -1480,7 +1467,7 @@ mod tests {
             .collect();
         assert_eq!(actual_ids, expected_ids);
 
-        let partial = repo.history(2).unwrap();
+        let partial = repo.history_page(None, 2).unwrap();
         assert_eq!(partial.commits.len(), 2);
         assert_eq!(partial.commits[0].id, merge.to_string());
         assert_eq!(partial.commits[1].id, first.to_string());
@@ -1493,17 +1480,17 @@ mod tests {
         let (_git_repo, ids) = merge_fixture(&dir.path);
         let repo = Repository::open(&dir.path).unwrap();
 
-        let partial = repo.history(2).unwrap();
+        let partial = repo.history_page(None, 2).unwrap();
         assert_eq!(partial.commits.len(), 2);
         assert_eq!(partial.commits[0].id, ids.merge.to_string());
         assert_eq!(partial.commits[1].id, ids.feature.to_string());
         assert!(partial.has_more);
 
-        let zero = repo.history(0).unwrap();
+        let zero = repo.history_page(None, 0).unwrap();
         assert!(zero.commits.is_empty());
         assert!(zero.has_more);
 
-        let all = repo.history(4).unwrap();
+        let all = repo.history_page(None, 4).unwrap();
         assert_eq!(all.commits.len(), 4);
         assert!(!all.has_more);
     }
@@ -1527,7 +1514,7 @@ mod tests {
         set_branch(&git_repo, "main", *commit_ids.last().unwrap());
 
         let repo = Repository::open(&dir.path).unwrap();
-        let batch = repo.history(usize::MAX).unwrap();
+        let batch = repo.history_page(None, usize::MAX).unwrap();
         assert_eq!(batch.commits.len(), MAX_HISTORY_BATCH);
         assert_eq!(
             batch.commits.first().unwrap().id,
@@ -1602,7 +1589,7 @@ mod tests {
 
         let repo = Repository::open(&dir.path).unwrap();
         let ids: BTreeSet<String> = repo
-            .history(10)
+            .history_page(None, 10)
             .unwrap()
             .commits
             .into_iter()
@@ -1642,7 +1629,7 @@ mod tests {
         );
         assert_eq!(overview.latest_commit.unwrap().id, root.to_string());
 
-        let batch = repo.history(10).unwrap();
+        let batch = repo.history_page(None, 10).unwrap();
         assert_eq!(batch.commits.len(), 1);
         assert_eq!(batch.commits[0].id, root.to_string());
         assert!(!batch.has_more);
@@ -1668,7 +1655,7 @@ mod tests {
             }
         );
         assert_eq!(overview.latest_commit.unwrap().id, root.to_string());
-        assert_eq!(repo.history(10).unwrap().commits.len(), 1);
+        assert_eq!(repo.history_page(None, 10).unwrap().commits.len(), 1);
     }
 
     #[test]
@@ -1791,7 +1778,7 @@ mod tests {
             ]
         );
 
-        let batch = repo.history(10).unwrap();
+        let batch = repo.history_page(None, 10).unwrap();
         let ids: Vec<&str> = batch.commits.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -1812,7 +1799,7 @@ mod tests {
         );
         assert!(!batch.has_more);
 
-        let partial = repo.history(2).unwrap();
+        let partial = repo.history_page(None, 2).unwrap();
         assert_eq!(partial.commits.len(), 2);
         assert!(partial.has_more);
 
@@ -1866,7 +1853,7 @@ mod tests {
             }
         );
         assert_eq!(overview.latest_commit.unwrap().id, root.to_string());
-        assert_eq!(repo.history(10).unwrap().commits.len(), 1);
+        assert_eq!(repo.history_page(None, 10).unwrap().commits.len(), 1);
     }
 
     #[test]
@@ -2384,7 +2371,7 @@ mod tests {
             "dir with space/caf\u{e9}.txt",
             "empty-add.txt",
         ] {
-            let diff = repo.file_diff(&second_id, None, path.as_bytes()).unwrap();
+            let diff = file_diff(&repo, &second_id, None, path.as_bytes()).unwrap();
             let patch = git(&[
                 "diff",
                 "--no-ext-diff",
@@ -2399,7 +2386,7 @@ mod tests {
             assert_eq!(our_hunk_body(&diff), git_hunk_body(&patch), "path {path}");
         }
 
-        let modify_diff = repo.file_diff(&second_id, None, b"modify.txt").unwrap();
+        let modify_diff = file_diff(&repo, &second_id, None, b"modify.txt").unwrap();
         assert_eq!(modify_diff.change_kind, FileChangeKind::Modified);
         assert_eq!(modify_diff.commit_id, second_id);
         assert_eq!(modify_diff.parent_index, Some(0));
@@ -2407,14 +2394,14 @@ mod tests {
             panic!("expected text diff");
         };
         assert_eq!(text.hunks.len(), 2);
-        let no_newline_diff = repo.file_diff(&second_id, None, b"no-newline.txt").unwrap();
+        let no_newline_diff = file_diff(&repo, &second_id, None, b"no-newline.txt").unwrap();
         let DiffContent::Text(text) = &no_newline_diff.content else {
             panic!("expected text diff");
         };
         assert!(text.new_missing_final_newline);
         assert!(!text.old_missing_final_newline);
 
-        let binary_diff = repo.file_diff(&second_id, None, b"binary.bin").unwrap();
+        let binary_diff = file_diff(&repo, &second_id, None, b"binary.bin").unwrap();
         assert_eq!(binary_diff.content, DiffContent::Binary);
         let binary_patch = git(&[
             "diff",
@@ -2429,13 +2416,13 @@ mod tests {
         ]);
         assert!(binary_patch.contains("Binary files"));
 
-        let empty_diff = repo.file_diff(&second_id, None, b"empty-add.txt").unwrap();
+        let empty_diff = file_diff(&repo, &second_id, None, b"empty-add.txt").unwrap();
         let DiffContent::Text(text) = &empty_diff.content else {
             panic!("expected text diff for empty file");
         };
         assert!(text.hunks.is_empty());
 
-        let root_file_diff = repo.file_diff(&root_id, None, b"modify.txt").unwrap();
+        let root_file_diff = file_diff(&repo, &root_id, None, b"modify.txt").unwrap();
         assert_eq!(root_file_diff.parent_index, None);
         let root_patch = git(&[
             "diff",
@@ -2449,7 +2436,7 @@ mod tests {
             "modify.txt",
         ]);
         assert_eq!(our_hunk_body(&root_file_diff), git_hunk_body(&root_patch));
-        assert!(repo.file_diff(&second_id, None, b"keep.txt").is_err());
+        assert!(file_diff(&repo, &second_id, None, b"keep.txt").is_err());
 
         let merge_parent_first = repo.commit_changes(&merge_id, Some(0)).unwrap();
         assert_eq!(
@@ -2490,7 +2477,7 @@ mod tests {
                 .iter()
                 .any(|file| file.path == b"modify.txt")
         );
-        let merge_modify_diff = repo.file_diff(&merge_id, Some(1), b"modify.txt").unwrap();
+        let merge_modify_diff = file_diff(&repo, &merge_id, Some(1), b"modify.txt").unwrap();
         let merge_patch = git(&[
             "diff",
             "--no-ext-diff",
@@ -2577,12 +2564,12 @@ mod tests {
         assert_eq!(type_change.old_size, Some("target\n".len() as u64));
         assert_eq!(type_change.new_size, Some("target\n".len() as u64));
 
-        let mode_diff = repo.file_diff(&second_id, None, b"mode.txt").unwrap();
+        let mode_diff = file_diff(&repo, &second_id, None, b"mode.txt").unwrap();
         let DiffContent::Text(text) = &mode_diff.content else {
             panic!("expected text diff");
         };
         assert!(text.hunks.is_empty());
-        let type_diff = repo.file_diff(&second_id, None, b"type.txt").unwrap();
+        let type_diff = file_diff(&repo, &second_id, None, b"type.txt").unwrap();
         assert_eq!(type_diff.change_kind, FileChangeKind::TypeChanged);
         let DiffContent::Text(text) = &type_diff.content else {
             panic!("expected text diff");
@@ -2677,7 +2664,7 @@ mod tests {
         assert_eq!(sub.new_mode, Some(0o160000));
         assert_eq!(sub.new_size, None);
 
-        let sub_diff = repo.file_diff(&links_id, None, b"sub").unwrap();
+        let sub_diff = file_diff(&repo, &links_id, None, b"sub").unwrap();
         assert_eq!(sub_diff.content, DiffContent::Submodule);
         assert_eq!(sub_diff.old_oid, None);
         assert_eq!(sub_diff.new_oid.as_deref(), Some(root_id.as_str()));
@@ -2702,7 +2689,7 @@ mod tests {
         assert_eq!(sub_changed.old_oid.as_deref(), Some(root_id.as_str()));
         assert_eq!(sub_changed.new_oid.as_deref(), Some(links_id.as_str()));
 
-        let link_diff = repo.file_diff(&changed_id, None, b"link").unwrap();
+        let link_diff = file_diff(&repo, &changed_id, None, b"link").unwrap();
         let DiffContent::Text(text) = &link_diff.content else {
             panic!("expected symlink text diff");
         };
@@ -2718,11 +2705,11 @@ mod tests {
             .unwrap();
         assert_eq!(deleted.content, "first-target");
         assert_eq!(added.content, "second-target");
-        let sub_diff = repo.file_diff(&changed_id, None, b"sub").unwrap();
+        let sub_diff = file_diff(&repo, &changed_id, None, b"sub").unwrap();
         assert_eq!(sub_diff.content, DiffContent::Submodule);
         assert_eq!(sub_diff.old_oid.as_deref(), Some(root_id.as_str()));
         assert_eq!(sub_diff.new_oid.as_deref(), Some(links_id.as_str()));
-        assert!(repo.file_diff(&changed_id, None, b"missing-file").is_err());
+        assert!(file_diff(&repo, &changed_id, None, b"missing-file").is_err());
     }
 
     #[test]
@@ -2766,7 +2753,7 @@ mod tests {
             Err(GitError::Read { .. })
         ));
         assert!(matches!(
-            repo.file_diff(&commit_id, None, b"file.txt"),
+            file_diff(&repo, &commit_id, None, b"file.txt"),
             Err(GitError::Read { .. })
         ));
 

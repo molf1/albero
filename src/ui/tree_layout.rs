@@ -1,11 +1,8 @@
-#![allow(dead_code)]
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::git::{GraphEdgeKind, GraphNodeKind, GraphPage, GraphPosition, GraphState};
 
-pub(crate) const ROW_SPACING: f32 = 64.0;
 pub(crate) const NODE_RADIUS: f32 = 8.5;
-const ROOT_CLUSTER_SPACING: f32 = 720.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TreePoint {
@@ -31,26 +28,11 @@ impl TreeBounds {
         }
     }
 
-    pub(crate) fn expand(mut self, amount: f32) -> Self {
-        self.min_x -= amount;
-        self.min_y -= amount;
-        self.max_x += amount;
-        self.max_y += amount;
-        self
-    }
-
     pub(crate) fn include_point(&mut self, point: TreePoint) {
         self.min_x = self.min_x.min(point.x);
         self.min_y = self.min_y.min(point.y);
         self.max_x = self.max_x.max(point.x);
         self.max_y = self.max_y.max(point.y);
-    }
-
-    pub(crate) fn union(&mut self, other: Self) {
-        self.min_x = self.min_x.min(other.min_x);
-        self.min_y = self.min_y.min(other.min_y);
-        self.max_x = self.max_x.max(other.max_x);
-        self.max_y = self.max_y.max(other.max_y);
     }
 
     pub(crate) fn center(&self) -> TreePoint {
@@ -67,21 +49,6 @@ impl TreeBounds {
     pub(crate) fn height(&self) -> f32 {
         self.max_y - self.min_y
     }
-
-    pub(crate) fn intersects(&self, other: &Self) -> bool {
-        self.max_x >= other.min_x
-            && self.min_x <= other.max_x
-            && self.max_y >= other.min_y
-            && self.min_y <= other.max_y
-    }
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TreeBranchRoute {
-    Direct,
-    Backward,
-    Continuation,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +73,6 @@ pub(crate) struct TreeBranch {
     pub control2: TreePoint,
     pub end: TreePoint,
     pub kind: GraphEdgeKind,
-    pub route: TreeBranchRoute,
     pub bounds: TreeBounds,
     pub depth: usize,
     pub start_width: f32,
@@ -144,29 +110,6 @@ struct RawCommit {
     graph_position: GraphPosition,
 }
 
-#[derive(Debug, Clone)]
-struct PendingBranch {
-    name: Option<String>,
-    commits: Vec<String>,
-    parent: Option<usize>,
-    fork_commit: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Core {
-    parent: Option<usize>,
-    fork_level: f32,
-    tip_level: f32,
-    fork_x: f32,
-    fork_y: f32,
-    side: f32,
-    reach: f32,
-    rise: f32,
-    sway: f32,
-    depth: usize,
-    origin_x: f32,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TreeLayout {
     pub bonsai: Option<crate::ui::bonsai::layout::Scene>,
@@ -187,64 +130,7 @@ fn stable_hash(text: &str) -> u64 {
     hash
 }
 
-fn hash_unit(seed: &str, salt: u64) -> f32 {
-    let h = stable_hash(seed) ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    ((h >> 33) & 0x7fff) as f32 / 32767.0
-}
-
-fn girth(depth: usize, row: f32) -> f32 {
-    let level = match depth {
-        0 => 4.5,
-        1 => 1.2,
-        2 => 0.8,
-        _ => 0.58,
-    };
-    let row = row.max(0.0);
-    let maturity = 0.72 + 0.48 * (row / (row + 22.0));
-    level * maturity
-}
-
-fn root_cluster_offset(cluster: usize, half_width: f32) -> f32 {
-    if cluster == 0 {
-        return 0.0;
-    }
-    let spacing = ROOT_CLUSTER_SPACING.max(half_width * 3.0);
-    let magnitude = cluster.div_ceil(2) as f32 * spacing;
-    if cluster % 2 == 1 {
-        magnitude
-    } else {
-        -magnitude
-    }
-}
-
-fn core_point(cores: &[Core], branch: usize, level: f32, max_level: f32) -> TreePoint {
-    let core = cores[branch];
-    if core.parent.is_none() {
-        let span = max_level.max(1.0);
-        let t = level / span;
-        TreePoint {
-            x: core.origin_x
-                + core.sway * (0.58 * (t * 2.5 + 0.6).sin() + 0.30 * (t * 5.1 + 1.7).sin()),
-            y: (max_level - level) * ROW_SPACING,
-        }
-    } else {
-        let span = (core.tip_level - core.fork_level).max(1.0);
-        let p = ((level - core.fork_level) / span).clamp(0.0, 1.0);
-        let progress_x = 0.20 * p + 0.80 * (p * std::f32::consts::FRAC_PI_2).sin();
-        let progress_y = 0.25 * p + 0.75 * p.powf(1.25);
-        TreePoint {
-            x: core.fork_x + core.side * core.reach * progress_x,
-            y: core.fork_y - core.rise * progress_y,
-        }
-    }
-}
-
 impl TreeLayout {
-    #[cfg(test)]
-    pub(crate) fn build(pages: &[GraphPage], continuation: &GraphState) -> Self {
-        Self::build_with_branches(pages, continuation, &[])
-    }
-
     pub(crate) fn build_with_branches(
         pages: &[GraphPage],
         continuation: &GraphState,
@@ -405,7 +291,6 @@ impl TreeLayout {
                     } else {
                         GraphEdgeKind::AdditionalParent
                     },
-                    route: TreeBranchRoute::Direct,
                     bounds,
                     depth: scene
                         .chain_depth
@@ -482,21 +367,6 @@ impl TreeLayout {
             .and_then(|&index| self.nodes.get(index))
     }
 
-    pub(crate) fn nodes_in_y_range(&self, min_y: f32, max_y: f32) -> std::ops::Range<usize> {
-        let start = self.nodes.partition_point(|node| node.position.y < min_y);
-        let end = self.nodes.partition_point(|node| node.position.y <= max_y);
-        start..end
-    }
-
-    pub(crate) fn branches_in_bounds(&self, bounds: &TreeBounds, out: &mut Vec<usize>) {
-        out.clear();
-        for (index, branch) in self.branches.iter().enumerate() {
-            if branch.bounds.intersects(bounds) {
-                out.push(index);
-            }
-        }
-    }
-
     pub(crate) fn nearest_node(
         &self,
         point: TreePoint,
@@ -520,54 +390,6 @@ impl TreeLayout {
         }
         best.map(|(index, _)| &self.nodes[index])
     }
-}
-
-fn claim_chain(
-    tip: &str,
-    bid: usize,
-    raw: &[RawCommit],
-    by_id: &HashMap<String, usize>,
-    owner: &mut HashMap<String, usize>,
-) -> Vec<String> {
-    let mut chain = Vec::new();
-    let mut current = Some(tip.to_owned());
-    while let Some(id) = current {
-        if owner.contains_key(&id) {
-            break;
-        }
-        let Some(&index) = by_id.get(&id) else {
-            break;
-        };
-        owner.insert(id.clone(), bid);
-        chain.push(id.clone());
-        current = raw[index].parents.first().cloned();
-    }
-    chain
-}
-
-fn can_reach(from: &str, to: &str, raw: &[RawCommit], by_id: &HashMap<String, usize>) -> bool {
-    if from == to {
-        return true;
-    }
-    let mut stack = vec![from.to_owned()];
-    let mut seen: HashSet<String> = HashSet::new();
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let Some(&index) = by_id.get(&id) else {
-            continue;
-        };
-        for parent in &raw[index].parents {
-            if parent == to {
-                return true;
-            }
-            if by_id.contains_key(parent) && !seen.contains(parent) {
-                stack.push(parent.clone());
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]

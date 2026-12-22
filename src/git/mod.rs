@@ -1,5 +1,4 @@
 mod diff;
-#[allow(dead_code)]
 mod graph;
 mod model;
 mod repository;
@@ -10,21 +9,12 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 pub(crate) use diff::build_text_diff_cancellable;
-#[allow(unused_imports)]
 pub use diff::{
-    ChangedFile, CommitChanges, DIFF_CONTEXT_LINES, DiffComparison, DiffContent, DiffHunk,
-    DiffLimit, DiffLine, DiffLineKind, FileChangeKind, FileDiff, MAX_CHANGED_FILES,
-    MAX_DIFF_BLOB_BYTES, MAX_DIFF_EDIT_DISTANCE, MAX_DIFF_LINES, MAX_DIFF_OUTPUT_BYTES,
-    MAX_DIFF_OUTPUT_LINES, TextDiff,
+    ChangedFile, CommitChanges, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineKind,
+    FileChangeKind, FileDiff, TextDiff,
 };
-#[allow(unused_imports)]
-pub use graph::{
-    GraphConnection, GraphEdge, GraphEdgeKind, GraphNode, GraphNodeKind, GraphPage, GraphPosition,
-    GraphRow, GraphState,
-};
-pub use model::{
-    Branch, BranchKind, Commit, CommitBatch, CommitPage, Head, HistoryCursor, RepositoryOverview,
-};
+pub use graph::{GraphEdgeKind, GraphNodeKind, GraphPage, GraphPosition, GraphState};
+pub use model::{Branch, BranchKind, Commit, CommitPage, Head, HistoryCursor, RepositoryOverview};
 pub use repository::Repository;
 
 #[derive(Debug)]

@@ -1,6 +1,5 @@
 mod bonsai;
 mod canvas;
-mod decor;
 mod tree_layout;
 mod tree_renderer;
 
@@ -87,7 +86,6 @@ pub(crate) enum UiAction {
 pub(crate) struct HistoryCache {
     layout_key: Option<(u64, usize, usize)>,
     layout: Option<TreeLayout>,
-    decor: Option<decor::Decor>,
     inspector_revealed: bool,
     pending_clear_selection: bool,
     revealed_generation: Option<u64>,
@@ -96,7 +94,6 @@ pub(crate) struct HistoryCache {
     inspector_motion: InspectorMotion,
     diff_motion: InspectorMotion,
     canvas: CanvasState,
-    visible_branches: Vec<usize>,
     #[cfg(test)]
     pub(crate) layout_builds: u64,
 }
@@ -205,7 +202,6 @@ impl HistoryCache {
                 state.graph_state(),
                 &branch_pairs,
             ));
-            self.decor = None;
             self.layout_key = Some(key);
             #[cfg(test)]
             {
@@ -693,8 +689,6 @@ fn canvas_screen(
         reveal,
         motion,
         time,
-        cache.decor.as_ref(),
-        &mut cache.visible_branches,
     );
 }
 
@@ -2213,10 +2207,9 @@ mod tests {
         assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);
 
-        cache.canvas.pan_screen(Vec2::new(30.0, -18.0));
         cache
             .canvas
-            .zoom_around(Pos2::new(650.0, 220.0), viewport(), 1.4);
+            .smooth_zoom_around(Pos2::new(650.0, 220.0), viewport(), 1.4);
         cache.ensure_layout(&state);
         assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);

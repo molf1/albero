@@ -49,12 +49,6 @@ pub struct GraphEdge {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphConnection {
-    pub parent_commit_id: String,
-    pub lane: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphPage {
     pub rows: Vec<GraphRow>,
     pub nodes: Vec<GraphNode>,
@@ -72,24 +66,6 @@ pub struct GraphState {
 impl GraphState {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Reset when the repository or HEAD snapshot changes.
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn active_connections(&self) -> Vec<GraphConnection> {
-        self.pending
-            .iter()
-            .enumerate()
-            .filter_map(|(lane, parent)| {
-                parent.as_ref().map(|parent_commit_id| GraphConnection {
-                    parent_commit_id: parent_commit_id.clone(),
-                    lane,
-                })
-            })
-            .collect()
     }
 
     pub fn layout_commit_page(&mut self, page: CommitPage) -> GraphPage {
@@ -308,9 +284,10 @@ mod tests {
 
     fn connections(page: &GraphPage) -> Vec<(String, usize)> {
         page.continuation
-            .active_connections()
-            .into_iter()
-            .map(|connection| (connection.parent_commit_id, connection.lane))
+            .pending
+            .iter()
+            .enumerate()
+            .filter_map(|(lane, parent)| parent.as_ref().map(|parent| (parent.clone(), lane)))
             .collect()
     }
 
@@ -330,7 +307,7 @@ mod tests {
         assert_eq!(node.kind, GraphNodeKind::Root);
         assert!(node.parent_ids.is_empty());
         assert!(page.edges.is_empty());
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
         assert_eq!(page.continuation, state);
     }
 
@@ -378,7 +355,7 @@ mod tests {
             assert!(!edge.crosses_page_boundary);
             assert!(!edge.is_backward);
         }
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
     }
 
     #[test]
@@ -401,7 +378,7 @@ mod tests {
             assert!(!edge.crosses_page_boundary);
             assert!(!edge.is_backward);
         }
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
     }
 
     #[test]
@@ -429,7 +406,7 @@ mod tests {
         assert_eq!(a_parent.target, Some(GraphPosition { row: 3, lane: 0 }));
         let b_parent = find_edge(&page, "B", "S", GraphEdgeKind::FirstParent);
         assert_eq!(b_parent.target, Some(GraphPosition { row: 3, lane: 0 }));
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
     }
 
     #[test]
@@ -463,7 +440,7 @@ mod tests {
             assert_eq!(node.kind, GraphNodeKind::Root);
             assert!(node.parent_ids.is_empty());
         }
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
     }
 
     #[test]
@@ -483,7 +460,7 @@ mod tests {
             assert!(node.parent_ids.is_empty());
         }
         assert!(page.edges.is_empty());
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
     }
 
     #[test]
@@ -547,7 +524,7 @@ mod tests {
         assert_eq!(find_node(&page3, "S").lane, 0);
         assert_eq!(find_node(&page3, "S").history_row, 3);
         assert_eq!(find_node(&page3, "S").kind, GraphNodeKind::Root);
-        assert!(page3.continuation.active_connections().is_empty());
+        assert!(connections(&page3).is_empty());
     }
 
     #[test]
@@ -569,21 +546,21 @@ mod tests {
         assert_eq!(backward.target, Some(GraphPosition { row: 2, lane: 0 }));
         assert!(backward.is_backward);
         assert!(!backward.crosses_page_boundary);
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
     }
 
     #[test]
     fn parent_from_previous_page_is_backward_and_does_not_leak_a_lane() {
         let mut state = GraphState::new();
         let page1 = state.layout_page(vec![commit("P", &[])]);
-        assert!(page1.continuation.active_connections().is_empty());
+        assert!(connections(&page1).is_empty());
 
         let page2 = state.layout_page(vec![commit("C", &["P"])]);
         let edge = find_edge(&page2, "C", "P", GraphEdgeKind::FirstParent);
         assert_eq!(edge.target, Some(GraphPosition { row: 0, lane: 0 }));
         assert!(edge.is_backward);
         assert!(edge.crosses_page_boundary);
-        assert!(page2.continuation.active_connections().is_empty());
+        assert!(connections(&page2).is_empty());
         assert_eq!(find_node(&page2, "C").history_row, 1);
         assert_eq!(find_node(&page2, "C").lane, 0);
     }
@@ -653,23 +630,7 @@ mod tests {
             find_edge(&page, "M1", "B", GraphEdgeKind::AdditionalParent).target,
             Some(GraphPosition { row: 1, lane: 1 })
         );
-        assert!(page.continuation.active_connections().is_empty());
-    }
-
-    #[test]
-    fn reset_clears_continuation_state_for_snapshot_changes() {
-        let mut state = GraphState::new();
-        let page = state.layout_page(vec![commit("A", &["B"])]);
-        assert_eq!(connections(&page), vec![("B".to_owned(), 0)]);
-
-        state.reset();
-        assert!(state.active_connections().is_empty());
-        let page = state.layout_page(vec![commit("R", &[])]);
-        let node = find_node(&page, "R");
-        assert_eq!(node.history_row, 0);
-        assert_eq!(node.lane, 0);
-        assert!(page.edges.is_empty());
-        assert!(page.continuation.active_connections().is_empty());
+        assert!(connections(&page).is_empty());
     }
 
     #[test]
@@ -706,7 +667,7 @@ mod tests {
             if page_end < TOTAL {
                 assert_eq!(connections(&page), vec![(format!("c{page_end}"), 0)]);
             } else {
-                assert!(page.continuation.active_connections().is_empty());
+                assert!(connections(&page).is_empty());
             }
             total_nodes += page.nodes.len();
             total_edges += page.edges.len();

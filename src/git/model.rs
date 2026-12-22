@@ -47,16 +47,6 @@ pub struct Commit {
     pub parent_ids: Vec<String>,
 }
 
-/// A bounded initial slice of history in newest-first committer-time order.
-///
-/// `has_more` is true when at least one reachable commit was left out.
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitBatch {
-    pub commits: Vec<Commit>,
-    pub has_more: bool,
-}
-
 /// Opaque continuation token for [`crate::git::Repository::history_page`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCursor(String);

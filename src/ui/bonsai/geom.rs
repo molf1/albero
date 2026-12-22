@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use std::ops::{Add, Mul, Neg, Sub};
 
 pub const PI: f32 = std::f32::consts::PI;
@@ -86,9 +85,6 @@ impl Rng {
     pub fn signed(&mut self) -> f32 {
         self.unit() * 2.0 - 1.0
     }
-    pub fn usize(&mut self, n: usize) -> usize {
-        if n == 0 { 0 } else { self.next() as usize % n }
-    }
 }
 
 pub fn hash_u(seed: u64, salt: u64) -> f32 {
@@ -136,11 +132,4 @@ pub fn sample_path(path: &[GP], t: f32) -> GP {
     let s = t.clamp(0.0, 1.0) * (path.len() - 1) as f32;
     let i = (s.floor() as usize).min(path.len() - 2);
     path[i].lerp(path[i + 1], s - i as f32)
-}
-
-#[allow(dead_code)]
-pub fn tangent_at(path: &[GP], t: f32) -> GP {
-    let a = sample_path(path, (t - 0.025).max(0.0));
-    let b = sample_path(path, (t + 0.025).min(1.0));
-    (b - a).norm()
 }

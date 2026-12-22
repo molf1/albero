@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 mod chains;
 mod foliage;
 mod ground;

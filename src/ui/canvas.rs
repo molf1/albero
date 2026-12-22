@@ -47,43 +47,12 @@ impl CanvasCamera {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn pan_screen(&mut self, delta: Vec2) {
         if !delta.x.is_finite() || !delta.y.is_finite() {
             return;
         }
         self.center.x -= delta.x / self.zoom;
         self.center.y -= delta.y / self.zoom;
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn visible_world_bounds(&self, viewport: Rect) -> TreeBounds {
-        let top_left = self.screen_to_world(viewport.left_top(), viewport);
-        let bottom_right = self.screen_to_world(viewport.right_bottom(), viewport);
-        TreeBounds {
-            min_x: top_left.x.min(bottom_right.x),
-            min_y: top_left.y.min(bottom_right.y),
-            max_x: top_left.x.max(bottom_right.x),
-            max_y: top_left.y.max(bottom_right.y),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
-        if !factor.is_finite() || factor <= 0.0 {
-            return;
-        }
-        let world_at_anchor = self.screen_to_world(anchor, viewport);
-        let new_zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        if (new_zoom - self.zoom).abs() <= f32::EPSILON {
-            return;
-        }
-        self.zoom = new_zoom;
-        let center = viewport.center();
-        self.center = TreePoint {
-            x: world_at_anchor.x - (anchor.x - center.x) / new_zoom,
-            y: world_at_anchor.y - (anchor.y - center.y) / new_zoom,
-        };
     }
 
     pub(crate) fn fit(bounds: &TreeBounds, viewport: Rect, padding: f32) -> Option<Self> {
@@ -257,23 +226,6 @@ impl CanvasState {
             || self.pan_velocity.length() > 0.35
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn cancel_animation(&mut self) {
-        self.animation = None;
-        self.zoom_goal = None;
-        self.pan_target = None;
-        self.pan_velocity = Vec2::ZERO;
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn pan_screen(&mut self, delta: Vec2) {
-        if delta == Vec2::ZERO {
-            return;
-        }
-        self.cancel_animation();
-        self.camera.pan_screen(delta);
-    }
-
     pub(crate) fn pan_drag(&mut self, delta: Vec2) {
         if delta == Vec2::ZERO || !delta.x.is_finite() || !delta.y.is_finite() {
             return;
@@ -286,12 +238,6 @@ impl CanvasState {
             x: target.x - delta.x / self.camera.zoom,
             y: target.y - delta.y / self.camera.zoom,
         });
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
-        self.cancel_animation();
-        self.camera.zoom_around(anchor, viewport, factor);
     }
 
     pub(crate) fn smooth_zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
@@ -343,28 +289,6 @@ mod tests {
         camera.pan_screen(Vec2::new(30.0, -15.0));
         assert!((camera.center.x - 20.0).abs() < 0.001);
         assert!((camera.center.y - -10.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn zoom_preserves_cursor_world_point_and_enforces_limits() {
-        let viewport = viewport();
-        let mut camera = CanvasCamera::new(TreePoint { x: 10.0, y: 20.0 }, 1.0);
-        let anchor = Pos2::new(720.0, 140.0);
-        let before = camera.screen_to_world(anchor, viewport);
-        camera.zoom_around(anchor, viewport, 1.6);
-        let after = camera.screen_to_world(anchor, viewport);
-        assert!((camera.zoom - 1.6).abs() < 0.001);
-        assert!((after.x - before.x).abs() < 0.001);
-        assert!((after.y - before.y).abs() < 0.001);
-
-        camera.zoom_around(anchor, viewport, 1000.0);
-        assert_eq!(camera.zoom, MAX_ZOOM);
-        let at_max = camera.screen_to_world(anchor, viewport);
-        camera.zoom_around(anchor, viewport, 0.00001);
-        assert_eq!(camera.zoom, MIN_ZOOM);
-        let at_min = camera.screen_to_world(anchor, viewport);
-        assert!((at_min.x - at_max.x).abs() < 0.01);
-        assert!((at_min.y - at_max.y).abs() < 0.01);
     }
 
     #[test]
@@ -446,7 +370,7 @@ mod tests {
                 parent_ids: Vec::new(),
             },
         ]);
-        let layout = TreeLayout::build(&[page], &graph_state);
+        let layout = TreeLayout::build_with_branches(&[page], &graph_state, &[]);
         let viewport = viewport();
         let camera = initial_camera(&layout.bounds, viewport, None);
         let node = layout.node("A").unwrap();

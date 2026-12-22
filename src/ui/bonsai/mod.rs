@@ -1,5 +1,5 @@
-pub mod geom;
-pub mod glyph;
-pub mod layout;
-pub mod lod;
-pub mod render;
+pub(super) mod geom;
+mod glyph;
+pub(super) mod layout;
+mod lod;
+pub(super) mod render;

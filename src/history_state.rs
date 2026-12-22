@@ -126,11 +126,9 @@ pub struct ViewError {
     pub recovery: ErrorRecovery,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FirstLoadMode {
     Open,
-    Refresh,
     Restart,
 }
 
@@ -221,11 +219,6 @@ impl HistoryState {
         self.generation
     }
 
-    #[allow(dead_code)]
-    pub fn cursor(&self) -> Option<&HistoryCursor> {
-        self.cursor.as_ref()
-    }
-
     pub fn graph_state(&self) -> &GraphState {
         &self.graph_state
     }
@@ -240,11 +233,6 @@ impl HistoryState {
 
     pub fn loading(&self) -> LoadingState {
         self.loading
-    }
-
-    #[allow(dead_code)]
-    pub fn is_loading(&self) -> bool {
-        self.loading.is_loading()
     }
 
     pub fn end_of_history(&self) -> bool {
@@ -482,19 +470,6 @@ impl HistoryState {
             path: path.to_owned(),
             previous_head: None,
             retained_selection: None,
-            notice_on_success: None,
-        };
-        Some(self.begin_first_load(plan))
-    }
-
-    #[allow(dead_code)]
-    pub fn refresh(&mut self) -> Option<WorkerRequest> {
-        let repo = self.repository.as_ref()?;
-        let plan = FirstLoadPlan {
-            mode: FirstLoadMode::Refresh,
-            path: repo.input_path.clone(),
-            previous_head: Some(repo.head.clone()),
-            retained_selection: self.selected_commit_id.clone(),
             notice_on_success: None,
         };
         Some(self.begin_first_load(plan))
@@ -985,7 +960,6 @@ mod tests {
         assert_eq!(state.selected_commit_id(), Some("C2"));
         assert_eq!(state.selected_commit().unwrap().id, "C2");
         assert!(!state.end_of_history());
-        assert!(state.cursor().is_some());
         assert!(state.error().is_none());
     }
 
@@ -1035,7 +1009,6 @@ mod tests {
         assert_eq!(state.selected_commit_id(), Some("C3"));
         assert_eq!(state.selected_commit().unwrap().id, "C3");
         assert!(state.end_of_history());
-        assert!(state.cursor().is_none());
         assert!(state.request_next_page().is_none());
     }
 
@@ -1264,84 +1237,8 @@ mod tests {
         assert!(state.notice().is_none());
         assert!(state.selected_commit_id().is_none());
         assert_eq!(state.commit_count(), 0);
-        assert!(state.refresh().is_none());
         assert!(state.retry().is_none());
         assert!(state.restart_history().is_none());
-    }
-
-    #[test]
-    fn refresh_uses_the_original_repository_path_and_keeps_identity() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo-origin").unwrap();
-        let payload = first_payload(
-            repository_info("repo-origin", Some("C2")),
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        );
-        state.apply_response(first_response(&request, payload));
-        assert_eq!(state.repository().unwrap().input_path, "repo-origin");
-
-        let refresh = state.refresh().unwrap();
-        match &refresh.kind {
-            WorkerRequestKind::First { path } => assert_eq!(path, "repo-origin"),
-            other => panic!("unexpected refresh request: {other:?}"),
-        }
-
-        let failed =
-            first_failure_kind(&refresh, ErrorKind::NotARepository, "not a Git repository");
-        state.apply_response(failed);
-        assert!(state.error().is_some());
-        assert_eq!(state.repository().unwrap().input_path, "repo-origin");
-    }
-
-    #[test]
-    fn refresh_preserves_available_selection_and_falls_back_to_newest() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C3")),
-            vec![
-                commit("C3", &["C2"], 300),
-                commit("C2", &["C1"], 200),
-                commit("C1", &[], 100),
-            ],
-            None,
-        );
-        state.apply_response(first_response(&request, payload));
-        assert!(state.select_commit("C2"));
-
-        let refresh = state.refresh().unwrap();
-        match &refresh.kind {
-            WorkerRequestKind::First { path } => assert_eq!(path, "repo"),
-            other => panic!("unexpected refresh request: {other:?}"),
-        }
-        assert!(state.pages().is_empty());
-        assert_eq!(state.loading(), LoadingState::Initial);
-        state.apply_response(first_response(
-            &refresh,
-            first_payload(
-                repository_info("repo", Some("N1")),
-                vec![commit("N1", &["C3"], 400), commit("C3", &[], 300)],
-                None,
-            ),
-        ));
-        assert_eq!(state.selected_commit_id(), Some("N1"));
-        assert!(
-            state
-                .notice()
-                .is_some_and(|notice| notice.contains("HEAD changed"))
-        );
-
-        let refresh_again = state.refresh().unwrap();
-        state.apply_response(first_response(
-            &refresh_again,
-            first_payload(
-                repository_info("repo", Some("N1")),
-                vec![commit("N1", &["C3"], 400), commit("C3", &[], 300)],
-                None,
-            ),
-        ));
-        assert_eq!(state.selected_commit_id(), Some("N1"));
     }
 
     #[test]
@@ -1412,13 +1309,6 @@ mod tests {
         assert!(state.end_of_history());
         assert!(state.request_next_page().is_none());
         assert_eq!(state.selected_commit_id(), Some("c0"));
-        assert!(
-            state
-                .pages()
-                .iter()
-                .all(|page| page.continuation.active_connections().is_empty())
-        );
-        assert!(state.graph_state().active_connections().is_empty());
     }
 
     #[test]
@@ -1749,7 +1639,6 @@ mod tests {
         assert!(state.is_changes_loading());
         assert_eq!(state.loading(), LoadingState::More);
         assert_ne!(more_request.request_id, changes_request.request_id);
-        assert!(state.cursor().is_some());
 
         state.apply_response(more_response(
             &more_request,

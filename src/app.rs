@@ -432,13 +432,6 @@ mod tests {
         let repository = state.repository().unwrap();
         assert_eq!(repository.input_path, expected_path);
         assert_eq!(repository.worktree.as_deref(), Some(dir.path.as_path()));
-
-        let refresh = state.refresh().expect("refresh request");
-        match &refresh.kind {
-            WorkerRequestKind::First { path } => assert_eq!(path, &expected_path),
-            other => panic!("unexpected refresh request: {other:?}"),
-        }
-        assert_eq!(state.repository().unwrap().input_path, expected_path);
     }
 
     #[test]
@@ -461,7 +454,6 @@ mod tests {
         assert!(state.notice().is_none());
         assert_eq!(state.commit_count(), 0);
         assert!(state.selected_commit_id().is_none());
-        assert!(state.refresh().is_none());
     }
 
     #[test]

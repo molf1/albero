@@ -77,34 +77,6 @@ pub(super) fn ribbon(
     }
 }
 
-#[allow(dead_code)]
-pub fn closest_pair(pos: &[GP]) -> (f32, usize, usize) {
-    let n = pos.len();
-    let mut min = f32::INFINITY;
-    let mut pair = (0usize, 0usize);
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| pos[a].x.total_cmp(&pos[b].x));
-    for a in 0..n {
-        let i = order[a];
-        for &j in &order[a + 1..] {
-            if pos[j].x - pos[i].x >= min {
-                break;
-            }
-            let d = pos[i].dist(pos[j]);
-            if d < min {
-                min = d;
-                pair = (i, j);
-            }
-        }
-    }
-    (min, pair.0, pair.1)
-}
-
-#[allow(dead_code)]
-pub fn min_commit_separation(pos: &[GP]) -> f32 {
-    closest_pair(pos).0
-}
-
 pub(super) fn build_paths(chains: &[Chain], commit_pos: &[GP], main_path: &[GP]) -> Vec<Vec<GP>> {
     let mut paths: Vec<Vec<GP>> = Vec::with_capacity(chains.len());
     for (cid, ch) in chains.iter().enumerate() {
