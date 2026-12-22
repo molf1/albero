@@ -26,6 +26,23 @@
 &nbsp;·&nbsp;
 <a href="#build">Build</a>
 
+## Install
+
+Linux / macOS
+
+```sh
+curl -fsSL https://molf1.github.io/albero/install.sh | sh
+```
+
+Windows
+
+```powershell
+irm https://molf1.github.io/albero/install.ps1 | iex
+```
+
+<sub>Installs the latest release from GitHub Releases.<br>
+Prebuilt binaries: Linux x86_64 / arm64 · macOS Intel / Apple Silicon · Windows x86_64.</sub>
+
 <img src="assets/cover.png" alt="Albero — a single terminal-glyph bonsai centered on black" width="820">
 
 <sub>◆</sub>
@@ -143,21 +160,6 @@ Stack: Rust 1.95+ · eframe/glow · gix
 <b>Drag</b> pan &nbsp;·&nbsp; <b>Wheel</b> zoom &nbsp;·&nbsp; <b>Click commit</b> inspect &nbsp;·&nbsp; <b>Click file</b> diff<br>
 <b>Drag top bar</b> move window &nbsp;·&nbsp; <b>Double-click top bar</b> maximize
 </sub>
-
-## Install
-
-Linux / macOS<br>
-`curl -fsSL https://molf1.github.io/albero/install.sh | sh`
-
-<br>
-
-Windows<br>
-`irm https://molf1.github.io/albero/install.ps1 | iex`
-
-<br>
-
-<sub>Installs the latest release from GitHub Releases.<br>
-Prebuilt binaries: Linux x86_64 / arm64 · macOS Intel / Apple Silicon · Windows x86_64.</sub>
 
 ## Build
 
