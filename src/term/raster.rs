@@ -101,14 +101,14 @@ impl Rasterizer {
                         );
                     }
                     Some([px, py]) => {
-                        if let Some(tex) = self.textures.get_mut(id) {
-                            if px + iw <= tex.w && py + ih <= tex.h {
-                                for row in 0..ih {
-                                    let src = row * iw * 4;
-                                    let dst = ((py + row) * tex.w + px) * 4;
-                                    tex.px[dst..dst + iw * 4]
-                                        .copy_from_slice(&raw[src..src + iw * 4]);
-                                }
+                        if let Some(tex) = self.textures.get_mut(id)
+                            && px + iw <= tex.w
+                            && py + ih <= tex.h
+                        {
+                            for row in 0..ih {
+                                let src = row * iw * 4;
+                                let dst = ((py + row) * tex.w + px) * 4;
+                                tex.px[dst..dst + iw * 4].copy_from_slice(&raw[src..src + iw * 4]);
                             }
                         }
                     }
@@ -174,7 +174,7 @@ impl Rasterizer {
             return;
         }
         let bg = self.bg;
-        for px in self.rgb.chunks_exact_mut(3) {
+        for px in self.rgb.as_chunks_mut::<3>().0 {
             px[0] = bg[0];
             px[1] = bg[1];
             px[2] = bg[2];
@@ -266,9 +266,9 @@ impl Rasterizer {
             for t in 0..nthreads {
                 let left = nthreads - t;
                 let rem_t = total - tri_base;
-                let take_t = (rem_t + left - 1) / left;
+                let take_t = rem_t.div_ceil(left);
                 let rem_r = h - row_base;
-                let take_r = (rem_r + left - 1) / left;
+                let take_r = rem_r.div_ceil(left);
                 chunks.push((tri_base, tri_base + take_t, row_base, row_base + take_r));
                 tri_base += take_t;
                 row_base += take_r;
@@ -423,6 +423,7 @@ fn prepare_range(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_triangle(
     a: &Vertex,
     b: &Vertex,
@@ -433,8 +434,10 @@ fn prepare_triangle(
     bg_color: Color32,
     ppp: f32,
 ) -> (PTri, [f32; 6]) {
-    let mut out = PTri::default();
-    out.tex = tex;
+    let mut out = PTri {
+        tex,
+        ..PTri::default()
+    };
     let uvs = [a.uv.x, a.uv.y, b.uv.x, b.uv.y, c.uv.x, c.uv.y];
     let white_uv = a.uv == Pos2::ZERO && b.uv == Pos2::ZERO && c.uv == Pos2::ZERO;
     if white_uv && a.color == bg_color && b.color == bg_color && c.color == bg_color {

@@ -82,11 +82,13 @@ impl AlberoApp {
         });
         let in_title =
             |pos: egui::Pos2| pos.y - viewport.top() < 24.0 && pos.x < viewport.right() - 60.0;
-        if let Some(origin) = press_origin {
-            if dragging && in_title(origin) && !self.title_dragging {
-                self.title_dragging = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
+        if let Some(origin) = press_origin
+            && dragging
+            && in_title(origin)
+            && !self.title_dragging
+        {
+            self.title_dragging = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         if !pressed {
             self.title_dragging = false;
@@ -295,7 +297,7 @@ mod tests {
         let author = gix::actor::SignatureRef {
             name: gix::bstr::BStr::new("Author"),
             email: gix::bstr::BStr::new("author@example.com"),
-            time: &time,
+            time,
         };
         let commit = repo
             .new_commit_as(

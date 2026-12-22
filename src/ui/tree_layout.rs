@@ -209,7 +209,7 @@ fn root_cluster_offset(cluster: usize, half_width: f32) -> f32 {
         return 0.0;
     }
     let spacing = ROOT_CLUSTER_SPACING.max(half_width * 3.0);
-    let magnitude = ((cluster + 1) / 2) as f32 * spacing;
+    let magnitude = cluster.div_ceil(2) as f32 * spacing;
     if cluster % 2 == 1 {
         magnitude
     } else {
@@ -514,7 +514,7 @@ impl TreeLayout {
             let dx = node.position.x - point.x;
             let dy = node.position.y - point.y;
             let d = dx * dx + dy * dy;
-            if d <= max_distance * max_distance && best.map_or(true, |(_, bd)| d < bd) {
+            if d <= max_distance * max_distance && best.is_none_or(|(_, bd)| d < bd) {
                 best = Some((index, d));
             }
         }

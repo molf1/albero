@@ -689,16 +689,13 @@ impl HistoryState {
         let mut notice = plan
             .as_ref()
             .and_then(|plan| plan.notice_on_success.clone());
-        if notice.is_none() {
-            if let Some(plan) = &plan {
-                if plan.mode != FirstLoadMode::Open
-                    && plan.previous_head.as_ref() != Some(&payload.repository.head)
-                {
-                    notice = Some(
-                        "Repository HEAD changed; history reloaded from newest commit.".to_owned(),
-                    );
-                }
-            }
+        if notice.is_none()
+            && let Some(plan) = &plan
+            && plan.mode != FirstLoadMode::Open
+            && plan.previous_head.as_ref() != Some(&payload.repository.head)
+        {
+            notice =
+                Some("Repository HEAD changed; history reloaded from newest commit.".to_owned());
         }
 
         let has_more = payload.page.has_more && payload.page.next_cursor.is_some();
@@ -1752,7 +1749,7 @@ mod tests {
         assert!(state.is_changes_loading());
         assert_eq!(state.loading(), LoadingState::More);
         assert_ne!(more_request.request_id, changes_request.request_id);
-        assert_eq!(state.cursor().is_some(), true);
+        assert!(state.cursor().is_some());
 
         state.apply_response(more_response(
             &more_request,

@@ -198,7 +198,7 @@ fn decompose(dag: &Dag) -> Vec<Chain> {
     let mut heads: Vec<usize> = (0..n)
         .filter(|&i| ref_tips[i] && chain_of[i] == usize::MAX)
         .collect();
-    heads.sort_unstable_by(|&a, &b| b.cmp(&a));
+    heads.sort_unstable_by_key(|&a| std::cmp::Reverse(a));
     for h in heads {
         if chain_of[h] == usize::MAX {
             start_chain(h, dag, &mut chain_of, &mut chains, Some(&ref_tips));
@@ -229,7 +229,6 @@ fn decompose(dag: &Dag) -> Vec<Chain> {
         chains[c].parent = parents[c];
         chains[c].fork_commit = forks[c];
     }
-    let mut chains = chains;
     for c in 0..chains.len() {
         let mut d = 0usize;
         let mut cur = c;
@@ -304,9 +303,9 @@ fn reroot_chains(chains: Vec<Chain>) -> Vec<Chain> {
             }
         }
     }
-    for c in 0..n {
-        if old_parent[c].is_none() {
-            old_parent[c] = Some(usize::MAX);
+    for (c, parent) in old_parent.iter_mut().enumerate() {
+        if parent.is_none() {
+            *parent = Some(usize::MAX);
             order.push(c);
         }
     }
@@ -325,43 +324,43 @@ fn reroot_chains(chains: Vec<Chain>) -> Vec<Chain> {
         chain.depth = 0;
         chain.subtree = 0;
         chain.side = 0.0;
-        if new > 0 {
-            if let Some(parent_old) = old_parent[old] {
-                if parent_old >= n {
-                    out.push(chain);
-                    continue;
-                }
-                let parent_new = new_index[parent_old];
-                if parent_new < new {
-                    let flipped = chains[old].parent != Some(parent_old);
-                    let (attach_new, anchor) = if flipped && parent_new != 0 {
-                        let anchor = flipped_anchor.min(out[0].nodes.len().saturating_sub(1));
-                        flipped_anchor += 1;
-                        (0usize, anchor)
-                    } else {
-                        let anchor = adj[parent_old]
-                            .iter()
-                            .find(|&&(nb, _)| nb == old)
-                            .map(|&(_, idx)| idx)
-                            .unwrap_or(0)
-                            .min(out[parent_new].nodes.len().saturating_sub(1));
-                        (parent_new, anchor)
-                    };
-                    let anchor = anchor.min(out[attach_new].nodes.len().saturating_sub(1));
-                    chain.fork_idx = anchor;
-                    chain.fork_commit = Some(out[attach_new].nodes[anchor]);
-                    chain.parent = Some(attach_new);
-                    out[attach_new].children.push(new);
-                }
+        if new > 0
+            && let Some(parent_old) = old_parent[old]
+        {
+            if parent_old >= n {
+                out.push(chain);
+                continue;
+            }
+            let parent_new = new_index[parent_old];
+            if parent_new < new {
+                let flipped = chains[old].parent != Some(parent_old);
+                let (attach_new, anchor) = if flipped && parent_new != 0 {
+                    let anchor = flipped_anchor.min(out[0].nodes.len().saturating_sub(1));
+                    flipped_anchor += 1;
+                    (0usize, anchor)
+                } else {
+                    let anchor = adj[parent_old]
+                        .iter()
+                        .find(|&&(nb, _)| nb == old)
+                        .map(|&(_, idx)| idx)
+                        .unwrap_or(0)
+                        .min(out[parent_new].nodes.len().saturating_sub(1));
+                    (parent_new, anchor)
+                };
+                let anchor = anchor.min(out[attach_new].nodes.len().saturating_sub(1));
+                chain.fork_idx = anchor;
+                chain.fork_commit = Some(out[attach_new].nodes[anchor]);
+                chain.parent = Some(attach_new);
+                out[attach_new].children.push(new);
             }
         }
         out.push(chain);
     }
     for c in 0..out.len() {
-        if let Some(parent) = out[c].parent {
-            if !out[parent].children.contains(&c) {
-                out[parent].children.push(c);
-            }
+        if let Some(parent) = out[c].parent
+            && !out[parent].children.contains(&c)
+        {
+            out[parent].children.push(c);
         }
     }
     out
@@ -451,6 +450,7 @@ fn sample_polyline(poly: &[GP], cum: &[f32], target: f32) -> GP {
     poly[lo].lerp(poly[hi], ((target - cum[lo]) / seg).clamp(0.0, 1.0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_chain(
     cid: usize,
     fork_pos: GP,
@@ -578,10 +578,9 @@ fn place_chain(
     }
     let total = (*cum.last().unwrap_or(&1.0)).max(1.0);
     let span = l as f32 + 0.35;
-    for k in 0..l {
+    for (k, &node) in chains[cid].nodes.iter().enumerate() {
         let target = total * ((k + 1) as f32 / span).min(0.97);
         let p = sample_polyline(&poly, &cum, target);
-        let node = chains[cid].nodes[k];
         commit_pos[node] = p;
         init[node] = p;
     }
@@ -762,7 +761,7 @@ fn enforce_separation(commit_pos: &mut [GP], fixed: &[bool], active: &[bool]) {
                         for &j in v {
                             let d = p - commit_pos[j];
                             let dist = d.len();
-                            if dist < target && worst.map_or(true, |(wd, _)| dist < wd) {
+                            if dist < target && worst.is_none_or(|(wd, _)| dist < wd) {
                                 let dir = if dist > 1e-3 {
                                     d * (1.0 / dist)
                                 } else {
@@ -850,6 +849,7 @@ fn smooth_path(points: &[GP], sub: usize) -> Vec<GP> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ribbon(
     pts: Vec<GP>,
     w0: f32,
@@ -896,8 +896,7 @@ pub fn closest_pair(pos: &[GP]) -> (f32, usize, usize) {
     order.sort_by(|&a, &b| pos[a].x.total_cmp(&pos[b].x));
     for a in 0..n {
         let i = order[a];
-        for b in a + 1..n {
-            let j = order[b];
+        for &j in &order[a + 1..] {
             if pos[j].x - pos[i].x >= min {
                 break;
             }
@@ -961,7 +960,7 @@ fn chain_targets(lengths: &[usize], max_nodes: usize, compact: bool) -> Vec<usiz
         let mut best: Option<usize> = None;
         for i in 0..m {
             let floor = if i == 0 { 6 } else { 3 };
-            if targets[i] > floor && best.map_or(true, |b| targets[i] > targets[b]) {
+            if targets[i] > floor && best.is_none_or(|b| targets[i] > targets[b]) {
                 best = Some(i);
             }
         }
@@ -990,9 +989,9 @@ fn sample_chain_nodes(
     keep[0] = true;
     keep[len - 1] = true;
     let mut count = 2usize;
-    for i in 0..len {
-        if important.get(i).copied().unwrap_or(false) && !keep[i] {
-            keep[i] = true;
+    for (i, keep_i) in keep.iter_mut().enumerate() {
+        if important.get(i).copied().unwrap_or(false) && !*keep_i {
+            *keep_i = true;
             count += 1;
         }
     }
@@ -1172,8 +1171,7 @@ fn simplify_chains(
                 .collect()
         })
         .collect();
-    for new_i in 1..new_chains.len() {
-        let old_i = old_ids[new_i];
+    for &old_i in old_ids.iter().skip(1) {
         let Some(old_p) = chains[old_i].parent else {
             continue;
         };
@@ -1205,33 +1203,34 @@ fn simplify_chains(
     for i in 1..new_chains.len() {
         let old_i = old_ids[i];
         let mut attached = false;
-        if let Some(old_p) = chains[old_i].parent {
-            if old_p < n && selected[old_p] {
-                let new_p = old_to_new[old_p];
-                let target_old_pos = chains[old_i]
-                    .fork_commit
-                    .and_then(|fc| chains[old_p].nodes.iter().position(|&x| x == fc))
-                    .unwrap_or(chains[old_i].fork_idx);
-                let positions = &old_positions[new_p];
-                let fork_pos = positions
-                    .iter()
-                    .position(|&p| p == target_old_pos)
-                    .or_else(|| {
-                        positions
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|&(_, p)| p.abs_diff(target_old_pos))
-                            .map(|(j, _)| j)
-                    })
-                    .unwrap_or(0);
-                let fork_pos = fork_pos.min(new_chains[new_p].nodes.len().saturating_sub(1));
-                let fork_node = new_chains[new_p].nodes[fork_pos];
-                new_chains[i].parent = Some(new_p);
-                new_chains[i].fork_idx = fork_pos;
-                new_chains[i].fork_commit = Some(fork_node);
-                new_chains[new_p].children.push(i);
-                attached = true;
-            }
+        if let Some(old_p) = chains[old_i].parent
+            && old_p < n
+            && selected[old_p]
+        {
+            let new_p = old_to_new[old_p];
+            let target_old_pos = chains[old_i]
+                .fork_commit
+                .and_then(|fc| chains[old_p].nodes.iter().position(|&x| x == fc))
+                .unwrap_or(chains[old_i].fork_idx);
+            let positions = &old_positions[new_p];
+            let fork_pos = positions
+                .iter()
+                .position(|&p| p == target_old_pos)
+                .or_else(|| {
+                    positions
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|&(_, p)| p.abs_diff(target_old_pos))
+                        .map(|(j, _)| j)
+                })
+                .unwrap_or(0);
+            let fork_pos = fork_pos.min(new_chains[new_p].nodes.len().saturating_sub(1));
+            let fork_node = new_chains[new_p].nodes[fork_pos];
+            new_chains[i].parent = Some(new_p);
+            new_chains[i].fork_idx = fork_pos;
+            new_chains[i].fork_commit = Some(fork_node);
+            new_chains[new_p].children.push(i);
+            attached = true;
         }
         if !attached {
             fallback.push(i);
@@ -1318,7 +1317,7 @@ pub fn layout_scene(scene: &mut Scene) {
     let height = trunk_height(skeleton_len, max_depth, seed);
     let amp = trunk_amp(skeleton_len);
     let old_t = ((commits as f32 - 30.0) / 70.0).clamp(0.0, 1.0);
-    let trunk_w0 = (height * (0.075 + 0.11 * old_t)).min(700.0).max(6.0);
+    let trunk_w0 = (height * (0.075 + 0.11 * old_t)).clamp(6.0, 700.0);
     let sway_cap = (height * 0.75).clamp(240.0, 900.0);
     let trunk = |t: f32| {
         GP::new(
@@ -1340,14 +1339,13 @@ pub fn layout_scene(scene: &mut Scene) {
         main_cum[i] = main_cum[i - 1] + main_path[i].dist(main_path[i - 1]);
     }
     let main_total = *main_cum.last().unwrap_or(&1.0);
-    for i in 0..m {
+    for (i, &node) in chains[0].nodes.iter().enumerate() {
         let frac = if m == 1 {
             0.88
         } else {
             0.06 + 0.88 * i as f32 / (m - 1) as f32
         };
         let p = sample_polyline(&main_path, &main_cum, main_total * frac);
-        let node = chains[0].nodes[i];
         commit_pos[node] = p;
         init[node] = p;
         fixed[node] = true;
@@ -1462,7 +1460,7 @@ pub fn layout_scene(scene: &mut Scene) {
             _ => WoodRole::Twig,
         };
         let lod_min = match depth {
-            0 | 1 | 2 => 0.0,
+            0..=2 => 0.0,
             3 => 0.20,
             _ => 0.55,
         };
@@ -1788,7 +1786,7 @@ pub fn layout_scene(scene: &mut Scene) {
             );
             let end = GP::new(start.x + side * reach, start.y + depth);
             let wig = (trunk_w0 * 0.06).clamp(1.2, 7.0);
-            let path = gnarl_path(start, arch, mid, end, 22, seed ^ 0x900D ^ ri * 13, wig);
+            let path = gnarl_path(start, arch, mid, end, 22, seed ^ 0x900D ^ (ri * 13), wig);
             let w0 = (trunk_w0 * (0.13 - 0.016 * tier.max(0.0))).max(1.0) * (0.90 + 0.20 * h2);
             let w1 = (w0 * 0.14).max(0.45);
             let shade = 0.95 - 0.02 * tier.min(3.0);
@@ -1822,7 +1820,7 @@ pub fn layout_scene(scene: &mut Scene) {
                         fp2,
                         tip,
                         12,
-                        seed ^ 0x5EED ^ ri * 17 + l as u64,
+                        seed ^ 0x5EED ^ (ri * 17 + l as u64),
                         (wig * 0.55).max(0.45),
                     );
                     roots.push(ribbon(
@@ -1863,7 +1861,7 @@ pub fn layout_scene(scene: &mut Scene) {
             p2,
             p3,
             16,
-            seed ^ 0xC0DE ^ (ci as u64) * 23,
+            seed ^ 0xC0DE ^ ((ci as u64) * 23),
             cwig,
         );
         let w0 = (trunk_w0 * 0.10).max(0.8) * (0.90 + 0.18 * h1);

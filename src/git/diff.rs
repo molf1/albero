@@ -323,12 +323,10 @@ fn myers_edits(
     for d in 1..=loop_limit {
         check_cancel(cancel)?;
         let d_i = d as isize;
-        let mut inner = 0usize;
-        for k in (-d_i..=d_i).step_by(2) {
+        for (inner, k) in (-d_i..=d_i).step_by(2).enumerate() {
             if inner.is_multiple_of(64) {
                 check_cancel(cancel)?;
             }
-            inner += 1;
             let idx = (k + offset) as usize;
             let down = k == -d_i
                 || (k != d_i && v[(k - 1 + offset) as usize] < v[(k + 1 + offset) as usize]);
@@ -481,11 +479,11 @@ fn hunk_ranges(ops: &[RawOp]) -> Vec<(usize, usize)> {
         let change_end = index;
         let start = change_start.saturating_sub(DIFF_CONTEXT_LINES);
         let end = (change_end + DIFF_CONTEXT_LINES).min(ops.len());
-        if let Some(last) = ranges.last_mut() {
-            if start <= last.1 {
-                last.1 = last.1.max(end);
-                continue;
-            }
+        if let Some(last) = ranges.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+            continue;
         }
         ranges.push((start, end));
     }

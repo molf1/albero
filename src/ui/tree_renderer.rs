@@ -20,6 +20,7 @@ const LABEL_COLOR: Color32 = Color32::from_rgb(124, 132, 126);
 const LABEL_SELECTED: Color32 = Color32::from_rgb(238, 244, 239);
 const HEAD_COLOR: Color32 = Color32::from_rgb(206, 214, 208);
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_scene(
     ui: &egui::Ui,
     layout: &TreeLayout,
@@ -102,6 +103,7 @@ fn paint_curved_twig(
     painter.circle_filled(tip, (width * 0.42).max(0.5), color);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_limb(
     painter: &Painter,
     limb: &Limb,
@@ -183,13 +185,13 @@ fn paint_limb(
     for index in 0..points.len() {
         let width = width_at(index);
         let point = points[index] + normals[index] * (-0.16 * width);
-        if let Some(prev) = previous {
-            if width > 1.6 {
-                painter.line_segment(
-                    [prev, point],
-                    Stroke::new((width * 0.30).max(0.55), highlight_color),
-                );
-            }
+        if let Some(prev) = previous
+            && width > 1.6
+        {
+            painter.line_segment(
+                [prev, point],
+                Stroke::new((width * 0.30).max(0.55), highlight_color),
+            );
         }
         previous = Some(point);
     }

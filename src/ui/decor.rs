@@ -344,6 +344,7 @@ fn xf_world(base: GP, angle: f32, lx: f32, ly: f32) -> GP {
     GP::new(base.x + lx * c - ly * s, base.y + lx * s + ly * c)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_leaf_vein(
     painter: &Painter,
     base: Pos2,
@@ -372,6 +373,7 @@ fn draw_leaf_vein(
     painter.add(egui::Shape::line(points, Stroke::new(width, color)));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_leaf_shape(
     painter: &Painter,
     base: Pos2,
@@ -430,9 +432,7 @@ fn draw_leaf_shape(
             ));
             let mut lit: Vec<(f32, f32)> = Vec::with_capacity(2 * n + 2);
             lit.push(local[0]);
-            for i in 1..=n + 1 {
-                lit.push(local[i]);
-            }
+            lit.extend_from_slice(&local[1..=n + 1]);
             for i in (1..=n).rev() {
                 let t = i as f32 / (n as f32 + 1.0);
                 lit.push(leaf_center_local(len, bend, t));
@@ -634,6 +634,7 @@ fn gray(tone: u8) -> Color32 {
     Color32::from_rgb(tone, tone, tone)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_edge_pass(
     painter: &Painter,
     points: &[Pos2],
@@ -1353,6 +1354,7 @@ impl RootExtent {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn grow_root(
     rng: &mut Rng,
     start: GP,
@@ -2296,7 +2298,11 @@ impl Decor {
                         if anchors.iter().any(|(p, _)| (*p - anchor).len() < 60.0 * k) {
                             continue;
                         }
-                        let facing = if anchors.len() % 2 == 0 { 1.0 } else { -1.0 };
+                        let facing = if anchors.len().is_multiple_of(2) {
+                            1.0
+                        } else {
+                            -1.0
+                        };
                         anchors.push((anchor, facing));
                     }
                 }

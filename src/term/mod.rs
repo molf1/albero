@@ -129,8 +129,7 @@ impl Parser {
                 match self.buf[1] {
                     b'[' => {
                         let mut end = None;
-                        for i in 2..self.buf.len() {
-                            let c = self.buf[i];
+                        for (i, &c) in self.buf.iter().enumerate().skip(2) {
                             if (0x40..=0x7e).contains(&c) {
                                 end = Some(i);
                                 break;
@@ -385,7 +384,7 @@ impl Metrics {
         }
     }
 
-    fn from_cells(&mut self, cols: usize, rows: usize) {
+    fn set_cells(&mut self, cols: usize, rows: usize) {
         if cols == 0 || rows == 0 {
             return;
         }
@@ -594,11 +593,7 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         loop_fps,
         sent_fps,
         stats.avg_work_ms(),
-        if stats.frames > 0 {
-            stats.bytes / stats.frames
-        } else {
-            0
-        },
+        stats.bytes.checked_div(stats.frames).unwrap_or(0),
         stats.min_levels,
         stats.max_levels,
         stats.level_changes,
@@ -718,16 +713,16 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         stats.ticks += 1;
         let frame_start = Instant::now();
 
-        if let Some(cells) = sys::size_cells() {
-            if cells != last_cells {
-                last_cells = cells;
-                let old = (metrics.content_w, metrics.content_h);
-                metrics.from_cells(cells.0, cells.1);
-                if (metrics.content_w, metrics.content_h) != old {
-                    raster.resize(metrics.content_w, metrics.content_h);
-                    clear_needed = true;
-                    reset_screen = true;
-                }
+        if let Some(cells) = sys::size_cells()
+            && cells != last_cells
+        {
+            last_cells = cells;
+            let old = (metrics.content_w, metrics.content_h);
+            metrics.set_cells(cells.0, cells.1);
+            if (metrics.content_w, metrics.content_h) != old {
+                raster.resize(metrics.content_w, metrics.content_h);
+                clear_needed = true;
+                reset_screen = true;
             }
         }
         if last_query.elapsed() >= Duration::from_millis(450) {
@@ -818,18 +813,20 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         }
 
         let t_phase0 = Instant::now();
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(
-            Pos2::ZERO,
-            Vec2::new(
-                metrics.content_w as f32 / UI_SCALE,
-                metrics.content_h as f32 / UI_SCALE,
-            ),
-        ));
-        raw.time = Some(elapsed.as_secs_f64());
-        raw.predicted_dt = 1.0 / 60.0;
-        raw.focused = true;
-        raw.events = raw_events;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(
+                    metrics.content_w as f32 / UI_SCALE,
+                    metrics.content_h as f32 / UI_SCALE,
+                ),
+            )),
+            time: Some(elapsed.as_secs_f64()),
+            predicted_dt: 1.0 / 60.0,
+            focused: true,
+            events: raw_events,
+            ..Default::default()
+        };
         let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
         raster.apply_textures(&output.textures_delta);
         output.textures_delta.clear();
@@ -950,7 +947,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
             stats.frames += 1;
             stats.bytes += out_buf.len() as u64;
         }
-        if backend == Backend::Sixel && stats.frames > 0 && stats.frames % 30 == 0 {
+        if backend == Backend::Sixel && stats.frames > 0 && stats.frames.is_multiple_of(30) {
             if avg_work_ms > 17.2 && levels > 12 {
                 levels -= 2;
                 palette = SixelPalette::new(levels);

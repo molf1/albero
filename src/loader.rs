@@ -110,17 +110,12 @@ fn category_for(kind: &WorkerRequestKind) -> RequestCategory {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum FairCursor {
+    #[default]
     Pagination,
     CommitChanges,
     FileDiff,
-}
-
-impl Default for FairCursor {
-    fn default() -> Self {
-        Self::Pagination
-    }
 }
 
 impl FairCursor {
@@ -508,8 +503,10 @@ mod tests {
     #[test]
     fn page_sizes_stay_within_history_batch_cap() {
         const MAX_HISTORY_BATCH: usize = 200;
-        assert!(INITIAL_PAGE_SIZE > 0 && INITIAL_PAGE_SIZE <= MAX_HISTORY_BATCH);
-        assert!(NEXT_PAGE_SIZE > 0 && NEXT_PAGE_SIZE <= MAX_HISTORY_BATCH);
+        const {
+            assert!(INITIAL_PAGE_SIZE > 0 && INITIAL_PAGE_SIZE <= MAX_HISTORY_BATCH);
+            assert!(NEXT_PAGE_SIZE > 0 && NEXT_PAGE_SIZE <= MAX_HISTORY_BATCH);
+        }
         assert_eq!(INITIAL_PAGE_SIZE, 100);
     }
 

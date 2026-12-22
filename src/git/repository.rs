@@ -930,7 +930,7 @@ fn hex_decode(token: &str) -> Result<Vec<u8>, GitError> {
         return Err(GitError::InvalidCursor("history cursor is malformed"));
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let high =
             hex_nibble(pair[0]).ok_or(GitError::InvalidCursor("history cursor is malformed"))?;
         let low =
@@ -1455,7 +1455,7 @@ mod tests {
             .collect();
         assert_eq!(timestamps, vec![300, 200, 200, 100]);
 
-        let (first, second) = if main.to_string() < feature.to_string() {
+        let (first, second) = if main < feature {
             (main, feature)
         } else {
             (feature, main)
@@ -1995,7 +1995,7 @@ mod tests {
         set_branch(&git_repo, "feature", branch_b);
         drop(git_repo);
 
-        let (first, second) = if branch_a.to_string() < branch_b.to_string() {
+        let (first, second) = if branch_a < branch_b {
             (branch_a, branch_b)
         } else {
             (branch_b, branch_a)
@@ -2351,9 +2351,9 @@ mod tests {
             let mut out = String::new();
             let mut started = false;
             for line in patch.lines() {
-                if line.starts_with("@@ ") {
+                if let Some(rest) = line.strip_prefix("@@ ") {
                     started = true;
-                    let header_end = line[3..]
+                    let header_end = rest
                         .find(" @@")
                         .map(|index| 3 + index + 3)
                         .unwrap_or(line.len());

@@ -416,6 +416,7 @@ fn paint_lake<F: Fn(GP) -> Pos2>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     painter: &Painter,
     layout: &TreeLayout,
@@ -578,7 +579,7 @@ pub(crate) fn paint(
     };
     let zscale = (camera.zoom / 0.72).clamp(0.35, 1.0);
     let merge_stride = if total > 80 && far {
-        (total / 28).max(2).min(6)
+        (total / 28).clamp(2, 6)
     } else {
         1
     };
@@ -662,9 +663,7 @@ pub(crate) fn paint(
         } else {
             aged
         };
-        let marker_a = if selected {
-            1.0
-        } else if hovered {
+        let marker_a = if selected || hovered {
             1.0
         } else {
             (0.76 + 0.22 * (1.0 - age) + 0.04 * lod.marker_t).clamp(0.0, 1.0)
@@ -956,6 +955,7 @@ fn smooth01(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_ambient<F: Fn(GP) -> Pos2>(
     painter: &Painter,
     scene: &super::layout::Scene,
@@ -987,7 +987,7 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
         0
     };
     for i in 0..insect_count {
-        let seed = scene.seed ^ 0x1A5E_C700u64 ^ (i as u64 + 1) * 0x85EB_CA6B;
+        let seed = scene.seed ^ 0x1A5E_C700u64 ^ ((i as u64 + 1) * 0x85EB_CA6B);
         let h0 = hash_u(seed, 1);
         let h1 = hash_u(seed, 2);
         let h2 = hash_u(seed, 3);
@@ -1045,7 +1045,7 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
         let leaf_count = (2 + pads.len() / 4).clamp(2, 5);
         let ground_y = scene.ground.base.y + scene.ground.mound_ry * 0.22 + 3.0;
         for i in 0..leaf_count {
-            let seed = scene.seed ^ 0x1EAF_0000u64 ^ (i as u64 + 1) * 0x94D0_49BB;
+            let seed = scene.seed ^ 0x1EAF_0000u64 ^ ((i as u64 + 1) * 0x94D0_49BB);
             let h0 = hash_u(seed, 1);
             let h1 = hash_u(seed, 2);
             let h2 = hash_u(seed, 3);
@@ -1068,7 +1068,7 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
             let fall = prog.powf(1.12);
             let wind = (h5 - 0.5) * 30.0;
             let sway = (8.0 + 11.0 * h6) * (0.35 + 0.65 * prog);
-            let wx = start_x + wind * prog + (prog * 6.5 + h6 * 6.28).sin() * sway;
+            let wx = start_x + wind * prog + (prog * 6.5 + h6 * std::f32::consts::TAU).sin() * sway;
             let wy = start_y + fall_dist * fall;
             let sp = to_screen(GP::new(wx, wy));
             if !viewport.expand(40.0).contains(sp) {
@@ -1079,8 +1079,9 @@ fn paint_ambient<F: Fn(GP) -> Pos2>(
             let size = (zoom * 8.5).clamp(4.2, 10.0) * (0.82 + 0.25 * h0);
             let angle = h6 * std::f32::consts::TAU
                 + prog * (1.6 + 2.2 * h2) * std::f32::consts::TAU
-                + (t * (1.9 + 1.5 * h3) + h1 * 6.28).sin() * 0.45;
-            let flutter = (prog * (1.8 + 2.6 * h1) * std::f32::consts::TAU + h6 * 6.28)
+                + (t * (1.9 + 1.5 * h3) + h1 * std::f32::consts::TAU).sin() * 0.45;
+            let flutter = (prog * (1.8 + 2.6 * h1) * std::f32::consts::TAU
+                + h6 * std::f32::consts::TAU)
                 .cos()
                 .abs();
             let glyph = if h4 > 0.55 {

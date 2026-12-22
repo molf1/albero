@@ -81,6 +81,7 @@ pub(crate) enum UiAction {
     RetryDiff,
 }
 
+#[derive(Default)]
 pub(crate) struct HistoryCache {
     layout_key: Option<(u64, usize, usize)>,
     layout: Option<TreeLayout>,
@@ -96,27 +97,6 @@ pub(crate) struct HistoryCache {
     visible_branches: Vec<usize>,
     #[cfg(test)]
     pub(crate) layout_builds: u64,
-}
-
-impl Default for HistoryCache {
-    fn default() -> Self {
-        Self {
-            layout_key: None,
-            layout: None,
-            decor: None,
-            inspector_revealed: false,
-            pending_clear_selection: false,
-            revealed_generation: None,
-            banner_error: None,
-            banner_notice: None,
-            inspector_motion: InspectorMotion::default(),
-            diff_motion: InspectorMotion::default(),
-            canvas: CanvasState::default(),
-            visible_branches: Vec::new(),
-            #[cfg(test)]
-            layout_builds: 0,
-        }
-    }
 }
 
 impl HistoryCache {
@@ -647,44 +627,45 @@ fn canvas_screen(
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    if !title_gesture && (response.double_clicked() || response.clicked()) {
-        if let Some(pointer) = response.interact_pointer_pos().or(pointer_pos) {
-            match canvas_click(
-                response.double_clicked(),
-                pointer,
-                &overlays,
-                layout,
-                &cache.canvas.camera,
-                canvas_rect,
-            ) {
-                CanvasClick::None => {}
-                CanvasClick::Select(commit_id) => {
-                    cache.inspector_revealed = true;
-                    cache.pending_clear_selection = false;
-                    if state.select_commit(&commit_id) {
-                        ctx.request_repaint();
-                    }
-                }
-                CanvasClick::Focus(commit_id) => {
-                    cache.inspector_revealed = true;
-                    cache.pending_clear_selection = false;
-                    let target = layout.node(&commit_id).map(|node| node.position);
-                    if state.select_commit(&commit_id) {
-                        ctx.request_repaint();
-                    }
-                    if let Some(position) = target {
-                        let zoom = cache.canvas.camera.zoom.max(0.85);
-                        cache
-                            .canvas
-                            .focus_on(position, zoom, motion_time(&ctx, 0.38));
-                        ctx.request_repaint();
-                    }
-                }
-                CanvasClick::Clear => {
-                    cache.inspector_revealed = false;
-                    cache.pending_clear_selection = state.selected_commit_id().is_some();
+    if !title_gesture
+        && (response.double_clicked() || response.clicked())
+        && let Some(pointer) = response.interact_pointer_pos().or(pointer_pos)
+    {
+        match canvas_click(
+            response.double_clicked(),
+            pointer,
+            &overlays,
+            layout,
+            &cache.canvas.camera,
+            canvas_rect,
+        ) {
+            CanvasClick::None => {}
+            CanvasClick::Select(commit_id) => {
+                cache.inspector_revealed = true;
+                cache.pending_clear_selection = false;
+                if state.select_commit(&commit_id) {
                     ctx.request_repaint();
                 }
+            }
+            CanvasClick::Focus(commit_id) => {
+                cache.inspector_revealed = true;
+                cache.pending_clear_selection = false;
+                let target = layout.node(&commit_id).map(|node| node.position);
+                if state.select_commit(&commit_id) {
+                    ctx.request_repaint();
+                }
+                if let Some(position) = target {
+                    let zoom = cache.canvas.camera.zoom.max(0.85);
+                    cache
+                        .canvas
+                        .focus_on(position, zoom, motion_time(&ctx, 0.38));
+                    ctx.request_repaint();
+                }
+            }
+            CanvasClick::Clear => {
+                cache.inspector_revealed = false;
+                cache.pending_clear_selection = state.selected_commit_id().is_some();
+                ctx.request_repaint();
             }
         }
     }
@@ -1050,6 +1031,7 @@ fn status_hud_overlay(
     area.response.rect
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspector_overlay(
     ctx: &egui::Context,
     viewport: Rect,
@@ -1061,9 +1043,7 @@ fn inspector_overlay(
     motion: &mut InspectorMotion,
     diff_motion: &mut InspectorMotion,
 ) -> Option<(Rect, Rect)> {
-    let Some(selected_id) = state.selected_commit_id().map(ToOwned::to_owned) else {
-        return None;
-    };
+    let selected_id = state.selected_commit_id().map(ToOwned::to_owned)?;
     let content_in = ctx.animate_bool_with_time(
         egui::Id::unique(("albero-inspector-content", selected_id.as_str())),
         true,
@@ -1928,10 +1908,10 @@ fn display_path_bytes(bytes: &[u8]) -> String {
             }
             Err(error) => {
                 let valid_len = error.valid_up_to();
-                if valid_len > 0 {
-                    if let Ok(valid) = std::str::from_utf8(&bytes[index..index + valid_len]) {
-                        push_escaped_chars(&mut out, valid);
-                    }
+                if valid_len > 0
+                    && let Ok(valid) = std::str::from_utf8(&bytes[index..index + valid_len])
+                {
+                    push_escaped_chars(&mut out, valid);
                 }
                 let bad = bytes[index + valid_len];
                 out.push_str(&format!("\\x{bad:02x}"));
@@ -1973,7 +1953,7 @@ fn elide_text(ui: &Ui, text: &str, font: &FontId, color: Color32, max_width: f32
     let mut low = 0usize;
     let mut high = chars.len();
     while low < high {
-        let mid = (low + high + 1) / 2;
+        let mid = (low + high).div_ceil(2);
         let candidate: String = chars[..mid].iter().collect::<String>() + "…";
         if measure(&candidate) <= max_width {
             low = mid;
