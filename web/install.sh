@@ -1,18 +1,110 @@
 #!/bin/sh
 # Albero installer entry point for https://molf1.github.io/albero/install.sh
-# Resolves the latest cargo-dist shell installer from GitHub Releases and runs it.
+# Uses the system package manager when available, otherwise falls back to the
+# cargo-dist shell installer from GitHub Releases.
 set -eu
 
-url="https://github.com/molf1/albero/releases/latest/download/albero-installer.sh"
+base="https://github.com/molf1/albero/releases/latest/download"
 tmp="$(mktemp "${TMPDIR:-/tmp}/albero-install.XXXXXX")"
-trap 'rm -f "$tmp"' 0 1 2 3 15
+trap 'rm -f "$tmp" "$tmp".*' 0 1 2 3 15
 
-if command -v curl >/dev/null 2>&1; then
-    curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$tmp"
-elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$tmp" "$url"
-else
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     echo "albero: curl or wget is required to install" >&2
+    exit 1
+fi
+
+download() {
+    if command -v curl >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+    else
+        wget -qO "$2" "$1"
+    fi
+}
+
+run_privileged() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        if sudo -n true >/dev/null 2>&1 || (: </dev/tty) >/dev/null 2>&1; then
+            sudo "$@"
+        else
+            return 1
+        fi
+    else
+        return 1
+    fi
+}
+
+glibc_supported() {
+    command -v ldd >/dev/null 2>&1 || return 1
+    out="$(ldd --version 2>&1 || true)"
+    case "$out" in
+        *musl*) return 1 ;;
+    esac
+    ver="$(printf '%s\n' "$out" | awk 'NR == 1 { print $NF }')"
+    major="${ver%%.*}"
+    rest="${ver#*.}"
+    minor="${rest%%[!0-9]*}"
+    case "$major" in ''|*[!0-9]*) return 1 ;; esac
+    case "$minor" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 35 ]; }
+}
+
+if [ "$#" -eq 0 ]; then
+    machine="$(uname -m 2>/dev/null || true)"
+    case "$machine" in
+        x86_64|amd64) deb_arch=amd64; rpm_arch=x86_64; pac_arch=x86_64; apk_arch=x86_64 ;;
+        aarch64|arm64) deb_arch=arm64; rpm_arch=aarch64; pac_arch=aarch64; apk_arch="" ;;
+        *) deb_arch=""; rpm_arch=""; pac_arch=""; apk_arch="" ;;
+    esac
+
+    glibc_ok=0
+    if glibc_supported; then
+        glibc_ok=1
+    fi
+
+    if [ "$glibc_ok" -eq 1 ] && command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 && [ -n "$deb_arch" ]; then
+        pkg="$tmp.deb"
+        if download "$base/albero_${deb_arch}.deb" "$pkg" && run_privileged apt-get install -y "$pkg"; then
+            echo "albero: installed via apt (remove with: sudo apt remove albero)"
+            exit 0
+        fi
+    elif [ "$glibc_ok" -eq 1 ] && command -v dnf >/dev/null 2>&1 && [ -n "$rpm_arch" ]; then
+        pkg="$tmp.rpm"
+        if download "$base/albero_${rpm_arch}.rpm" "$pkg" && run_privileged dnf install -y --nogpgcheck "$pkg"; then
+            echo "albero: installed via dnf (remove with: sudo dnf remove albero)"
+            exit 0
+        fi
+    elif [ "$glibc_ok" -eq 1 ] && command -v yum >/dev/null 2>&1 && [ -n "$rpm_arch" ]; then
+        pkg="$tmp.rpm"
+        if download "$base/albero_${rpm_arch}.rpm" "$pkg" && run_privileged yum install -y --nogpgcheck "$pkg"; then
+            echo "albero: installed via yum (remove with: sudo yum remove albero)"
+            exit 0
+        fi
+    elif [ "$glibc_ok" -eq 1 ] && command -v zypper >/dev/null 2>&1 && [ -n "$rpm_arch" ]; then
+        pkg="$tmp.rpm"
+        if download "$base/albero_${rpm_arch}.rpm" "$pkg" && run_privileged zypper --non-interactive --no-gpg-checks install "$pkg"; then
+            echo "albero: installed via zypper (remove with: sudo zypper remove albero)"
+            exit 0
+        fi
+    elif [ "$glibc_ok" -eq 1 ] && command -v pacman >/dev/null 2>&1 && [ -n "$pac_arch" ]; then
+        pkg="$tmp.pkg.tar.zst"
+        if download "$base/albero_${pac_arch}.pkg.tar.zst" "$pkg" && run_privileged pacman -U --noconfirm "$pkg"; then
+            echo "albero: installed via pacman (remove with: sudo pacman -R albero)"
+            exit 0
+        fi
+    elif command -v apk >/dev/null 2>&1 && [ -n "$apk_arch" ]; then
+        pkg="$tmp.apk"
+        if download "$base/albero_${apk_arch}.apk" "$pkg" && run_privileged apk add --allow-untrusted --force-non-repository "$pkg"; then
+            echo "albero: installed via apk (remove with: sudo apk del albero)"
+            exit 0
+        fi
+    fi
+fi
+
+url="$base/albero-installer.sh"
+if ! download "$url" "$tmp"; then
+    echo "albero: failed to download $url" >&2
     exit 1
 fi
 

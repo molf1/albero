@@ -34,6 +34,34 @@ Linux
 curl -fsSL https://molf1.github.io/albero/install.sh | sh
 ```
 
+The install script uses the system package manager when available (`apt`, `dnf`, `yum`, `zypper`, `pacman`, or `apk`) and falls back to a user-local install with `albero uninstall`.
+
+Package managers
+
+```sh
+# Debian / Ubuntu
+curl -fL -o albero.deb https://github.com/molf1/albero/releases/latest/download/albero_amd64.deb
+sudo apt install ./albero.deb
+sudo apt remove albero
+
+# Fedora / RHEL / openSUSE
+curl -fL -o albero.rpm https://github.com/molf1/albero/releases/latest/download/albero_x86_64.rpm
+sudo dnf install ./albero.rpm
+sudo dnf remove albero
+
+# Arch Linux
+curl -fL -o albero.pkg.tar.zst https://github.com/molf1/albero/releases/latest/download/albero_x86_64.pkg.tar.zst
+sudo pacman -U ./albero.pkg.tar.zst
+sudo pacman -R albero
+
+# Alpine Linux
+wget -qO /tmp/albero.apk https://github.com/molf1/albero/releases/latest/download/albero_x86_64.apk
+sudo apk add --allow-untrusted --force-non-repository /tmp/albero.apk
+sudo apk del albero
+```
+
+For `arm64` use the `albero_arm64.deb`, `albero_aarch64.rpm`, or `albero_aarch64.pkg.tar.zst` assets.
+
 Windows
 
 ```powershell
@@ -41,7 +69,7 @@ irm https://molf1.github.io/albero/install.ps1 | iex
 ```
 
 <sub>Installs the latest release, registers Albero in the system and adds a clean uninstaller.<br>
-Remove anytime with <code>albero uninstall</code> (Windows also lists Albero in Settings → Apps).<br>
+Remove anytime with your package manager or <code>albero uninstall</code> (Windows also lists Albero in Settings → Apps).<br>
 Prebuilt binaries: Linux x86_64 (glibc + musl/Alpine) / arm64 · Windows x86_64. macOS builds are coming soon.</sub>
 
 <img src="assets/cover.png" alt="Albero — a single terminal-glyph bonsai centered on black" width="820">
