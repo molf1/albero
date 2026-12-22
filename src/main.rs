@@ -57,13 +57,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }) {
                 Ok(Outcome::Completed) => return Ok(()),
                 Ok(Outcome::Unsupported(message)) => {
-                    if term::is_windows_terminal() {
-                        if backend == Backend::Kitty {
-                            // Windows Terminal does not support Kitty graphics yet:
-                            // fall back to Sixel, then to the native window.
-                            next_backend = Some(Backend::Sixel);
-                        }
-                    } else if forced_backend {
+                    if !term::is_windows_terminal() && forced_backend {
                         return Err(message.into());
                     }
                 }

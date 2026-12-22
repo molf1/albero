@@ -151,7 +151,7 @@ Config mistakes show a clear line-numbered banner.
 <sub>
 Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
 Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
-Rendering: terminal glyphs · Kitty graphics / Sixel / OpenGL window fallback<br>
+Rendering: terminal glyphs · Kitty graphics / OpenGL window fallback (Windows Terminal falls back to the window)<br>
 Stack: Rust 1.95+ · eframe/glow · gix
 </sub>
 
@@ -173,7 +173,7 @@ Stack: Rust 1.95+ · eframe/glow · gix
 <sub>
 Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code> · <code>--config &lt;path&gt;</code>.<br>
 Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
-Needs Rust 1.95+, Git CLI for tests, and Windows Terminal 1.22+ / Kitty / an OpenGL desktop.
+Needs Rust 1.95+, Git CLI for tests, and Kitty or an OpenGL desktop.
 </sub>
 
 <br><br>

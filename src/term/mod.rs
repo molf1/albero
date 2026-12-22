@@ -45,17 +45,15 @@ fn detect_from_values(
     term_program: &str,
     kitty_window: bool,
     wt_session: bool,
+    allow_wt_kitty: bool,
 ) -> Option<Backend> {
     // Windows Terminal does not ship Kitty graphics yet (unless a build explicitly
-    // opts in): prefer Sixel there and never mistake it for Kitty.
-    if wt_session && !wt_kitty_enabled() {
-        return Some(Backend::Sixel);
+    // opts in): skip inline backends and fall back to the native window.
+    if wt_session && !allow_wt_kitty {
+        return None;
     }
     if kitty_window || term.contains("kitty") || term_program == "kitty" {
         return Some(Backend::Kitty);
-    }
-    if wt_session {
-        return Some(Backend::Sixel);
     }
     None
 }
@@ -67,6 +65,7 @@ pub fn detect_from_env() -> Option<Backend> {
         &lookup("TERM_PROGRAM").to_ascii_lowercase(),
         std::env::var_os("KITTY_WINDOW_ID").is_some(),
         is_windows_terminal(),
+        wt_kitty_enabled(),
     )
 }
 
@@ -979,20 +978,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_terminal_prefers_sixel_and_never_probes_kitty() {
+    fn windows_terminal_falls_back_to_native_window() {
         assert_eq!(
-            detect_from_values("xterm-256color", "Windows_Terminal", false, true),
-            Some(Backend::Sixel)
+            detect_from_values("xterm-256color", "Windows_Terminal", false, true, false),
+            None
         );
         assert_eq!(
-            detect_from_values("xterm-kitty", "kitty", true, true),
-            Some(Backend::Sixel)
+            detect_from_values("xterm-kitty", "kitty", true, true, false),
+            None
         );
         assert_eq!(
-            detect_from_values("xterm-kitty", "", true, false),
+            detect_from_values("xterm-kitty", "", true, false, false),
             Some(Backend::Kitty)
         );
-        assert_eq!(detect_from_values("xterm-256color", "", false, false), None);
+        assert_eq!(
+            detect_from_values("xterm-256color", "", false, false, false),
+            None
+        );
     }
 
     #[test]
