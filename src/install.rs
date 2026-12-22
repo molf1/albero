@@ -192,7 +192,19 @@ fn marker_path() -> Option<PathBuf> {
         .map(|dir| dir.join("registered"))
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+const PACKAGE_MARKER: &str = "/usr/share/albero/package-managed";
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn package_managed() -> bool {
+    Path::new(PACKAGE_MARKER).exists()
+}
+
 fn already_registered(exe: &Path) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if package_managed() {
+        return true;
+    }
     marker_path()
         .and_then(|path| fs::read_to_string(path).ok())
         .map(|saved| saved.trim() == normalize_for_compare(exe))
@@ -397,6 +409,13 @@ fn register(quiet: bool) -> Result<(), String> {
 
 fn uninstall(quiet: bool) -> Result<(), String> {
     let exe = current_exe()?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if package_managed() {
+        return Err(
+            "Albero is managed by a system package manager; remove it with your package manager (for example: sudo apt remove albero, sudo dnf remove albero, sudo pacman -R albero, or sudo apk del albero)"
+                .to_owned(),
+        );
+    }
     let dir = exe
         .parent()
         .ok_or_else(|| "cannot locate install directory".to_owned())?
