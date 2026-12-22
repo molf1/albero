@@ -92,12 +92,32 @@ pub fn branch_tint(branch: usize) -> [i16; 3] {
     ]
 }
 
-fn tone_color(tone: f32, alpha: f32, tint: [i16; 3]) -> Color32 {
-    let g = a8(tone) as i16;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlyphRole {
+    Wood,
+    Leaf,
+    Ground,
+    Ink,
+}
+
+fn tone_color(role: GlyphRole, tone: f32, alpha: f32, tint: [i16; 3]) -> Color32 {
+    let theme = crate::config::theme();
+    let (dark, light) = match role {
+        GlyphRole::Wood => (theme.wood_dark, theme.wood_light),
+        GlyphRole::Leaf => (theme.leaf_dark, theme.leaf_light),
+        GlyphRole::Ground => (theme.ground_dark(), theme.ground),
+        GlyphRole::Ink => (theme.muted, theme.text),
+    };
+    let base = crate::config::mix(dark, light, tone.clamp(0.0, 1.0));
+    let t = if crate::config::config().theme.branch_tints {
+        tint
+    } else {
+        [0, 0, 0]
+    };
     Color32::from_rgba_unmultiplied(
-        (g + tint[0]).clamp(0, 255) as u8,
-        (g + tint[1]).clamp(0, 255) as u8,
-        (g + tint[2]).clamp(0, 255) as u8,
+        (base.r() as i16 + t[0]).clamp(0, 255) as u8,
+        (base.g() as i16 + t[1]).clamp(0, 255) as u8,
+        (base.b() as i16 + t[2]).clamp(0, 255) as u8,
         a8(alpha),
     )
 }
@@ -115,8 +135,9 @@ pub fn draw_glyph(
     alpha: f32,
     thick: f32,
 ) {
-    draw_glyph_tinted(
+    draw_glyph_role(
         painter,
+        GlyphRole::Ink,
         glyph,
         center,
         w,
@@ -130,8 +151,9 @@ pub fn draw_glyph(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_glyph_tinted(
+pub fn draw_glyph_role(
     painter: &Painter,
+    role: GlyphRole,
     glyph: Glyph,
     center: Pos2,
     w: f32,
@@ -145,7 +167,7 @@ pub fn draw_glyph_tinted(
     if alpha <= 0.006 || w <= 0.1 || h <= 0.1 {
         return;
     }
-    let col = tone_color(tone, alpha, tint);
+    let col = tone_color(role, tone, alpha, tint);
     let (sr, cr) = if rot == 0.0 {
         (0.0, 1.0)
     } else {
@@ -1183,8 +1205,14 @@ impl GlyphGrid {
                 };
                 let px = cx0 + cell.dx + ox + jx;
                 let py = cy0 + cell.dy + oy + jy;
-                draw_glyph_tinted(
+                let role = match cell.prio {
+                    PRIO_CANOPY => GlyphRole::Leaf,
+                    PRIO_GROUND => GlyphRole::Ground,
+                    _ => GlyphRole::Wood,
+                };
+                draw_glyph_role(
                     painter,
+                    role,
                     Glyph::from_u8(cell.glyph),
                     Pos2::new(px, py),
                     gw,

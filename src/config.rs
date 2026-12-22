@@ -1,0 +1,812 @@
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use eframe::egui::Color32;
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+static WARNING: OnceLock<Option<String>> = OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Theme {
+    pub background: Color32,
+    pub surface: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub accent: Color32,
+    pub error: Color32,
+    pub addition: Color32,
+    pub deletion: Color32,
+    pub wood_dark: Color32,
+    pub wood_light: Color32,
+    pub leaf_dark: Color32,
+    pub leaf_light: Color32,
+    pub ground: Color32,
+    pub branch_tints: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SceneConfig {
+    pub leaves: bool,
+    pub insects: bool,
+    pub motion: bool,
+    pub stars: bool,
+    pub comets: bool,
+    pub lake: bool,
+    pub rising_sun: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub theme: Theme,
+    pub shape_seed: u64,
+    pub scene: SceneConfig,
+    pub theme_name: String,
+    pub window_width: u32,
+    pub window_height: u32,
+}
+
+fn default_scene() -> SceneConfig {
+    SceneConfig {
+        leaves: true,
+        insects: true,
+        motion: true,
+        stars: false,
+        comets: false,
+        lake: false,
+        rising_sun: false,
+    }
+}
+
+fn preset_scene(name: &str) -> SceneConfig {
+    let mut scene = default_scene();
+    match name {
+        "moonlit" => {
+            scene.stars = true;
+            scene.comets = true;
+        }
+        "sakura" => {
+            scene.lake = true;
+        }
+        "paper" => {
+            scene.rising_sun = true;
+        }
+        _ => {}
+    }
+    scene
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: preset("default").expect("built-in default theme"),
+            shape_seed: 0,
+            scene: default_scene(),
+            theme_name: "default".to_owned(),
+            window_width: 900,
+            window_height: 600,
+        }
+    }
+}
+
+pub(crate) fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+fn c(value: u32) -> Color32 {
+    rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+fn preset(name: &str) -> Option<Theme> {
+    let theme = match name {
+        "default" => Theme {
+            background: c(0x0b0f0c),
+            surface: c(0x0d110e),
+            border: c(0x242b26),
+            text: c(0xe8efe9),
+            muted: c(0x68736b),
+            accent: c(0xffb87a),
+            error: c(0xe28676),
+            addition: c(0x84be8a),
+            deletion: c(0xd48480),
+            wood_dark: c(0x707873),
+            wood_light: c(0xe8eee7),
+            leaf_dark: c(0x4a554f),
+            leaf_light: c(0xf6f9f6),
+            ground: c(0x8a968e),
+            branch_tints: true,
+        },
+        "moonlit" => Theme {
+            background: c(0x081120),
+            surface: c(0x0d1729),
+            border: c(0x23324d),
+            text: c(0xe6edf7),
+            muted: c(0x7f90a8),
+            accent: c(0xffc978),
+            error: c(0xe88a84),
+            addition: c(0x8ac7a8),
+            deletion: c(0xd98d9a),
+            wood_dark: c(0x5c6d8a),
+            wood_light: c(0xdbe6f4),
+            leaf_dark: c(0x3f5670),
+            leaf_light: c(0xcfe2f7),
+            ground: c(0x7f93ad),
+            branch_tints: true,
+        },
+        "paper" => Theme {
+            background: c(0xf3efe4),
+            surface: c(0xebe5d8),
+            border: c(0xc7bead),
+            text: c(0x1f2822),
+            muted: c(0x6f7a70),
+            accent: c(0xb5652b),
+            error: c(0xb44a3f),
+            addition: c(0x3f7d4b),
+            deletion: c(0xa23d3d),
+            wood_dark: c(0xa39987),
+            wood_light: c(0x2e2a23),
+            leaf_dark: c(0xa7b3a3),
+            leaf_light: c(0x365542),
+            ground: c(0x8a8578),
+            branch_tints: true,
+        },
+        "sakura" => Theme {
+            background: c(0x140d13),
+            surface: c(0x1c121b),
+            border: c(0x3c2a38),
+            text: c(0xf2e8ed),
+            muted: c(0xa58d9c),
+            accent: c(0xffb7a0),
+            error: c(0xe28686),
+            addition: c(0x9bc7a3),
+            deletion: c(0xd98999),
+            wood_dark: c(0x6f5d68),
+            wood_light: c(0xf2dce4),
+            leaf_dark: c(0x5c3c4d),
+            leaf_light: c(0xffd6e0),
+            ground: c(0x9c8592),
+            branch_tints: true,
+        },
+        _ => return None,
+    };
+    Some(theme)
+}
+
+impl Theme {
+    pub fn luminance(&self) -> f32 {
+        color_luminance(self.background)
+    }
+
+    pub fn is_light(&self) -> bool {
+        self.luminance() > 0.5
+    }
+
+    pub fn secondary(&self) -> Color32 {
+        mix(self.muted, self.text, 0.62)
+    }
+
+    pub fn notice(&self) -> Color32 {
+        mix(self.text, self.secondary(), 0.45)
+    }
+
+    pub fn selected_text(&self) -> Color32 {
+        if self.is_light() {
+            mix(self.text, rgb(0, 0, 0), 0.25)
+        } else {
+            mix(self.text, rgb(255, 255, 255), 0.45)
+        }
+    }
+
+    pub fn accent_soft(&self) -> Color32 {
+        mix(self.accent, self.text, 0.25)
+    }
+
+    pub fn error_bg(&self) -> Color32 {
+        mix(self.surface, self.error, 0.14)
+    }
+
+    pub fn notice_bg(&self) -> Color32 {
+        mix(self.surface, self.text, 0.045)
+    }
+
+    pub fn selection_bg(&self) -> Color32 {
+        mix(self.surface, self.accent, 0.16)
+    }
+
+    pub fn hover_bg(&self) -> Color32 {
+        mix(self.surface, self.text, 0.06)
+    }
+
+    pub fn active_bg(&self) -> Color32 {
+        mix(self.surface, self.text, 0.10)
+    }
+
+    pub fn ground_dark(&self) -> Color32 {
+        mix(self.background, self.ground, 0.36)
+    }
+
+    pub fn marker_bg(&self) -> Color32 {
+        self.background
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Window,
+    Tree,
+    Scene,
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    for (i, ch) in line.char_indices() {
+        match ch {
+            '"' | '\'' => {
+                if quote == Some(ch) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(ch);
+                }
+            }
+            '#' if quote.is_none() => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_quoted(value: &str) -> Result<&str, String> {
+    let v = value.trim();
+    if v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+    {
+        Ok(&v[1..v.len() - 1])
+    } else {
+        Err(format!(
+            "expected a quoted value such as \"#0b0f0c\" or \"moonlit\", got `{v}`"
+        ))
+    }
+}
+
+pub(crate) fn parse_hex(value: &str) -> Result<Color32, String> {
+    let text = parse_quoted(value)?;
+    let hex = text
+        .strip_prefix('#')
+        .ok_or_else(|| format!("colour `{text}` must start with `#` (for example \"#0b0f0c\")"))?;
+    let hex = hex.trim();
+    let nibble = |ch: char| ch.to_digit(16).map(|v| v as u8);
+    let digits: Vec<char> = hex.chars().collect();
+    match digits.len() {
+        3 => {
+            let r = nibble(digits[0]).ok_or_else(|| format!("invalid hex colour `{text}`"))?;
+            let g = nibble(digits[1]).ok_or_else(|| format!("invalid hex colour `{text}`"))?;
+            let b = nibble(digits[2]).ok_or_else(|| format!("invalid hex colour `{text}`"))?;
+            Ok(rgb(r * 17, g * 17, b * 17))
+        }
+        6 => {
+            let byte = |a: char, b: char| -> Result<u8, String> {
+                let hi = nibble(a).ok_or_else(|| format!("invalid hex colour `{text}`"))?;
+                let lo = nibble(b).ok_or_else(|| format!("invalid hex colour `{text}`"))?;
+                Ok(hi * 16 + lo)
+            };
+            Ok(rgb(
+                byte(digits[0], digits[1])?,
+                byte(digits[2], digits[3])?,
+                byte(digits[4], digits[5])?,
+            ))
+        }
+        _ => Err(format!("invalid hex colour `{text}`: use #rgb or #rrggbb")),
+    }
+}
+
+fn parse_bool(value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!("expected `true` or `false`, got `{other}`")),
+    }
+}
+
+fn parse_uint(value: &str) -> Result<u64, String> {
+    let v = value.trim();
+    v.parse::<u64>()
+        .map_err(|_| format!("expected a non-negative whole number, got `{v}`"))
+}
+
+#[derive(Default)]
+struct ThemePatch {
+    background: Option<Color32>,
+    surface: Option<Color32>,
+    border: Option<Color32>,
+    text: Option<Color32>,
+    muted: Option<Color32>,
+    accent: Option<Color32>,
+    error: Option<Color32>,
+    addition: Option<Color32>,
+    deletion: Option<Color32>,
+    wood_dark: Option<Color32>,
+    wood_light: Option<Color32>,
+    leaf_dark: Option<Color32>,
+    leaf_light: Option<Color32>,
+    ground: Option<Color32>,
+    branch_tints: Option<bool>,
+}
+
+#[derive(Default)]
+struct ScenePatch {
+    leaves: Option<bool>,
+    insects: Option<bool>,
+    motion: Option<bool>,
+    stars: Option<bool>,
+    comets: Option<bool>,
+    lake: Option<bool>,
+    rising_sun: Option<bool>,
+}
+
+#[derive(Default)]
+struct Patch {
+    theme: Option<String>,
+    window: ThemePatch,
+    shape_seed: Option<u64>,
+    scene: ScenePatch,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+fn apply_patch(config: &mut Config, patch: &Patch) {
+    let t = &mut config.theme;
+    let w = &patch.window;
+    if let Some(v) = w.background {
+        t.background = v;
+    }
+    if let Some(v) = w.surface {
+        t.surface = v;
+    }
+    if let Some(v) = w.border {
+        t.border = v;
+    }
+    if let Some(v) = w.text {
+        t.text = v;
+    }
+    if let Some(v) = w.muted {
+        t.muted = v;
+    }
+    if let Some(v) = w.accent {
+        t.accent = v;
+    }
+    if let Some(v) = w.error {
+        t.error = v;
+    }
+    if let Some(v) = w.addition {
+        t.addition = v;
+    }
+    if let Some(v) = w.deletion {
+        t.deletion = v;
+    }
+    if let Some(v) = w.wood_dark {
+        t.wood_dark = v;
+    }
+    if let Some(v) = w.wood_light {
+        t.wood_light = v;
+    }
+    if let Some(v) = w.leaf_dark {
+        t.leaf_dark = v;
+    }
+    if let Some(v) = w.leaf_light {
+        t.leaf_light = v;
+    }
+    if let Some(v) = w.ground {
+        t.ground = v;
+    }
+    if let Some(v) = w.branch_tints {
+        t.branch_tints = v;
+    }
+    if let Some(v) = patch.shape_seed {
+        config.shape_seed = v;
+    }
+    if let Some(v) = patch.scene.leaves {
+        config.scene.leaves = v;
+    }
+    if let Some(v) = patch.scene.insects {
+        config.scene.insects = v;
+    }
+    if let Some(v) = patch.scene.motion {
+        config.scene.motion = v;
+    }
+    if let Some(v) = patch.scene.stars {
+        config.scene.stars = v;
+    }
+    if let Some(v) = patch.scene.comets {
+        config.scene.comets = v;
+    }
+    if let Some(v) = patch.scene.lake {
+        config.scene.lake = v;
+    }
+    if let Some(v) = patch.scene.rising_sun {
+        config.scene.rising_sun = v;
+    }
+    if let Some(v) = patch.width {
+        config.window_width = v;
+    }
+    if let Some(v) = patch.height {
+        config.window_height = v;
+    }
+}
+
+fn parse_dimension(value: &str) -> Result<u32, String> {
+    let v = parse_uint(value)?;
+    if !(320..=7680).contains(&v) {
+        return Err(format!(
+            "window size must be between 320 and 7680 pixels, got `{v}`"
+        ));
+    }
+    Ok(v as u32)
+}
+
+fn color_luminance(color: Color32) -> f32 {
+    0.2126 * color.r() as f32 / 255.0
+        + 0.7152 * color.g() as f32 / 255.0
+        + 0.0722 * color.b() as f32 / 255.0
+}
+
+fn parse_patch(text: &str) -> Result<Patch, String> {
+    let mut patch = Patch::default();
+    let mut section: Option<Section> = None;
+    for (index, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line_no = index + 1;
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            if !line.ends_with(']') {
+                return Err(format!("line {line_no}: section header must end with `]`"));
+            }
+            let name = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            section = Some(match name.as_str() {
+                "window" => Section::Window,
+                "tree" => Section::Tree,
+                "scene" => Section::Scene,
+                _ => {
+                    return Err(format!(
+                        "line {line_no}: unknown section [{name}] (valid: [window], [tree], [scene])"
+                    ));
+                }
+            });
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!(
+                "line {line_no}: expected `key = value` or a [section] header"
+            ));
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(format!("line {line_no}: `{key}` has no value"));
+        }
+        let ctx = |err: String| format!("line {line_no}: {err}");
+        match section {
+            None => match key.as_str() {
+                "theme" => {
+                    let name = parse_quoted(value)
+                        .map_err(ctx)?
+                        .trim()
+                        .to_ascii_lowercase();
+                    if preset(&name).is_none() {
+                        return Err(ctx(format!(
+                            "unknown theme `{name}` (valid: default, moonlit, paper, sakura)"
+                        )));
+                    }
+                    patch.theme = Some(name);
+                }
+                _ => {
+                    return Err(ctx(format!(
+                        "unknown top-level key `{key}` (put colours under [window] or [tree]; valid top-level key: theme)"
+                    )));
+                }
+            },
+            Some(Section::Window) => match key.as_str() {
+                "width" => patch.width = Some(parse_dimension(value).map_err(ctx)?),
+                "height" => patch.height = Some(parse_dimension(value).map_err(ctx)?),
+                "background" | "surface" | "border" | "text" | "muted" | "accent" | "error"
+                | "addition" | "deletion" => {
+                    let color = parse_hex(value).map_err(ctx)?;
+                    let slot = match key.as_str() {
+                        "background" => &mut patch.window.background,
+                        "surface" => &mut patch.window.surface,
+                        "border" => &mut patch.window.border,
+                        "text" => &mut patch.window.text,
+                        "muted" => &mut patch.window.muted,
+                        "accent" => &mut patch.window.accent,
+                        "error" => &mut patch.window.error,
+                        "addition" => &mut patch.window.addition,
+                        _ => &mut patch.window.deletion,
+                    };
+                    *slot = Some(color);
+                }
+                _ => {
+                    return Err(ctx(format!(
+                        "unknown key `{key}` in [window] (valid: background, surface, border, text, muted, accent, error, addition, deletion, width, height)"
+                    )));
+                }
+            },
+            Some(Section::Tree) => match key.as_str() {
+                "wood_dark" => patch.window.wood_dark = Some(parse_hex(value).map_err(ctx)?),
+                "wood_light" => patch.window.wood_light = Some(parse_hex(value).map_err(ctx)?),
+                "leaf_dark" => patch.window.leaf_dark = Some(parse_hex(value).map_err(ctx)?),
+                "leaf_light" => patch.window.leaf_light = Some(parse_hex(value).map_err(ctx)?),
+                "ground" => patch.window.ground = Some(parse_hex(value).map_err(ctx)?),
+                "shape_seed" => patch.shape_seed = Some(parse_uint(value).map_err(ctx)?),
+                "branch_tints" => {
+                    patch.window.branch_tints = Some(parse_bool(value).map_err(ctx)?);
+                }
+                _ => {
+                    return Err(ctx(format!(
+                        "unknown key `{key}` in [tree] (valid: wood_dark, wood_light, leaf_dark, leaf_light, ground, shape_seed, branch_tints)"
+                    )));
+                }
+            },
+            Some(Section::Scene) => {
+                let slot = match key.as_str() {
+                    "leaves" => &mut patch.scene.leaves,
+                    "insects" => &mut patch.scene.insects,
+                    "motion" => &mut patch.scene.motion,
+                    "stars" => &mut patch.scene.stars,
+                    "comets" => &mut patch.scene.comets,
+                    "lake" => &mut patch.scene.lake,
+                    "rising_sun" => &mut patch.scene.rising_sun,
+                    _ => {
+                        return Err(ctx(format!(
+                            "unknown key `{key}` in [scene] (valid: leaves, insects, motion, stars, comets, lake, rising_sun)"
+                        )));
+                    }
+                };
+                *slot = Some(parse_bool(value).map_err(ctx)?);
+            }
+        }
+    }
+    Ok(patch)
+}
+
+pub(crate) fn parse_config(text: &str) -> Result<Config, String> {
+    let patch = parse_patch(text)?;
+    let mut config = Config::default();
+    if let Some(name) = &patch.theme {
+        config.theme = preset(name).expect("validated theme");
+        config.theme_name = name.clone();
+        config.scene = preset_scene(name);
+    }
+    let base_light = config.theme.is_light();
+    apply_patch(&mut config, &patch);
+    // A bare `background = "#ffffff"` should still produce a readable window:
+    // switch unspecified colours to a matching light/dark baseline.
+    if patch.window.background.is_some() && patch.window.text.is_none() {
+        let want_light = color_luminance(config.theme.background) > 0.5;
+        if want_light != base_light {
+            let name = if want_light { "paper" } else { "default" };
+            config.theme = preset(name).expect("built-in baseline theme");
+            config.theme_name = name.to_owned();
+            config.scene = preset_scene(name);
+            apply_patch(&mut config, &patch);
+        }
+    }
+    Ok(config)
+}
+
+pub(crate) fn config() -> &'static Config {
+    CONFIG.get_or_init(Config::default)
+}
+
+pub(crate) fn theme() -> &'static Theme {
+    &config().theme
+}
+
+pub(crate) fn warning() -> Option<&'static str> {
+    WARNING.get().and_then(|warning| warning.as_deref())
+}
+
+fn global_config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|dir| dir.join("albero").join("config.toml"))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(dir).join("albero").join("config.toml"));
+        }
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|dir| dir.join(".config").join("albero").join("config.toml"))
+    }
+}
+
+fn find_config_path(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        return Some(path.to_path_buf());
+    }
+    if let Some(path) = std::env::var_os("ALBERO_CONFIG").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    if let Ok(dir) = std::env::current_dir() {
+        for name in ["albero.toml", ".albero.toml"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    global_config_path().filter(|path| path.is_file())
+}
+
+pub(crate) fn init(explicit: Option<&Path>) {
+    let path = find_config_path(explicit);
+    let (config, warning) = match path {
+        None => (Config::default(), None),
+        Some(path) => match std::fs::read_to_string(&path) {
+            Ok(text) => match parse_config(&text) {
+                Ok(config) => (config, None),
+                Err(err) => (
+                    Config::default(),
+                    Some(format!("config {}: {err}", path.display())),
+                ),
+            },
+            Err(err) => (
+                Config::default(),
+                Some(format!("config {}: {err}", path.display())),
+            ),
+        },
+    };
+    if let Some(warning) = &warning {
+        eprintln!("albero: {warning}");
+    }
+    let _ = WARNING.set(warning);
+    let _ = CONFIG.set(config);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_dark_default_theme() {
+        let config = parse_config("").unwrap();
+        assert_eq!(config, Config::default());
+        assert!(!config.theme.is_light());
+        assert!(config.theme.background.r() < 40);
+        assert_eq!(config.shape_seed, 0);
+        assert!(config.scene.leaves && config.scene.insects && config.scene.motion);
+    }
+
+    #[test]
+    fn built_in_themes_apply_then_keys_override() {
+        let config = parse_config(
+            r##"
+            # a comment
+            theme = "paper"
+            [window]
+            background = "#f3efe4"
+            accent = "#b5652b"
+            [tree]
+            leaf_light = "#365542"
+            shape_seed = 42
+            branch_tints = false
+            [scene]
+            leaves = false
+            "##,
+        )
+        .unwrap();
+        assert_eq!(config.theme_name, "paper");
+        assert!(config.theme.is_light());
+        assert_eq!(config.theme.background, rgb(0xf3, 0xef, 0xe4));
+        assert_eq!(config.theme.accent, rgb(0xb5, 0x65, 0x2b));
+        assert_eq!(config.theme.leaf_light, rgb(0x36, 0x55, 0x42));
+        assert_eq!(config.shape_seed, 42);
+        assert!(!config.theme.branch_tints);
+        assert!(!config.scene.leaves);
+
+        let moon = parse_config("theme = \"moonlit\"").unwrap();
+        assert_ne!(moon.theme, Config::default().theme);
+        let sakura = parse_config("theme = \"sakura\"").unwrap();
+        assert_ne!(sakura.theme, moon.theme);
+    }
+
+    #[test]
+    fn hex_accepts_short_and_long_forms() {
+        assert_eq!(parse_hex("\"#0b0f0c\"").unwrap(), rgb(11, 15, 12));
+        assert_eq!(parse_hex("'#abc'").unwrap(), rgb(0xaa, 0xbb, 0xcc));
+        assert!(parse_hex("\"0b0f0c\"").is_err());
+        assert!(parse_hex("\"#12\"").is_err());
+        assert!(parse_hex("\"#zzzzzz\"").is_err());
+    }
+
+    #[test]
+    fn errors_point_at_line_and_valid_keys() {
+        let err =
+            parse_config("theme = \"moonlit\"\n[window]\nbackgrund = \"#000000\"\n").unwrap_err();
+        assert!(err.starts_with("line 3:"), "{err}");
+        assert!(err.contains("backgrund"), "{err}");
+        assert!(err.contains("background"), "{err}");
+
+        let err = parse_config("background = \"#000000\"").unwrap_err();
+        assert!(err.contains("top-level"), "{err}");
+
+        let err = parse_config("[space]\n").unwrap_err();
+        assert!(err.contains("unknown section"), "{err}");
+
+        let err = parse_config("theme = \"neon\"\n").unwrap_err();
+        assert!(err.contains("unknown theme"), "{err}");
+
+        let err = parse_config("[scene]\nleaves = yes\n").unwrap_err();
+        assert!(err.contains("line 2:"), "{err}");
+        assert!(err.contains("true"), "{err}");
+
+        let err = parse_config("[window]\nbackground = \"#fff\" extra\n").unwrap_err();
+        assert!(err.contains("line 2:"), "{err}");
+    }
+
+    #[test]
+    fn repository_example_config_parses_to_defaults() {
+        let config = parse_config(include_str!("../albero.toml")).unwrap();
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn bare_background_override_keeps_text_readable() {
+        let config = parse_config("[window]\nbackground = \"#ffffff\"\n").unwrap();
+        assert!(config.theme.is_light());
+        assert!(config.theme.text.r() < 80, "light background gets ink text");
+        assert!(config.theme.leaf_light.r() < 120, "foliage stays visible");
+
+        let dark = parse_config("[window]\nbackground = \"#101820\"\n").unwrap();
+        assert!(!dark.theme.is_light());
+        assert!(dark.theme.text.r() > 180, "dark background gets light text");
+    }
+
+    #[test]
+    fn window_size_and_scene_effects_parse() {
+        let config = parse_config(
+            "[window]\nwidth = 1280\nheight = 800\n[scene]\nstars = true\nrising_sun = true\n",
+        )
+        .unwrap();
+        assert_eq!(config.window_width, 1280);
+        assert_eq!(config.window_height, 800);
+        assert!(config.scene.stars && config.scene.rising_sun);
+        assert!(!config.scene.lake);
+
+        let err = parse_config("[window]\nwidth = 20\n").unwrap_err();
+        assert!(err.contains("between 320 and 7680"), "{err}");
+
+        let moon = parse_config("theme = \"moonlit\"").unwrap();
+        assert!(moon.scene.stars && moon.scene.comets);
+        assert!(!moon.scene.lake && !moon.scene.rising_sun);
+        let sakura = parse_config("theme = \"sakura\"").unwrap();
+        assert!(sakura.scene.lake);
+        assert!(!sakura.scene.stars);
+        let paper = parse_config("theme = \"paper\"").unwrap();
+        assert!(paper.scene.rising_sun);
+        assert!(!paper.scene.stars && !paper.scene.lake);
+        let overridden = parse_config("theme = \"moonlit\"\n[scene]\nstars = false\n").unwrap();
+        assert!(!overridden.scene.stars);
+    }
+
+    #[test]
+    fn theme_helpers_stay_readable_in_both_modes() {
+        let dark = preset("default").unwrap();
+        let light = preset("paper").unwrap();
+        assert!(!dark.is_light() && light.is_light());
+        assert!(dark.selected_text().r() > dark.background.r());
+        assert!(light.selected_text().r() < light.background.r());
+        assert_ne!(dark.error_bg(), dark.surface);
+        assert_ne!(light.error_bg(), light.surface);
+    }
+}

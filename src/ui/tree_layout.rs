@@ -333,7 +333,9 @@ impl TreeLayout {
             })
             .collect();
         let head_index = 0usize;
-        let seed = stable_hash(&raw[0].id) ^ (n as u64).wrapping_mul(0x9E37_79B9);
+        let shape_seed = crate::config::config().shape_seed;
+        let seed = (stable_hash(&raw[0].id) ^ (n as u64).wrapping_mul(0x9E37_79B9))
+            ^ shape_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut branch_names: Vec<String> = Vec::new();
         let mut branch_tips: Vec<usize> = Vec::new();
         let (first_name, first_tip) = match branches.first() {

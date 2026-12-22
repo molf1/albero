@@ -17,6 +17,10 @@
 &nbsp;·&nbsp;
 <a href="#showcase">Showcase</a>
 &nbsp;·&nbsp;
+<a href="#themes">Themes</a>
+&nbsp;·&nbsp;
+<a href="#customize">Customize</a>
+&nbsp;·&nbsp;
 <a href="#features">Features</a>
 &nbsp;·&nbsp;
 <a href="#build">Build</a>
@@ -80,6 +84,49 @@ One universal layout pipeline — no per-repository presets. The same rules grow
 **Quiet and local**<br>
 <sub>Read-only, offline, SHA-1 repositories only. History loads in 100-commit pages with explicit <b>Load more</b>; zooming never reloads the tree.</sub>
 
+## Themes
+
+Four built-in palettes, each with its own quiet scene. Switch with one line in <a href="albero.toml"><code>albero.toml</code></a>.
+
+<table align="center">
+<tr>
+<td align="center"><a href="assets/themes/default.png"><img src="assets/themes/default.png" width="360" alt="Albero default theme"></a><br><b>default</b><br><sub>deep black · silver glyphs · amber HEAD</sub></td>
+<td align="center"><a href="assets/themes/moonlit.png"><img src="assets/themes/moonlit.png" width="360" alt="Albero moonlit theme"></a><br><b>moonlit</b><br><sub>night sky · silver-blue foliage · animated stars + comets</sub></td>
+</tr>
+<tr>
+<td align="center"><a href="assets/themes/paper.png"><img src="assets/themes/paper.png" width="360" alt="Albero paper theme"></a><br><b>paper</b><br><sub>light ivory · ink wood · red sun rising above the tree</sub></td>
+<td align="center"><a href="assets/themes/sakura.png"><img src="assets/themes/sakura.png" width="360" alt="Albero sakura theme"></a><br><b>sakura</b><br><sub>plum night · blossom foliage · lakeside with falling leaves</sub></td>
+</tr>
+</table>
+
+## Customize
+
+Every colour, tree palette and scene toggle lives in a plain, commented config file — see <a href="albero.toml"><code>albero.toml</code></a> for the full reference with commented themes and a custom light palette. Copy it into any repository, or pass <code>--config path</code>.
+
+<sub>
+Load order: <code>--config &lt;path&gt;</code> → <code>ALBERO_CONFIG</code> → <code>./albero.toml</code> → global config.<br>
+Syntax: <code>key = value</code>, <code># comments</code>, sections <code>[window]</code>, <code>[tree]</code>, <code>[scene]</code>.<br>
+Colours: quoted hex <code>"#rrggbb"</code> or <code>"#rgb"</code>. Every key is optional.
+</sub>
+
+<br>
+
+`theme = "chosen-theme"`<br>
+<sub>
+Built-in themes: <b>default</b> · <b>moonlit</b> (night sky) · <b>paper</b> (light ivory) · <b>sakura</b> (plum blossom)
+</sub>
+
+<br>
+
+<sub>
+Change window size with <code>[window] width / height</code> (320–7680 px).<br>
+Changing only <code>[window] background</code> to a light colour automatically switches unspecified colours to a readable light baseline.<br>
+Tune the tree with <code>[tree] wood_dark / wood_light / leaf_dark / leaf_light / ground</code>, <code>shape_seed</code> to reshape it.<br>
+Scene toggles: <code>stars</code>, <code>comets</code>, <code>lake</code>, <code>rising_sun</code>, <code>leaves</code>, <code>insects</code>, <code>motion</code>.<br>
+<b>moonlit</b> enables stars + comets · <b>paper</b> enables the red sun that rises slowly and stays above the tree · <b>sakura</b> enables the lakeside shore with falling leaves.<br>
+Config mistakes show a clear line-numbered banner.
+</sub>
+
 ## Specs
 
 <sub>
@@ -105,7 +152,7 @@ Stack: Rust 1.95+ · eframe/glow · gix
 <br>
 
 <sub>
-Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code>.<br>
+Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code> · <code>--config &lt;path&gt;</code>.<br>
 Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
 Needs Rust 1.95+, Git CLI for tests, and Windows Terminal 1.22+ / Kitty / an OpenGL desktop.
 </sub>
