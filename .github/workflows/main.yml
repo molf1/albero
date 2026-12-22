@@ -5,7 +5,7 @@ on:
     branches: ["main"]
     paths:
       - "web/**"
-      - ".github/workflows/pages.yml"
+      - ".github/workflows/main.yml"
   workflow_dispatch:
 
 permissions:
