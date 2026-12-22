@@ -28,7 +28,7 @@
 
 ## Install
 
-Linux / macOS
+Linux
 
 ```sh
 curl -fsSL https://molf1.github.io/albero/install.sh | sh
@@ -41,7 +41,7 @@ irm https://molf1.github.io/albero/install.ps1 | iex
 ```
 
 <sub>Installs the latest release from GitHub Releases.<br>
-Prebuilt binaries: Linux x86_64 / arm64 · macOS Intel (Apple Silicon via Rosetta) · Windows x86_64.</sub>
+Prebuilt binaries: Linux x86_64 / arm64 · Windows x86_64. macOS builds are coming soon.</sub>
 
 <img src="assets/cover.png" alt="Albero — a single terminal-glyph bonsai centered on black" width="820">
 
