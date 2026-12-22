@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Albero — Git history, grown as a living bonsai</title>
+  <meta name="description" content="Git history, grown as a living bonsai. Read-only, local-first, terminal-native.">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <canvas id="bonsai-canvas" aria-hidden="true"></canvas>
+
+  <header class="top-bar">
+    <a class="handle" href="https://github.com/molf1" target="_blank" rel="noopener noreferrer" aria-label="MOLF1 on GitHub">MOLF1</a>
+  </header>
+
+  <main class="stage">
+    <div class="tree-spacer" aria-hidden="true"></div>
+
+    <section class="hero" aria-label="Albero">
+      <h1 class="title">
+        <span id="title-text">Albero</span><span class="tui-cursor" aria-hidden="true">_</span>
+      </h1>
+      <p class="subtitle" id="subtitle-text">Git history, grown as a living bonsai.</p>
+
+      <div class="action-slot" id="action-slot">
+        <div class="cta-row" id="cta-row">
+          <a class="tui-btn" href="https://github.com/molf1/albero" target="_blank" rel="noopener noreferrer">
+            <span class="tui-bracket" aria-hidden="true">[</span>
+            <span class="tui-btn-label">GitHub</span>
+            <span class="tui-arrow" aria-hidden="true">↗</span>
+            <span class="tui-bracket" aria-hidden="true">]</span>
+          </a>
+          <button type="button" class="tui-btn tui-btn-primary" id="btn-install">
+            <span class="tui-bracket" aria-hidden="true">[</span>
+            <span class="tui-glyph" aria-hidden="true">◆</span>
+            <span class="tui-btn-label">Install</span>
+            <span class="tui-bracket" aria-hidden="true">]</span>
+          </button>
+        </div>
+
+        <div class="install-panel" id="install-panel" hidden>
+          <div class="tui-box">
+            <div class="tui-box-head">
+              <span class="tui-box-title">linux / macos</span>
+              <button type="button" class="tui-copy" data-copy="curl -fsSL https://albero.example/install.sh | sh">[copy]</button>
+            </div>
+            <pre class="tui-code"><span class="tui-prompt" aria-hidden="true">$ </span><code>curl -fsSL https://albero.example/install.sh | sh</code></pre>
+          </div>
+
+          <div class="tui-box">
+            <div class="tui-box-head">
+              <span class="tui-box-title">windows</span>
+              <button type="button" class="tui-copy" data-copy="irm https://albero.example/install.ps1 | iex">[copy]</button>
+            </div>
+            <pre class="tui-code"><span class="tui-prompt" aria-hidden="true">&gt; </span><code>irm https://albero.example/install.ps1 | iex</code></pre>
+          </div>
+
+          <button type="button" class="tui-back" id="btn-back">[ ← back ]</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="quote-footer">
+    <p class="quote-text">“Simplicity is the ultimate sophistication.”</p>
+    <p class="quote-cite">— attributed to Leonardo da Vinci</p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
