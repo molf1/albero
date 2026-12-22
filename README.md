@@ -10,7 +10,6 @@
 
 <br>
 
-<!-- website placeholder: replace this URL with the live site -->
 <a href="https://molf1.github.io/albero/"><b>albero site ↗</b></a>
 &nbsp;·&nbsp;
 <a href="#demo">Demo</a>
@@ -21,9 +20,28 @@
 &nbsp;·&nbsp;
 <a href="#customize">Customize</a>
 &nbsp;·&nbsp;
+<a href="#install">Install</a>
+&nbsp;·&nbsp;
 <a href="#features">Features</a>
 &nbsp;·&nbsp;
 <a href="#build">Build</a>
+
+## Install
+
+Linux / macOS
+
+```sh
+curl -fsSL https://molf1.github.io/albero/install.sh | sh
+```
+
+Windows
+
+```powershell
+irm https://molf1.github.io/albero/install.ps1 | iex
+```
+
+<sub>Installs the latest release from GitHub Releases.<br>
+Prebuilt binaries: Linux x86_64 / arm64 · macOS Intel / Apple Silicon · Windows x86_64.</sub>
 
 <img src="assets/cover.png" alt="Albero — a single terminal-glyph bonsai centered on black" width="820">
 
