@@ -17,3 +17,21 @@ else
 fi
 
 sh "$tmp" "$@"
+
+# Register desktop integration / uninstaller for the installed binary.
+receipt="${XDG_CONFIG_HOME:-$HOME/.config}/albero/albero-receipt.json"
+registered=0
+if [ -f "$receipt" ]; then
+    prefix=$(sed -n 's/.*"install_prefix":"\([^"]*\)".*/\1/p' "$receipt" | head -n 1)
+    if [ -n "$prefix" ]; then
+        for candidate in "$prefix/bin/albero" "$prefix/albero"; do
+            if [ -x "$candidate" ]; then
+                "$candidate" register --quiet >/dev/null 2>&1 && registered=1
+                break
+            fi
+        done
+    fi
+fi
+if [ "$registered" -eq 0 ] && command -v albero >/dev/null 2>&1; then
+    albero register --quiet >/dev/null 2>&1 || true
+fi

@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod git;
 mod history_state;
+mod install;
 mod loader;
 mod term;
 mod ui;
@@ -13,6 +14,9 @@ use eframe::egui;
 use term::{Backend, Outcome};
 
 fn main() {
+    if let Some(exit_code) = install::run_cli() {
+        std::process::exit(exit_code);
+    }
     if let Err(err) = run() {
         eprintln!("albero: {err}");
         std::process::exit(1);
@@ -42,17 +46,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     config::init(config_path.as_deref());
+    install::auto_register_if_installed();
 
     if !force_window {
         let forced_backend = force_backend.is_some();
-        let backend = force_backend.or_else(term::detect_from_env);
-        if let Some(backend) = backend {
+        let mut next_backend = force_backend.or_else(term::detect_from_env);
+        while let Some(backend) = next_backend.take() {
             match term::run(backend, !forced_backend, |ctx| {
                 AlberoApp::new_with_ctx(ctx, false)
             }) {
                 Ok(Outcome::Completed) => return Ok(()),
                 Ok(Outcome::Unsupported(message)) => {
-                    if force_backend.is_some() {
+                    if term::is_windows_terminal() {
+                        if backend == Backend::Kitty {
+                            // Windows Terminal does not support Kitty graphics yet:
+                            // fall back to Sixel, then to the native window.
+                            next_backend = Some(Backend::Sixel);
+                        }
+                    } else if forced_backend {
                         return Err(message.into());
                     }
                 }

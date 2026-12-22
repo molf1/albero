@@ -30,20 +30,44 @@ pub enum Outcome {
 
 const UI_SCALE: f32 = 1.2;
 
-pub fn detect_from_env() -> Option<Backend> {
-    let lookup = |name: &str| std::env::var(name).unwrap_or_default();
-    let term = lookup("TERM").to_ascii_lowercase();
-    let term_program = lookup("TERM_PROGRAM").to_ascii_lowercase();
-    if std::env::var_os("KITTY_WINDOW_ID").is_some()
-        || term.contains("kitty")
-        || term_program == "kitty"
-    {
+pub fn is_windows_terminal() -> bool {
+    std::env::var_os("WT_SESSION").is_some()
+}
+
+fn wt_kitty_enabled() -> bool {
+    std::env::var("ALBERO_WT_KITTY")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+fn detect_from_values(
+    term: &str,
+    term_program: &str,
+    kitty_window: bool,
+    wt_session: bool,
+) -> Option<Backend> {
+    // Windows Terminal does not ship Kitty graphics yet (unless a build explicitly
+    // opts in): prefer Sixel there and never mistake it for Kitty.
+    if wt_session && !wt_kitty_enabled() {
+        return Some(Backend::Sixel);
+    }
+    if kitty_window || term.contains("kitty") || term_program == "kitty" {
         return Some(Backend::Kitty);
     }
-    if std::env::var_os("WT_SESSION").is_some() {
+    if wt_session {
         return Some(Backend::Sixel);
     }
     None
+}
+
+pub fn detect_from_env() -> Option<Backend> {
+    let lookup = |name: &str| std::env::var(name).unwrap_or_default();
+    detect_from_values(
+        &lookup("TERM").to_ascii_lowercase(),
+        &lookup("TERM_PROGRAM").to_ascii_lowercase(),
+        std::env::var_os("KITTY_WINDOW_ID").is_some(),
+        is_windows_terminal(),
+    )
 }
 
 #[derive(Debug)]
@@ -414,7 +438,14 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     if !sys::is_tty() {
         return Ok(Outcome::Unsupported("stdout is not a terminal".to_owned()));
     }
-    let is_wt = std::env::var_os("WT_SESSION").is_some();
+    let is_wt = is_windows_terminal();
+    let allow_wt_kitty = wt_kitty_enabled();
+    if backend == Backend::Kitty && is_wt && !allow_wt_kitty {
+        return Ok(Outcome::Unsupported(
+            "Windows Terminal does not support Kitty graphics yet; falling back".to_owned(),
+        ));
+    }
+    let probe_kitty = probe_kitty && !(is_wt && !allow_wt_kitty);
     let pixel_mouse = backend == Backend::Kitty && !is_wt;
     let session = match Session::enter(backend, pixel_mouse) {
         Ok(session) => session,
@@ -946,6 +977,23 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_terminal_prefers_sixel_and_never_probes_kitty() {
+        assert_eq!(
+            detect_from_values("xterm-256color", "Windows_Terminal", false, true),
+            Some(Backend::Sixel)
+        );
+        assert_eq!(
+            detect_from_values("xterm-kitty", "kitty", true, true),
+            Some(Backend::Sixel)
+        );
+        assert_eq!(
+            detect_from_values("xterm-kitty", "", true, false),
+            Some(Backend::Kitty)
+        );
+        assert_eq!(detect_from_values("xterm-256color", "", false, false), None);
+    }
 
     #[test]
     fn parser_detects_kitty_graphics_probe_reply() {

@@ -40,7 +40,8 @@ Windows
 irm https://molf1.github.io/albero/install.ps1 | iex
 ```
 
-<sub>Installs the latest release from GitHub Releases.<br>
+<sub>Installs the latest release, registers Albero in the system and adds a clean uninstaller.<br>
+Remove anytime with <code>albero uninstall</code> (Windows also lists Albero in Settings → Apps).<br>
 Prebuilt binaries: Linux x86_64 / arm64 · Windows x86_64. macOS builds are coming soon.</sub>
 
 <img src="assets/cover.png" alt="Albero — a single terminal-glyph bonsai centered on black" width="820">
