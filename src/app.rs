@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::history_state::{HistoryState, WorkerRequest, WorkerResponse};
+use crate::history_state::{HistoryState, LoadingState, WorkerRequest, WorkerResponse};
 use crate::loader::HistoryLoader;
 use crate::ui::{self, UiAction};
 
@@ -15,6 +16,33 @@ pub struct AlberoApp {
     ctx: egui::Context,
     window_chrome: bool,
     title_dragging: bool,
+    screenshot: Option<ScreenshotState>,
+}
+
+struct ScreenshotState {
+    path: PathBuf,
+    loaded_at: Option<Instant>,
+    requested: bool,
+}
+
+fn save_screenshot(
+    path: &std::path::Path,
+    image: &egui::ColorImage,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let width = image.width() as u32;
+    let height = image.height() as u32;
+    let mut data = Vec::with_capacity(image.pixels().len() * 4);
+    for pixel in image.pixels() {
+        data.extend_from_slice(&pixel.to_srgba_unmultiplied());
+    }
+    let file = std::fs::File::create(path)?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&data)?;
+    writer.finish()?;
+    Ok(())
 }
 
 fn start_session(
@@ -47,7 +75,17 @@ impl AlberoApp {
             ctx,
             window_chrome,
             title_dragging: false,
+            screenshot: None,
         }
+    }
+
+    pub fn with_screenshot(mut self, path: PathBuf) -> Self {
+        self.screenshot = Some(ScreenshotState {
+            path,
+            loaded_at: None,
+            requested: false,
+        });
+        self
     }
 
     pub fn frame(&mut self, ui: &mut egui::Ui) {
@@ -70,6 +108,45 @@ impl AlberoApp {
         if self.window_chrome {
             self.window_chrome_ui(ui.ctx(), viewport);
         }
+        self.maybe_capture_screenshot();
+    }
+
+    fn maybe_capture_screenshot(&mut self) {
+        let Some(shot) = self.screenshot.as_mut() else {
+            return;
+        };
+        if shot.requested {
+            return;
+        }
+        let loaded = self.state.repository().is_some()
+            && self.state.commit_count() > 0
+            && self.state.loading() == LoadingState::Idle
+            && !self.state.is_changes_loading()
+            && !self.state.is_diff_loading();
+        if !loaded {
+            return;
+        }
+        let since = *shot.loaded_at.get_or_insert_with(Instant::now);
+        if since.elapsed() < Duration::from_millis(1500) {
+            self.ctx.request_repaint_after(Duration::from_millis(16));
+            return;
+        }
+        shot.requested = true;
+        let path = shot.path.clone();
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |image| {
+                    if let Err(err) = save_screenshot(&path, &image) {
+                        eprintln!(
+                            "albero: failed to save screenshot to {}: {err}",
+                            path.display()
+                        );
+                        std::process::exit(1);
+                    }
+                    std::process::exit(0);
+                }),
+            ));
+        self.ctx.request_repaint();
     }
 
     fn window_chrome_ui(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
