@@ -17,21 +17,55 @@ use crate::history_state::{ErrorRecovery, HistoryState, LoadingState};
 use canvas::{CanvasState, hit_test_node};
 use tree_layout::TreeLayout;
 
-pub(crate) const BACKGROUND: Color32 = Color32::from_rgb(11, 15, 12);
-const PRIMARY: Color32 = Color32::from_rgb(232, 239, 233);
-const SECONDARY: Color32 = Color32::from_rgb(142, 154, 145);
-const MUTED: Color32 = Color32::from_rgb(104, 115, 107);
-const SELECTED_TEXT: Color32 = Color32::from_rgb(250, 252, 250);
-const ERROR: Color32 = Color32::from_rgb(226, 134, 118);
-const NOTICE: Color32 = Color32::from_rgb(176, 190, 180);
-const ERROR_BG: Color32 = Color32::from_rgb(26, 16, 15);
-const NOTICE_BG: Color32 = Color32::from_rgb(16, 21, 17);
-const ADDITION: Color32 = Color32::from_rgb(132, 190, 138);
-const DELETION: Color32 = Color32::from_rgb(212, 132, 128);
-const HUD_BG: Color32 = Color32::from_rgb(13, 17, 14);
-const HUD_BORDER: Color32 = Color32::from_rgb(36, 43, 38);
-const INSPECTOR_BG: Color32 = Color32::from_rgb(12, 16, 13);
-const INSPECTOR_BORDER: Color32 = Color32::from_rgb(48, 56, 50);
+pub(crate) fn background() -> Color32 {
+    crate::config::theme().background
+}
+fn primary() -> Color32 {
+    crate::config::theme().text
+}
+fn secondary() -> Color32 {
+    crate::config::theme().secondary()
+}
+fn muted() -> Color32 {
+    crate::config::theme().muted
+}
+fn selected_text() -> Color32 {
+    crate::config::theme().selected_text()
+}
+fn error_color() -> Color32 {
+    crate::config::theme().error
+}
+fn notice_color() -> Color32 {
+    crate::config::theme().notice()
+}
+fn error_bg() -> Color32 {
+    crate::config::theme().error_bg()
+}
+fn notice_bg() -> Color32 {
+    crate::config::theme().notice_bg()
+}
+fn addition() -> Color32 {
+    crate::config::theme().addition
+}
+fn deletion() -> Color32 {
+    crate::config::theme().deletion
+}
+fn hud_bg() -> Color32 {
+    crate::config::theme().surface
+}
+fn hud_border() -> Color32 {
+    crate::config::theme().border
+}
+fn inspector_bg() -> Color32 {
+    crate::config::theme().surface
+}
+fn inspector_border() -> Color32 {
+    mix_theme_border(crate::config::theme().border)
+}
+fn mix_theme_border(border: Color32) -> Color32 {
+    let t = crate::config::theme();
+    crate::config::mix(border, t.text, 0.14)
+}
 const CANVAS_MARGIN: f32 = 12.0;
 const INSPECTOR_MARGIN: f32 = 16.0;
 const NARROW_LAYOUT_MIN_WIDTH: f32 = 700.0;
@@ -200,15 +234,25 @@ impl HistoryCache {
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BACKGROUND;
-    visuals.window_fill = HUD_BG;
-    visuals.selection.bg_fill = Color32::from_rgb(44, 54, 47);
-    visuals.selection.stroke.color = SELECTED_TEXT;
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(28, 35, 30);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(38, 46, 40);
-    visuals.window_stroke = Stroke::new(1.0, HUD_BORDER);
-    ctx.set_theme(egui::Theme::Dark);
+    let theme = crate::config::theme();
+    let mut visuals = if theme.is_light() {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    visuals.panel_fill = theme.background;
+    visuals.window_fill = theme.surface;
+    visuals.override_text_color = Some(theme.text);
+    visuals.selection.bg_fill = theme.selection_bg();
+    visuals.selection.stroke.color = theme.selected_text();
+    visuals.widgets.hovered.bg_fill = theme.hover_bg();
+    visuals.widgets.active.bg_fill = theme.active_bg();
+    visuals.window_stroke = Stroke::new(1.0, theme.border);
+    ctx.set_theme(if theme.is_light() {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
     ctx.set_visuals(visuals);
     ctx.all_styles_mut(|style| {
         style.animation_time = 0.18;
@@ -250,10 +294,30 @@ pub(crate) fn render(
     actions
 }
 
+fn config_warning_banner(ui: &mut Ui) {
+    if let Some(warning) = crate::config::warning() {
+        egui::Frame::default()
+            .fill(error_bg())
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(warning)
+                            .monospace()
+                            .size(11.5)
+                            .color(error_color()),
+                    );
+                });
+            });
+        ui.add_space(4.0);
+    }
+}
+
 fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
+    config_warning_banner(ui);
     if let Some(error) = state.error().cloned() {
         egui::Frame::default()
-            .fill(ERROR_BG)
+            .fill(error_bg())
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -261,7 +325,7 @@ fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
                         RichText::new(&error.message)
                             .monospace()
                             .size(11.5)
-                            .color(ERROR),
+                            .color(error_color()),
                     );
                     match error.recovery {
                         ErrorRecovery::Retry => {
@@ -283,11 +347,16 @@ fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
 
     if let Some(notice) = state.notice().map(ToOwned::to_owned) {
         egui::Frame::default()
-            .fill(NOTICE_BG)
+            .fill(notice_bg())
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(notice).monospace().size(11.5).color(NOTICE));
+                    ui.label(
+                        RichText::new(notice)
+                            .monospace()
+                            .size(11.5)
+                            .color(notice_color()),
+                    );
                     if ui.small_button("Dismiss").clicked() {
                         state.dismiss_notice();
                     }
@@ -310,7 +379,7 @@ fn welcome(ui: &mut Ui, state: &HistoryState) {
             RichText::new("albero~$")
                 .monospace()
                 .size(11.0)
-                .color(MUTED),
+                .color(muted()),
         );
         ui.add_space(8.0);
         ui.label(
@@ -318,31 +387,31 @@ fn welcome(ui: &mut Ui, state: &HistoryState) {
                 .monospace()
                 .size(38.0)
                 .strong()
-                .color(PRIMARY),
+                .color(primary()),
         );
         ui.add_space(12.0);
         ui.label(
             RichText::new("Open Albero inside a Git repository.")
                 .monospace()
                 .size(13.0)
-                .color(SECONDARY),
+                .color(secondary()),
         );
         ui.add_space(4.0);
         ui.label(
             RichText::new("cd into a repository directory and run albero.")
                 .monospace()
                 .size(11.0)
-                .color(MUTED),
+                .color(muted()),
         );
         if state.loading() == LoadingState::Initial {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0).color(MUTED));
+                ui.add(egui::Spinner::new().size(12.0).color(muted()));
                 ui.label(
                     RichText::new("Opening repository…")
                         .monospace()
                         .size(11.5)
-                        .color(SECONDARY),
+                        .color(secondary()),
                 );
             });
         }
@@ -359,34 +428,34 @@ fn loading_or_empty(ui: &mut Ui, state: &HistoryState) {
         ui.set_opacity(appear);
         ui.add_space((ui.available_height() * 0.26).max(24.0) + (1.0 - appear) * 12.0);
         if state.loading() == LoadingState::Initial {
-            ui.add(egui::Spinner::new().size(16.0).color(MUTED));
+            ui.add(egui::Spinner::new().size(16.0).color(muted()));
             ui.add_space(8.0);
             ui.label(
                 RichText::new("Loading history…")
                     .monospace()
                     .size(12.5)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         } else if state.error().is_some() {
             ui.label(
                 RichText::new("History is unavailable.")
                     .monospace()
                     .size(14.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         } else {
             ui.label(
                 RichText::new("No commits yet")
                     .monospace()
                     .size(18.0)
-                    .color(PRIMARY),
+                    .color(primary()),
             );
             ui.add_space(8.0);
             ui.label(
                 RichText::new("This repository has no commits to show.")
                     .monospace()
                     .size(12.0)
-                    .color(MUTED),
+                    .color(muted()),
             );
         }
     });
@@ -621,7 +690,7 @@ fn canvas_screen(
     }
 
     let background_painter = ui.painter().with_clip_rect(canvas_rect);
-    background_painter.rect_filled(canvas_rect, 0.0, BACKGROUND);
+    background_painter.rect_filled(canvas_rect, 0.0, background());
     drop(background_painter);
     let reveal = ctx.animate_bool_with_time(
         egui::Id::unique(("albero-tree-reveal", state.generation())),
@@ -774,8 +843,8 @@ fn top_hud_overlay(ctx: &egui::Context, viewport: Rect, state: &HistoryState, ap
         .show(ctx, |ui| {
             ui.set_opacity(appear);
             egui::Frame::default()
-                .fill(HUD_BG)
-                .stroke(Stroke::new(1.0, HUD_BORDER))
+                .fill(hud_bg())
+                .stroke(Stroke::new(1.0, hud_border()))
                 .corner_radius(5)
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
@@ -789,13 +858,13 @@ fn top_hud_overlay(ctx: &egui::Context, viewport: Rect, state: &HistoryState, ap
                                 .monospace()
                                 .strong()
                                 .size(12.0)
-                                .color(PRIMARY),
+                                .color(primary()),
                         );
                         ui.label(
                             RichText::new(head_summary(&repo.head))
                                 .monospace()
                                 .size(10.5)
-                                .color(SECONDARY),
+                                .color(secondary()),
                         );
                     });
                 });
@@ -815,6 +884,7 @@ fn banners_overlay(
     let live_error = state.error().map(|error| error.message.clone());
     let live_notice = state.notice().map(ToOwned::to_owned);
     let live = live_error.is_some() || live_notice.is_some();
+    let show = live || crate::config::warning().is_some();
     if live_error.is_some() {
         *last_error = live_error;
     }
@@ -823,7 +893,7 @@ fn banners_overlay(
     }
     let open_t = ctx.animate_bool_with_time(
         egui::Id::unique("albero-banners-open"),
-        live,
+        show,
         motion_time(ctx, 0.26),
     );
     if open_t <= 0.001 {
@@ -854,21 +924,32 @@ fn banners_overlay(
 }
 
 fn static_banners(ui: &mut Ui, error: Option<&str>, notice: Option<&str>) {
+    config_warning_banner(ui);
     if let Some(message) = error {
         egui::Frame::default()
-            .fill(ERROR_BG)
+            .fill(error_bg())
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
-                ui.label(RichText::new(message).monospace().size(11.5).color(ERROR));
+                ui.label(
+                    RichText::new(message)
+                        .monospace()
+                        .size(11.5)
+                        .color(error_color()),
+                );
             });
         ui.add_space(4.0);
     }
     if let Some(message) = notice {
         egui::Frame::default()
-            .fill(NOTICE_BG)
+            .fill(notice_bg())
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
-                ui.label(RichText::new(message).monospace().size(11.5).color(NOTICE));
+                ui.label(
+                    RichText::new(message)
+                        .monospace()
+                        .size(11.5)
+                        .color(notice_color()),
+                );
             });
         ui.add_space(4.0);
     }
@@ -917,51 +998,51 @@ fn status_hud_overlay(
         .show(ctx, |ui| {
             ui.set_opacity(appear * (0.55 + 0.45 * content_in));
             egui::Frame::default()
-                .fill(HUD_BG)
-                .stroke(Stroke::new(1.0, HUD_BORDER))
+                .fill(hud_bg())
+                .stroke(Stroke::new(1.0, hud_border()))
                 .corner_radius(5)
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if state.loading() == LoadingState::More {
-                            ui.add(egui::Spinner::new().size(10.0).color(MUTED));
+                            ui.add(egui::Spinner::new().size(10.0).color(muted()));
                             ui.label(
                                 RichText::new("loading more…")
                                     .monospace()
                                     .size(10.0)
-                                    .color(SECONDARY),
+                                    .color(secondary()),
                             );
                         } else if state.error().is_some() {
                             ui.label(
                                 RichText::new("history paused")
                                     .monospace()
                                     .size(10.0)
-                                    .color(MUTED),
+                                    .color(muted()),
                             );
                         } else if state.end_of_history() {
                             ui.label(
                                 RichText::new("end of history")
                                     .monospace()
                                     .size(10.0)
-                                    .color(MUTED),
+                                    .color(muted()),
                             );
                         } else if ui
                             .small_button(
                                 RichText::new("Load more")
                                     .monospace()
                                     .size(10.0)
-                                    .color(SECONDARY),
+                                    .color(secondary()),
                             )
                             .clicked()
                         {
                             actions.push(UiAction::LoadMore);
                         }
-                        ui.label(RichText::new("·").monospace().size(10.0).color(MUTED));
+                        ui.label(RichText::new("·").monospace().size(10.0).color(muted()));
                         ui.label(
                             RichText::new(format!("{:.0}%", zoom * 100.0))
                                 .monospace()
                                 .size(10.0)
-                                .color(MUTED),
+                                .color(muted()),
                         );
                     });
                 });
@@ -1038,8 +1119,8 @@ fn inspector_overlay(
         .show(ctx, |ui| {
             ui.set_opacity(open_t.clamp(0.0, 1.0));
             egui::Frame::default()
-                .fill(INSPECTOR_BG)
-                .stroke(Stroke::new(1.0, INSPECTOR_BORDER))
+                .fill(inspector_bg())
+                .stroke(Stroke::new(1.0, inspector_border()))
                 .corner_radius(6)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -1059,8 +1140,8 @@ fn inspector_overlay(
         .show(ctx, |ui| {
             ui.set_opacity(open_t.clamp(0.0, 1.0));
             egui::Frame::default()
-                .fill(INSPECTOR_BG)
-                .stroke(Stroke::new(1.0, INSPECTOR_BORDER))
+                .fill(inspector_bg())
+                .stroke(Stroke::new(1.0, inspector_border()))
                 .corner_radius(6)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -1085,7 +1166,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
             RichText::new(prompt)
                 .monospace()
                 .size(12.0)
-                .color(SECONDARY),
+                .color(secondary()),
         );
         return;
     };
@@ -1117,7 +1198,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
             .monospace()
             .strong()
             .size(10.5)
-            .color(SECONDARY),
+            .color(secondary()),
     );
     let subject = if subject.is_empty() {
         "(no commit message)".to_owned()
@@ -1130,7 +1211,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
                 .monospace()
                 .strong()
                 .size(12.0)
-                .color(PRIMARY),
+                .color(primary()),
         )
         .wrap(),
     );
@@ -1138,7 +1219,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
         RichText::new(format!("{author}  {}", format_date(timestamp)))
             .monospace()
             .size(10.0)
-            .color(SECONDARY),
+            .color(secondary()),
     );
 
     let mut clicked_parent = None;
@@ -1148,11 +1229,15 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
                 RichText::new("Compare parent:")
                     .monospace()
                     .size(10.5)
-                    .color(MUTED),
+                    .color(muted()),
             );
             for (index, parent) in parent_ids.iter().enumerate() {
                 let selected = parent_index == Some(index);
-                let color = if selected { SELECTED_TEXT } else { SECONDARY };
+                let color = if selected {
+                    selected_text()
+                } else {
+                    secondary()
+                };
                 if ui
                     .selectable_label(
                         selected,
@@ -1177,7 +1262,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
             RichText::new(comparison)
                 .monospace()
                 .size(10.5)
-                .color(MUTED),
+                .color(muted()),
         );
     }
     if let Some(index) = clicked_parent {
@@ -1188,7 +1273,7 @@ fn inspector_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAc
         RichText::new("Commit details")
             .monospace()
             .size(11.0)
-            .color(SECONDARY),
+            .color(secondary()),
     )
     .id_salt("commit-details")
     .default_open(false)
@@ -1230,7 +1315,12 @@ fn commit_details(ui: &mut Ui, commit: &Commit) {
     ui.add_space(6.0);
     section_title(ui, "Parents");
     if commit.parent_ids.is_empty() {
-        ui.label(RichText::new("(none)").monospace().size(11.0).color(MUTED));
+        ui.label(
+            RichText::new("(none)")
+                .monospace()
+                .size(11.0)
+                .color(muted()),
+        );
     } else {
         for parent in &commit.parent_ids {
             ui.add(
@@ -1238,7 +1328,7 @@ fn commit_details(ui: &mut Ui, commit: &Commit) {
                     RichText::new(parent)
                         .monospace()
                         .size(10.5)
-                        .color(SECONDARY),
+                        .color(secondary()),
                 )
                 .wrap(),
             );
@@ -1252,19 +1342,27 @@ fn commit_details(ui: &mut Ui, commit: &Commit) {
     } else {
         commit.message.as_str()
     };
-    ui.add(egui::Label::new(RichText::new(message).monospace().size(12.0).color(PRIMARY)).wrap());
+    ui.add(
+        egui::Label::new(
+            RichText::new(message)
+                .monospace()
+                .size(12.0)
+                .color(primary()),
+        )
+        .wrap(),
+    );
     ui.add_space(6.0);
 }
 
 fn changed_files_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
     if state.is_changes_loading() {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(11.0).color(MUTED));
+            ui.add(egui::Spinner::new().size(11.0).color(muted()));
             ui.label(
                 RichText::new("Loading changed files…")
                     .monospace()
                     .size(11.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         });
         return;
@@ -1278,7 +1376,7 @@ fn changed_files_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<
             RichText::new("No changed files loaded.")
                 .monospace()
                 .size(11.0)
-                .color(MUTED),
+                .color(muted()),
         );
         return;
     };
@@ -1291,7 +1389,7 @@ fn changed_files_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<
             ))
             .monospace()
             .size(10.0)
-            .color(MUTED),
+            .color(muted()),
         );
     }
     if changes.files.is_empty() {
@@ -1299,7 +1397,7 @@ fn changed_files_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<
             RichText::new(empty_changes_message(&changes.comparison))
                 .monospace()
                 .size(11.0)
-                .color(MUTED),
+                .color(muted()),
         );
         return;
     }
@@ -1329,16 +1427,15 @@ fn changed_files_panel(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<
                 );
                 let alpha = 0.11 * sel_t + 0.035 * hov_t * (1.0 - sel_t * 0.7);
                 if alpha > 0.001 {
-                    painter.rect_filled(
-                        rect,
-                        0.0,
+                    painter.rect_filled(rect, 0.0, {
+                        let c = crate::config::theme().text;
                         Color32::from_rgba_unmultiplied(
-                            255,
-                            255,
-                            255,
+                            c.r(),
+                            c.g(),
+                            c.b(),
                             (alpha * 255.0).round() as u8,
-                        ),
-                    );
+                        )
+                    });
                 }
                 paint_changed_file_row(ui, &painter, rect, file, selected);
                 if response.clicked() {
@@ -1359,14 +1456,14 @@ fn paint_changed_file_row(
     selected: bool,
 ) {
     let (status, status_color) = match file.change_kind {
-        FileChangeKind::Added => ("A", ADDITION),
-        FileChangeKind::Deleted => ("D", DELETION),
-        FileChangeKind::Modified => ("M", SECONDARY),
-        FileChangeKind::TypeChanged => ("T", NOTICE),
+        FileChangeKind::Added => ("A", addition()),
+        FileChangeKind::Deleted => ("D", deletion()),
+        FileChangeKind::Modified => ("M", secondary()),
+        FileChangeKind::TypeChanged => ("T", notice_color()),
     };
     let font_path = FontId::monospace(11.0);
     let font_meta = FontId::monospace(9.5);
-    let path_color = if selected { SELECTED_TEXT } else { PRIMARY };
+    let path_color = if selected { selected_text() } else { primary() };
     painter.text(
         Pos2::new(rect.left() + 4.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -1383,13 +1480,13 @@ fn paint_changed_file_row(
         (meta.chars().count() as f32 * 5.8).min(rect.width() * 0.35)
     };
     if !meta.is_empty() && meta_width > 0.0 {
-        let meta_text = elide_text(ui, &meta, &font_meta, MUTED, meta_width);
+        let meta_text = elide_text(ui, &meta, &font_meta, muted(), meta_width);
         painter.text(
             Pos2::new(right, rect.center().y),
             Align2::RIGHT_CENTER,
             meta_text,
             font_meta,
-            MUTED,
+            muted(),
         );
     }
     let path_left = rect.left() + 18.0;
@@ -1447,18 +1544,18 @@ fn diff_panel(ui: &mut Ui, state: &HistoryState, actions: &mut Vec<UiAction>) {
             RichText::new("Select a changed file to inspect its diff.")
                 .monospace()
                 .size(11.0)
-                .color(MUTED),
+                .color(muted()),
         );
         return;
     }
     if state.is_diff_loading() {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(11.0).color(MUTED));
+            ui.add(egui::Spinner::new().size(11.0).color(muted()));
             ui.label(
                 RichText::new("Loading diff…")
                     .monospace()
                     .size(11.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         });
         return;
@@ -1469,12 +1566,12 @@ fn diff_panel(ui: &mut Ui, state: &HistoryState, actions: &mut Vec<UiAction>) {
     }
     let Some(diff) = state.diff() else {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(11.0).color(MUTED));
+            ui.add(egui::Spinner::new().size(11.0).color(muted()));
             ui.label(
                 RichText::new("Loading diff…")
                     .monospace()
                     .size(11.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         });
         return;
@@ -1497,10 +1594,10 @@ fn diff_panel(ui: &mut Ui, state: &HistoryState, actions: &mut Vec<UiAction>) {
 
 fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
     let (kind_label, kind_color) = match diff.change_kind {
-        FileChangeKind::Added => ("added", ADDITION),
-        FileChangeKind::Deleted => ("deleted", DELETION),
-        FileChangeKind::Modified => ("modified", SECONDARY),
-        FileChangeKind::TypeChanged => ("type changed", NOTICE),
+        FileChangeKind::Added => ("added", addition()),
+        FileChangeKind::Deleted => ("deleted", deletion()),
+        FileChangeKind::Modified => ("modified", secondary()),
+        FileChangeKind::TypeChanged => ("type changed", notice_color()),
     };
     ui.add(
         egui::Label::new(
@@ -1508,7 +1605,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                 .monospace()
                 .strong()
                 .size(11.5)
-                .color(PRIMARY),
+                .color(primary()),
         )
         .wrap(),
     );
@@ -1521,7 +1618,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                 .color(kind_color),
         );
         if !meta.is_empty() {
-            ui.label(RichText::new(meta).monospace().size(10.0).color(MUTED));
+            ui.label(RichText::new(meta).monospace().size(10.0).color(muted()));
         }
     });
 
@@ -1533,7 +1630,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                     RichText::new("No textual changes.")
                         .monospace()
                         .size(11.0)
-                        .color(MUTED),
+                        .color(muted()),
                 );
                 return;
             }
@@ -1554,7 +1651,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                             ))
                             .monospace()
                             .size(10.5)
-                            .color(NOTICE),
+                            .color(notice_color()),
                         );
                         for line in &hunk.lines {
                             ui.label(
@@ -1568,7 +1665,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                                     RichText::new("\\ No newline at end of file")
                                         .monospace()
                                         .size(10.0)
-                                        .color(MUTED),
+                                        .color(muted()),
                                 );
                             }
                         }
@@ -1581,7 +1678,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                 RichText::new("Binary file — text diff is not available.")
                     .monospace()
                     .size(11.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         }
         DiffContent::UnsupportedText => {
@@ -1590,7 +1687,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                 RichText::new("Unsupported text encoding — no faithful text diff available.")
                     .monospace()
                     .size(11.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         }
         DiffContent::Submodule => {
@@ -1599,7 +1696,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                 RichText::new("Submodule commit change.")
                     .monospace()
                     .size(11.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         }
         DiffContent::Oversized(limit) => {
@@ -1608,7 +1705,7 @@ fn render_file_diff(ui: &mut Ui, diff: &FileDiff) {
                 RichText::new(oversized_message(*limit))
                     .monospace()
                     .size(11.0)
-                    .color(SECONDARY),
+                    .color(secondary()),
             );
         }
     }
@@ -1768,9 +1865,9 @@ fn format_diff_line(line: &DiffLine, digits: usize) -> String {
 
 fn diff_line_color(kind: DiffLineKind) -> Color32 {
     match kind {
-        DiffLineKind::Context => SECONDARY,
-        DiffLineKind::Addition => ADDITION,
-        DiffLineKind::Deletion => DELETION,
+        DiffLineKind::Context => secondary(),
+        DiffLineKind::Addition => addition(),
+        DiffLineKind::Deletion => deletion(),
     }
 }
 
@@ -1808,7 +1905,12 @@ fn error_with_retry(
     actions: &mut Vec<UiAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(message).monospace().size(11.0).color(ERROR));
+        ui.label(
+            RichText::new(message)
+                .monospace()
+                .size(11.0)
+                .color(error_color()),
+        );
         if ui.button(button_label).clicked() {
             actions.push(action);
         }
@@ -1895,8 +1997,8 @@ fn identity(name: &str, email: &str) -> String {
 
 fn detail_field(ui: &mut Ui, label: &str, value: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(label).monospace().size(10.5).color(MUTED));
-    ui.add(egui::Label::new(RichText::new(value).monospace().size(11.5).color(PRIMARY)).wrap());
+    ui.label(RichText::new(label).monospace().size(10.5).color(muted()));
+    ui.add(egui::Label::new(RichText::new(value).monospace().size(11.5).color(primary())).wrap());
 }
 
 fn detail_label(ui: &mut Ui, label: &str, value: &str) {
@@ -1905,9 +2007,14 @@ fn detail_label(ui: &mut Ui, label: &str, value: &str) {
             RichText::new(format!("{label}:"))
                 .monospace()
                 .size(10.5)
-                .color(MUTED),
+                .color(muted()),
         );
-        ui.label(RichText::new(value).monospace().size(11.0).color(SECONDARY));
+        ui.label(
+            RichText::new(value)
+                .monospace()
+                .size(11.0)
+                .color(secondary()),
+        );
     });
 }
 
@@ -1917,7 +2024,7 @@ fn section_title(ui: &mut Ui, title: &str) {
             .monospace()
             .size(11.0)
             .strong()
-            .color(SECONDARY),
+            .color(secondary()),
     );
     ui.add_space(2.0);
 }

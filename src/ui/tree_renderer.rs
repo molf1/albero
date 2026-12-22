@@ -49,7 +49,7 @@ pub(crate) fn paint_scene(
         hovered_commit_id,
         reveal,
         time,
-        motion_time <= 0.001,
+        motion_time <= 0.001 || !crate::config::config().scene.motion,
     );
 }
 

@@ -1,4 +1,5 @@
 mod app;
+mod config;
 mod git;
 mod history_state;
 mod loader;
@@ -21,14 +22,26 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut force_window = false;
     let mut force_backend: Option<Backend> = None;
-    for arg in std::env::args().skip(1) {
+    let mut config_path: Option<std::path::PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--window" => force_window = true,
             "--sixel" => force_backend = Some(Backend::Sixel),
             "--kitty" => force_backend = Some(Backend::Kitty),
-            _ => {}
+            "--config" => {
+                if let Some(path) = args.next() {
+                    config_path = Some(path.into());
+                }
+            }
+            _ => {
+                if let Some(path) = arg.strip_prefix("--config=") {
+                    config_path = Some(path.into());
+                }
+            }
         }
     }
+    config::init(config_path.as_deref());
 
     if !force_window {
         let forced_backend = force_backend.is_some();
@@ -55,11 +68,14 @@ const ICON_SIZE: u32 = 256;
 const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 
 fn run_window() -> eframe::Result {
+    let cfg = config::config();
+    let width = cfg.window_width as f32;
+    let height = cfg.window_height as f32;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
-            .with_inner_size([900.0, 600.0])
-            .with_min_inner_size([520.0, 360.0])
+            .with_inner_size([width, height])
+            .with_min_inner_size([width.min(520.0), height.min(360.0)])
             .with_icon(egui::IconData {
                 rgba: ICON_RGBA.to_vec(),
                 width: ICON_SIZE,

@@ -4,7 +4,6 @@ use std::ops::{Add, Mul, Sub};
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke};
 
-use super::BACKGROUND;
 use super::canvas::CanvasCamera;
 use super::tree_layout::{TreeBranchRoute, TreeLayout, TreeLayoutNode, TreePoint};
 
@@ -1060,7 +1059,11 @@ fn draw_perched_bird(
     );
     painter.line_segment([pt(-2.2, 5.45 + bob), pt(0.75, 5.9 + bob)], feather);
     painter.line_segment([pt(-2.0, 5.05 + bob), pt(0.45, 5.35 + bob)], feather);
-    painter.circle_filled(pt(3.36, 9.28 + bob), (0.44 * unit).max(0.65), BACKGROUND);
+    painter.circle_filled(
+        pt(3.36, 9.28 + bob),
+        (0.44 * unit).max(0.65),
+        super::background(),
+    );
 
     let leg_color = gray(bird.tone.saturating_sub(52));
     let leg_width = (0.82 * unit).max(0.6);
@@ -1213,7 +1216,7 @@ fn draw_flying_bird(
         halo,
     ));
     let eye = xf.p(0.47 * facing, 0.0);
-    painter.circle_filled(eye, (0.042 * scale).clamp(0.65, 1.8), BACKGROUND);
+    painter.circle_filled(eye, (0.042 * scale).clamp(0.65, 1.8), super::background());
 
     // Near wing, raised and lowered smoothly with the wind.
     let up_main = 0.5 + 0.55 * flap.sin();

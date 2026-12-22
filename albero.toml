@@ -1,0 +1,76 @@
+# ── Albero configuration ─────────────────────────────────────────────────────
+#
+# Albero looks for a config file in this order:
+#   1. --config <path>
+#   2. ALBERO_CONFIG environment variable
+#   3. ./albero.toml or ./.albero.toml in the current repository
+#   4. global: %APPDATA%\albero\config.toml  or  ~/.config/albero/config.toml
+#
+# Everything is optional. Syntax is plain `key = value`, `#` starts a comment,
+# sections are written in [brackets]. Colours are quoted hex:
+# "#rrggbb" or "#rgb". Uncomment a line to change it.
+#
+# Built-in themes: default | moonlit | paper | sakura
+# Uncomment ONE line below to try a whole theme at once:
+#   moonlit  — night sky: deep blue canvas, silver-blue foliage, animated stars + comets
+#   paper    — light ivory canvas, ink wood, forest-green foliage, red sun rising above the tree
+#   sakura   — dark plum canvas, blossom-pink foliage, lakeside shore with falling leaves
+theme = "default"
+# theme = "moonlit"
+# theme = "paper"
+# theme = "sakura"
+
+# ── Window / UI colours ──────────────────────────────────────────────────────
+[window]
+# width      = 900         # initial window width in pixels (320..7680)
+# height     = 600         # initial window height in pixels (320..7680)
+# background = "#0b0f0c"   # full window canvas (can be black, white or any colour)
+# surface    = "#0d110e"   # HUD, inspector and panel fill
+# border     = "#242b26"   # panel and HUD borders
+# text       = "#e8efe9"   # primary text and icons
+# muted      = "#68736b"   # secondary text, hints and inactive chrome
+# accent     = "#ffb87a"   # HEAD, highlights and selected refs
+# error      = "#e28676"   # error messages
+# addition   = "#84be8a"   # added lines in diffs
+# deletion   = "#d48480"   # removed lines in diffs
+
+# ── Tree colours and shape ───────────────────────────────────────────────────
+[tree]
+# wood_dark  = "#707873"   # old / distant trunk, limbs and commit markers
+# wood_light = "#e8eee7"   # fresh trunk tips and new commits
+# leaf_dark  = "#4a554f"   # dim / old foliage
+# leaf_light = "#f6f9f6"   # bright / fresh foliage
+# ground     = "#8a968e"   # horizon, roots, grass and pebbles
+# shape_seed = 0           # 0 = stable repo-specific tree; any other integer reshapes it
+# branch_tints = true      # subtle per-branch foliage hue shifts
+
+# ── Scene extras ─────────────────────────────────────────────────────────────
+[scene]
+# leaves     = true        # sparse falling comma / backtick leaves
+# insects    = true        # tiny x-shaped insects around the foliage
+# motion     = true        # gentle sway, shimmer, pulses and background animation
+# stars      = false       # animated twinkling starfield (moonlit enables this)
+# comets     = false       # occasional slow comet trails across the sky (moonlit enables this)
+# lake       = false       # minimalist lake beside the tree with falling leaves and ripples (sakura enables this)
+# rising_sun = false       # red sun rises slowly from behind the horizon and stays above the tree (paper enables this)
+
+# ── Example: warm paper custom palette ───────────────────────────────────────
+# Uncomment the whole block to start from a hand-tuned light theme.
+# [window]
+# background = "#f3efe4"
+# surface    = "#ebe5d8"
+# border     = "#c7bead"
+# text       = "#1f2822"
+# muted      = "#6f7a70"
+# accent     = "#b5652b"
+# error      = "#b44a3f"
+# addition   = "#3f7d4b"
+# deletion   = "#a23d3d"
+#
+# [tree]
+# wood_dark  = "#a39987"
+# wood_light = "#2e2a23"
+# leaf_dark  = "#a7b3a3"
+# leaf_light = "#365542"
+# ground     = "#8a8578"
+# branch_tints = true

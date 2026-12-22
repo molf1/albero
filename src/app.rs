@@ -56,7 +56,7 @@ impl AlberoApp {
         let mut actions = Vec::new();
         let mut viewport = egui::Rect::NOTHING;
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(ui::BACKGROUND))
+            .frame(egui::Frame::NONE.fill(ui::background()))
             .show(ui, |ui| {
                 viewport = ui.available_rect_before_wrap();
                 actions = ui::render(ui, &mut self.state, &mut self.cache, self.window_chrome);
@@ -100,8 +100,9 @@ impl AlberoApp {
             let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
-        let idle = egui::Color32::from_rgb(104, 115, 107);
-        let hot_color = egui::Color32::from_rgb(232, 239, 233);
+        let theme = crate::config::theme();
+        let idle = theme.muted;
+        let hot_color = theme.text;
         egui::Area::new(egui::Id::unique("albero-window-chrome"))
             .order(egui::Order::Foreground)
             .fixed_pos(egui::Pos2::new(
@@ -131,16 +132,15 @@ impl AlberoApp {
                         );
                         let center = rect.center();
                         if hover > 0.01 {
-                            ui.painter().rect_filled(
-                                rect.shrink(2.0),
-                                4.0,
+                            ui.painter().rect_filled(rect.shrink(2.0), 4.0, {
+                                let c = theme.text;
                                 egui::Color32::from_rgba_unmultiplied(
-                                    255,
-                                    255,
-                                    255,
+                                    c.r(),
+                                    c.g(),
+                                    c.b(),
                                     (hover * 12.0).round() as u8,
-                                ),
-                            );
+                                )
+                            });
                         }
                         let grow = 0.94 + 0.10 * hover;
                         let stroke = egui::Stroke::new(1.15 + 0.15 * hover, color);
@@ -240,7 +240,7 @@ impl eframe::App for AlberoApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        ui::BACKGROUND.to_normalized_gamma_f32()
+        ui::background().to_normalized_gamma_f32()
     }
 }
 
@@ -250,7 +250,7 @@ impl crate::term::TerminalApp for AlberoApp {
     }
 
     fn background(&self) -> [u8; 3] {
-        let background = ui::BACKGROUND;
+        let background = ui::background();
         [background.r(), background.g(), background.b()]
     }
 }
