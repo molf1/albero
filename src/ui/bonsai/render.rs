@@ -194,9 +194,23 @@ pub(crate) fn paint(
     } else {
         1
     };
-    let zscale = (camera.zoom / 0.5).clamp(0.35, 1.0);
+    let zscale = (camera.zoom / 0.72).clamp(0.35, 1.0);
+    let merge_stride = if total > 80 && far {
+        (total / 28).max(2).min(6)
+    } else {
+        1
+    };
+    let mut ref_tips = vec![false; total];
+    for branch in &scene.dag.branches {
+        if branch.tip < total {
+            ref_tips[branch.tip] = true;
+        }
+    }
     let mut reserved_rects: Vec<Rect> = Vec::new();
     for (idx, node) in layout.nodes.iter().enumerate() {
+        if scene.chain_of.get(idx).copied() == Some(usize::MAX) {
+            continue;
+        }
         let c = &scene.dag.commits[idx];
         let selected = selected_id == Some(node.commit_id.as_str());
         let head = head_id == Some(node.commit_id.as_str());
@@ -205,6 +219,13 @@ pub(crate) fn paint(
         let is_merge = c.kind == Kind::Merge;
         let key = selected || hovered || head || is_default || is_merge || c.kind == Kind::Root;
         if far && !(is_default || is_merge || selected || hovered || head) {
+            continue;
+        }
+        if is_merge
+            && merge_stride > 1
+            && idx % merge_stride != 0
+            && !(selected || hovered || head || ref_tips[idx])
+        {
             continue;
         }
         if node_stride > 1 && !key && !is_default && !is_merge && idx % node_stride != 0 {
@@ -431,7 +452,7 @@ pub(crate) fn paint(
     }
 
     // Branch labels: collision-aware, with a short leader back to the tip.
-    if layout.nodes.len() <= 160 && marker_reveal > 0.001 {
+    if marker_reveal > 0.001 {
         let mut order: Vec<usize> = (0..scene.branch_labels.len()).collect();
         order.sort_by_key(|&i| (i != 0, i));
         for lbl_idx in order {

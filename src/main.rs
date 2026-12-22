@@ -51,12 +51,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     run_window().map_err(|err| io::Error::other(err.to_string()).into())
 }
 
+const ICON_SIZE: u32 = 256;
+const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
+
 fn run_window() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
             .with_inner_size([900.0, 600.0])
-            .with_min_inner_size([520.0, 360.0]),
+            .with_min_inner_size([520.0, 360.0])
+            .with_icon(egui::IconData {
+                rgba: ICON_RGBA.to_vec(),
+                width: ICON_SIZE,
+                height: ICON_SIZE,
+            }),
         ..Default::default()
     };
 
