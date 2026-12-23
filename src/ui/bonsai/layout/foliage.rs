@@ -38,7 +38,8 @@ pub(super) fn build_foliage(
     let leaf_pad = 1.0 - smoothstep(0.54, 0.60, maturity);
     let decor_active = decor_scale > 0.01 && leaf_pad <= 0.02;
     let young = maturity < m100;
-    let explicit = 1.0 - smoothstep(0.30, 0.40, maturity);
+    let late = smoothstep(0.30, 0.40, maturity);
+    let explicit = 1.0 - smoothstep(0.40, 0.45, maturity);
     let trunk_pad_count = if commits <= 3 || crown_fill > 0.0 || !decor_active {
         0
     } else {
@@ -239,7 +240,8 @@ pub(super) fn build_foliage(
             } else {
                 smoothstep(start, start + 0.10, maturity)
             };
-            let amount = explicit * active;
+            let extra = if index < 4 { 1.0 } else { 1.0 - late };
+            let amount = explicit * active * extra;
             if amount <= 0.02 {
                 continue;
             }
@@ -255,22 +257,25 @@ pub(super) fn build_foliage(
                 weight: commits as f32 * amount,
             });
         }
-        for (cid, ch) in chains.iter().enumerate().skip(1) {
-            let tip_idx = *ch.nodes.last().unwrap();
-            let base = commit_pos[tip_idx];
-            let dir = (ch.tip_dir + GP::new(0.0, -0.35)).norm();
-            let len = leaf_r * 0.95 * explicit;
-            let tip = base + GP::new(dir.x * len, dir.y * len);
-            leaves.push(Leaf {
-                base,
-                tip,
-                width: leaf_r * 0.24 * explicit,
-                branch: cid,
-                weight: commits as f32 * explicit,
-            });
+        let branch_leaf = explicit * (1.0 - late);
+        if branch_leaf > 0.001 {
+            for (cid, ch) in chains.iter().enumerate().skip(1) {
+                let tip_idx = *ch.nodes.last().unwrap();
+                let base = commit_pos[tip_idx];
+                let dir = (ch.tip_dir + GP::new(0.0, -0.35)).norm();
+                let len = leaf_r * 0.95 * branch_leaf;
+                let tip = base + GP::new(dir.x * len, dir.y * len);
+                leaves.push(Leaf {
+                    base,
+                    tip,
+                    width: leaf_r * 0.24 * branch_leaf,
+                    branch: cid,
+                    weight: commits as f32 * branch_leaf,
+                });
+            }
         }
     }
-    let pad_leaf = leaf_pad * (1.0 - explicit);
+    let pad_leaf = leaf_pad * (1.0 - explicit * (1.0 - late));
     if pad_leaf > 0.001 {
         for index in 0..6 {
             let (side, tier, size_scale, start) = match index {

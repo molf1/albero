@@ -858,7 +858,7 @@ impl GlyphGrid {
             }
             active.push(pi);
         }
-        let sprout_scene = scene.dag.commits.len() < 30;
+        let sprout_scene = scene.dag.commits.len() < 10;
         self.lobes.clear();
         for &pi in &active {
             let pad = &scene.pads[pi];
