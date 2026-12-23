@@ -1,7 +1,7 @@
 use super::super::geom::{GP, gnarl_path, hash_u, sample_path};
 use super::chains::Chain;
 use super::ribbons::ribbon;
-use super::{Pad, WoodRibbon, WoodRole};
+use super::{Leaf, Pad, WoodRibbon, WoodRole};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_foliage(
@@ -19,11 +19,27 @@ pub(super) fn build_foliage(
     maturity: f32,
     pad_radius: f32,
     small: f32,
-) -> (Vec<Pad>, Vec<WoodRibbon>) {
+) -> (Vec<Pad>, Vec<Leaf>, Vec<WoodRibbon>) {
     let mut pads: Vec<Pad> = Vec::new();
+    let mut leaves: Vec<Leaf> = Vec::new();
     let mut foliage_ribbons: Vec<WoodRibbon> = Vec::new();
-    let decor_scale = smoothstep(0.62, 0.92, maturity);
-    let trunk_pad_count = if commits <= 3 || crown_fill > 0.0 || decor_scale <= 0.01 {
+    let m100 = super::super::scale::tree_maturity(100);
+    let base_decor = smoothstep(0.62, 0.92, maturity);
+    let boost = if maturity < m100 {
+        0.68 * smoothstep(0.54, 0.60, maturity)
+    } else {
+        0.0
+    };
+    let decor_scale = if maturity < m100 {
+        base_decor.max(boost)
+    } else {
+        base_decor
+    };
+    let leaf_pad = 1.0 - smoothstep(0.54, 0.60, maturity);
+    let decor_active = decor_scale > 0.01 && leaf_pad <= 0.02;
+    let young = maturity < m100;
+    let explicit = 1.0 - smoothstep(0.30, 0.40, maturity);
+    let trunk_pad_count = if commits <= 3 || crown_fill > 0.0 || !decor_active {
         0
     } else {
         let pad_cap = 6.0 + 4.0 * old_t;
@@ -87,7 +103,7 @@ pub(super) fn build_foliage(
         });
     }
 
-    if crown_fill > 0.0 && decor_scale > 0.01 {
+    if crown_fill > 0.0 && decor_active {
         let limb_count = (4.0 + 4.0 * crown_fill).round().clamp(4.0, 8.0) as usize;
         for j in 0..limb_count {
             let jf = if limb_count <= 1 {
@@ -167,7 +183,7 @@ pub(super) fn build_foliage(
                 ),
             ];
             for (k, (center, scale)) in tip_pads.into_iter().enumerate() {
-                if k == 2 && jf > 0.75 {
+                if k == 2 && (jf > 0.75 || young) {
                     continue;
                 }
                 pads.push(Pad {
@@ -204,43 +220,11 @@ pub(super) fn build_foliage(
         }
     }
 
-    // Sprout leaves and apex pad, driven by one maturity parameter.
+    // Explicit sprout leaves (drawn as outline + vein + petiole) and young leaf pads.
     let sprout_phase = 1.0 - smoothstep(0.25, 0.65, maturity);
-    let old_leaf_weight = 1.0 - small;
-    if sprout_phase > 0.02 && old_leaf_weight > 0.001 {
-        let leaf_r = pad_radius * (2.8 + 0.4 * maturity);
-        let starts = [0.0f32, 0.0, 0.03, 0.08, 0.15, 0.22];
-        for (index, &start) in starts.iter().enumerate() {
-            let active = if index < 2 {
-                1.0
-            } else {
-                smoothstep(start, start + 0.12, maturity)
-            };
-            let amount = active * sprout_phase * old_leaf_weight;
-            if amount <= 0.02 {
-                continue;
-            }
-            let side = if index % 2 == 0 { 1.0 } else { -1.0 };
-            let tier = (index / 2) as f32;
-            let anchor = trunk(0.82 - 0.09 * tier);
-            let center = anchor
-                + GP::new(
-                    side * leaf_r * (0.85 + 0.10 * tier),
-                    -leaf_r * 0.12 * amount,
-                );
-            pads.push(Pad {
-                center,
-                rx: leaf_r * 0.78 * amount,
-                ry: leaf_r * 0.48 * amount,
-                level: 1,
-                weight: commits as f32 * amount,
-                branch: 0,
-            });
-        }
-    }
-    if small > 0.001 {
-        let leaf_r = pad_radius * (4.8 - 1.6 * smoothstep(0.0, 0.20, maturity));
-        let pair_t = 0.82;
+    let leaf_r = pad_radius * (5.6 - 2.4 * smoothstep(0.0, 0.40, maturity));
+    let pair_t = 0.82;
+    if explicit > 0.001 {
         for index in 0..6 {
             let (side, tier, size_scale, start) = match index {
                 0 => (1.0, 0.0, 1.0, 0.0),
@@ -255,7 +239,54 @@ pub(super) fn build_foliage(
             } else {
                 smoothstep(start, start + 0.10, maturity)
             };
-            let amount = small * active;
+            let amount = explicit * active;
+            if amount <= 0.02 {
+                continue;
+            }
+            let anchor = trunk(pair_t - 0.10 * tier);
+            let lr = leaf_r * size_scale;
+            let len = lr * 1.25 * amount;
+            let tip = anchor + GP::new(side * len * 0.92, -len * 0.38);
+            leaves.push(Leaf {
+                base: anchor,
+                tip,
+                width: lr * 0.30 * amount,
+                branch: 0,
+                weight: commits as f32 * amount,
+            });
+        }
+        for (cid, ch) in chains.iter().enumerate().skip(1) {
+            let tip_idx = *ch.nodes.last().unwrap();
+            let base = commit_pos[tip_idx];
+            let dir = (ch.tip_dir + GP::new(0.0, -0.35)).norm();
+            let len = leaf_r * 0.95 * explicit;
+            let tip = base + GP::new(dir.x * len, dir.y * len);
+            leaves.push(Leaf {
+                base,
+                tip,
+                width: leaf_r * 0.24 * explicit,
+                branch: cid,
+                weight: commits as f32 * explicit,
+            });
+        }
+    }
+    let pad_leaf = leaf_pad * (1.0 - explicit);
+    if pad_leaf > 0.001 {
+        for index in 0..6 {
+            let (side, tier, size_scale, start) = match index {
+                0 => (1.0, 0.0, 1.0, 0.0),
+                1 => (-1.0, 0.0, 1.0, 0.0),
+                2 => (1.0, 1.0, 0.75, 0.02),
+                3 => (-1.0, 2.0, 0.75, 0.05),
+                4 => (1.0, 3.0, 0.75, 0.12),
+                _ => (-1.0, 4.0, 0.75, 0.18),
+            };
+            let active = if index < 2 {
+                1.0
+            } else {
+                smoothstep(start, start + 0.10, maturity)
+            };
+            let amount = pad_leaf * active;
             if amount <= 0.02 {
                 continue;
             }
@@ -271,19 +302,19 @@ pub(super) fn build_foliage(
                 branch: 0,
             });
         }
-        let top_tuft = small * smoothstep(0.0, 0.10, maturity);
-        if top_tuft > 0.01 {
-            let top = trunk(0.92);
-            let r = pad_radius * (1.40 + 0.15 * maturity) * top_tuft;
-            pads.push(Pad {
-                center: GP::new(top.x, top.y - r * 0.05),
-                rx: r * 0.95,
-                ry: r * 1.0,
-                level: 1,
-                weight: commits as f32 * top_tuft,
-                branch: 0,
-            });
-        }
+    }
+    let top_tuft = leaf_pad * smoothstep(0.0, 0.10, maturity);
+    if top_tuft > 0.02 {
+        let top = trunk(0.92);
+        let r = pad_radius * (1.40 + 0.15 * maturity) * top_tuft;
+        pads.push(Pad {
+            center: GP::new(top.x, top.y - r * 0.05),
+            rx: r * 0.95,
+            ry: r * 1.0,
+            level: 1,
+            weight: commits as f32 * top_tuft,
+            branch: 0,
+        });
     }
     let apex_phase = (1.0 - sprout_phase).clamp(0.0, 1.0);
     if apex_phase > 0.02 {
@@ -362,7 +393,7 @@ pub(super) fn build_foliage(
             });
         }
     }
-    (pads, foliage_ribbons)
+    (pads, leaves, foliage_ribbons)
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {

@@ -214,6 +214,59 @@ pub fn draw_glyph_role(
     }
 }
 
+pub fn draw_leaf_shape(
+    painter: &Painter,
+    base: Pos2,
+    tip: Pos2,
+    width: f32,
+    tone: f32,
+    alpha: f32,
+    tint: [i16; 3],
+) {
+    if alpha <= 0.006 || width <= 0.4 {
+        return;
+    }
+    let axis = tip - base;
+    let len = axis.length();
+    if len < 6.0 {
+        return;
+    }
+    let dir = axis / len;
+    let normal = Vec2::new(-dir.y, dir.x);
+    let petiole = len * 0.27;
+    let blade_base = base + dir * petiole;
+    let blade_len = len - petiole;
+    let outline = tone_color(GlyphRole::Leaf, tone, alpha, tint);
+    let vein = tone_color(GlyphRole::Leaf, (tone - 0.16).max(0.0), alpha * 0.85, tint);
+    let outline_w = (width * 0.065).clamp(1.05, 1.8);
+    let vein_w = (width * 0.045).clamp(0.8, 1.3);
+    painter.line_segment([base, blade_base], Stroke::new(outline_w * 0.9, outline));
+    const STEPS: usize = 16;
+    let mut top: [Pos2; STEPS + 1] = [Pos2::ZERO; STEPS + 1];
+    let mut bottom: [Pos2; STEPS + 1] = [Pos2::ZERO; STEPS + 1];
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let profile = (std::f32::consts::PI * t.powf(0.85)).sin().powf(0.85);
+        let center = blade_base + dir * (blade_len * t);
+        let half = width * profile;
+        top[i] = center + normal * half;
+        bottom[i] = center - normal * half;
+    }
+    for i in 0..STEPS {
+        painter.line_segment([top[i], top[i + 1]], Stroke::new(outline_w, outline));
+        painter.line_segment([bottom[i], bottom[i + 1]], Stroke::new(outline_w, outline));
+    }
+    let vein_end = blade_base + dir * (blade_len * 0.90);
+    painter.line_segment([blade_base, vein_end], Stroke::new(vein_w, vein));
+    for i in 1..=3 {
+        let t = i as f32 / 4.0;
+        let at = blade_base + dir * (blade_len * (t * 0.72 + 0.10));
+        let reach = width * (0.52 - 0.12 * i as f32);
+        painter.line_segment([at, at + normal * reach], Stroke::new(vein_w * 0.8, vein));
+        painter.line_segment([at, at - normal * reach], Stroke::new(vein_w * 0.8, vein));
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Cell {
     prio: u8,

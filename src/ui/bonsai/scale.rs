@@ -151,7 +151,8 @@ mod tests {
             vec!["main".to_owned()],
             vec![0],
         );
-        assert_eq!(scene.pads.len(), 2);
+        assert_eq!(scene.leaves.len(), 2);
+        assert_eq!(scene.pads.len(), 0);
         assert_eq!(scene.ribbons.len(), 1);
         assert_eq!(scene.roots.len(), 3);
         let trunk_top = scene.ribbons[0]

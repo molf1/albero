@@ -1,5 +1,5 @@
 use super::super::geom::{GP, Rng};
-use super::{GrassBlade, Ground, Pad, Pebble, WoodRibbon};
+use super::{GrassBlade, Ground, Leaf, Pad, Pebble, WoodRibbon};
 
 pub(super) fn build_ground(seed: u64, ground_rx: f32, ground_ry: f32) -> Ground {
     let mut rng = Rng::new(seed ^ 0x900D_1234);
@@ -51,6 +51,7 @@ pub(super) fn scene_bounds(
     ribbons: &[WoodRibbon],
     roots: &[WoodRibbon],
     pads: &[Pad],
+    leaves: &[Leaf],
     ground_rx: f32,
     ground_ry: f32,
 ) -> (f32, f32, f32, f32) {
@@ -74,6 +75,11 @@ pub(super) fn scene_bounds(
     for p in pads {
         inc(p.center + GP::new(-p.rx, -p.ry), 4.0);
         inc(p.center + GP::new(p.rx, p.ry), 4.0);
+    }
+    for leaf in leaves {
+        let pad = leaf.width * 0.6 + 4.0;
+        inc(leaf.base, pad);
+        inc(leaf.tip, pad);
     }
     inc(GP::new(-ground_rx * 0.9, ground_ry * 0.3), 0.0);
     inc(GP::new(ground_rx * 0.9, ground_ry * 0.3), 0.0);

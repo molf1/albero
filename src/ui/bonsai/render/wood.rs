@@ -1,7 +1,9 @@
 use eframe::egui::{Painter, Pos2, Rect, Vec2};
 
 use super::super::geom::GP;
-use super::super::glyph::{CELL_H, CELL_W, Glyph, GlyphGrid, GlyphRole, draw_glyph_role};
+use super::super::glyph::{
+    CELL_H, CELL_W, Glyph, GlyphGrid, GlyphRole, branch_tint, draw_glyph_role, draw_leaf_shape,
+};
 use super::super::layout::Scene;
 use super::super::lod::Lod;
 use crate::ui::canvas::CanvasCamera;
@@ -22,6 +24,23 @@ pub(super) fn paint_tree<F: Fn(GP) -> Pos2>(
     let mut grid = GlyphGrid::default();
     grid.build(scene, cam_c, camera.zoom, viewport, time, lod);
     grid.draw(painter, lod, time, reduced, reveal);
+
+    for leaf in &scene.leaves {
+        let base = to_screen(leaf.base);
+        let tip = to_screen(leaf.tip);
+        if !viewport.expand(80.0).contains(base) && !viewport.expand(80.0).contains(tip) {
+            continue;
+        }
+        draw_leaf_shape(
+            painter,
+            base,
+            tip,
+            leaf.width * camera.zoom,
+            0.66,
+            0.94 * reveal,
+            branch_tint(leaf.branch),
+        );
+    }
 
     // Merge arcs (genuine Git parent edges, drawn after the tree).
     let close = lod.close_t;

@@ -63,6 +63,15 @@ pub struct Pad {
 }
 
 #[derive(Clone, PartialEq)]
+pub struct Leaf {
+    pub base: GP,
+    pub tip: GP,
+    pub width: f32,
+    pub branch: usize,
+    pub weight: f32,
+}
+
+#[derive(Clone, PartialEq)]
 pub struct WoodRibbon {
     pub pts: Vec<GP>,
     pub w0: f32,
@@ -110,6 +119,7 @@ pub struct Scene {
     pub key_commits: Vec<bool>,
     pub branch_labels: Vec<BranchLabel>,
     pub pads: Vec<Pad>,
+    pub leaves: Vec<Leaf>,
     pub ribbons: Vec<WoodRibbon>,
     pub roots: Vec<WoodRibbon>,
     pub ground: Ground,
@@ -238,7 +248,7 @@ pub fn layout_scene(scene: &mut Scene) {
 
     // Foliage pads. Large or narrow crowns get procedural boughs so every
     // repository reads as a full, tiered bonsai silhouette.
-    let (pads, foliage_ribbons) = foliage::build_foliage(
+    let (pads, leaves, foliage_ribbons) = foliage::build_foliage(
         seed,
         commits,
         &chains,
@@ -280,13 +290,21 @@ pub fn layout_scene(scene: &mut Scene) {
     let key_commits = labels::build_key_commits(scene, &chains, commits);
 
     // Bounds.
-    let (min_x, min_y, max_x, max_y) =
-        ground::scene_bounds(&commit_pos, &ribbons, &roots, &pads, ground_rx, ground_ry);
+    let (min_x, min_y, max_x, max_y) = ground::scene_bounds(
+        &commit_pos,
+        &ribbons,
+        &roots,
+        &pads,
+        &leaves,
+        ground_rx,
+        ground_ry,
+    );
 
     scene.commit_pos = commit_pos;
     scene.key_commits = key_commits;
     scene.branch_labels = branch_labels;
     scene.pads = pads;
+    scene.leaves = leaves;
     scene.ribbons = ribbons;
     scene.roots = roots;
     scene.ground = ground;
@@ -380,6 +398,7 @@ pub fn build_bonsai(
         key_commits: Vec::new(),
         branch_labels: Vec::new(),
         pads: Vec::new(),
+        leaves: Vec::new(),
         ribbons: Vec::new(),
         roots: Vec::new(),
         ground: Ground {
