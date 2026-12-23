@@ -88,6 +88,7 @@ pub(crate) fn paint(
     reveal: f32,
     time: f32,
     reduced: bool,
+    debug_positions: bool,
 ) {
     let Some(scene) = layout.bonsai.as_ref() else {
         return;
@@ -159,4 +160,13 @@ pub(crate) fn paint(
         marker_reveal,
         &mut reserved_rects,
     );
+    if debug_positions {
+        let color = with_alpha(accent(), 0.92 * marker_reveal);
+        for node in &layout.nodes {
+            let p = to_screen(GP::new(node.position.x, node.position.y));
+            if viewport.expand(4.0).contains(p) {
+                painter.circle_filled(p, 1.7, color);
+            }
+        }
+    }
 }

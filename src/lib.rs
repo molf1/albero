@@ -30,6 +30,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let mut force_backend: Option<Backend> = None;
     let mut config_path: Option<std::path::PathBuf> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
+    let mut debug_positions = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -46,6 +47,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     screenshot = Some(path.into());
                 }
             }
+            "--debug-positions" => debug_positions = true,
             _ => {
                 if let Some(path) = arg.strip_prefix("--config=") {
                     config_path = Some(path.into());
@@ -79,13 +81,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    run_window(screenshot).map_err(|err| io::Error::other(err.to_string()).into())
+    run_window(screenshot, debug_positions).map_err(|err| io::Error::other(err.to_string()).into())
 }
 
 const ICON_SIZE: u32 = 256;
 const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 
-fn run_window(screenshot: Option<std::path::PathBuf>) -> eframe::Result {
+fn run_window(screenshot: Option<std::path::PathBuf>, debug_positions: bool) -> eframe::Result {
     let cfg = config::config();
     let (width, height) = if screenshot.is_some() {
         (1280.0, 800.0)
@@ -118,7 +120,7 @@ fn run_window(screenshot: Option<std::path::PathBuf>) -> eframe::Result {
                 Some(path) => app.with_screenshot(path),
                 None => app,
             };
-            Ok(Box::new(app))
+            Ok(Box::new(app.with_debug_positions(debug_positions)))
         }),
     )
 }

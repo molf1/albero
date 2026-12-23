@@ -15,6 +15,7 @@ pub(crate) fn paint_scene(
     reveal: f32,
     motion_time: f32,
     time: f32,
+    debug_positions: bool,
 ) {
     let reveal = reveal.clamp(0.0, 1.0);
     if reveal <= 0.001 {
@@ -32,5 +33,6 @@ pub(crate) fn paint_scene(
         reveal,
         time,
         motion_time <= 0.001 || !crate::config::config().scene.motion,
+        debug_positions,
     );
 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use crate::git::{FullHistory, GraphEdgeKind, GraphNodeKind, GraphPosition};
+use crate::git::{BranchKind, FullHistory, GraphEdgeKind, GraphNodeKind, GraphPosition, Head};
+use crate::history_state::RepositoryInfo;
 
 pub(crate) const NODE_RADIUS: f32 = 8.5;
 
@@ -121,6 +122,97 @@ fn stable_hash(text: &str) -> u64 {
 }
 
 impl TreeLayout {
+    pub(crate) fn build_from_repository(
+        repository: &RepositoryInfo,
+        history: &FullHistory,
+    ) -> Self {
+        let head_sha = match &repository.head {
+            Head::Branch { commit, .. } | Head::Detached { commit } => commit.clone(),
+            Head::Unborn { .. } => String::new(),
+        };
+        let main_name = match &repository.head {
+            Head::Branch { name, .. } => name.clone(),
+            Head::Unborn { branch } => branch.clone(),
+            _ => String::new(),
+        };
+        let local_branches: Vec<_> = repository
+            .branches
+            .iter()
+            .filter(|branch| branch.kind == BranchKind::Local)
+            .collect();
+        let remote_branches: Vec<_> = repository
+            .branches
+            .iter()
+            .filter(|branch| branch.kind == BranchKind::Remote)
+            .collect();
+        let default_branch = local_branches
+            .iter()
+            .find(|branch| branch.name == "main")
+            .or_else(|| local_branches.iter().find(|branch| branch.name == "master"))
+            .or_else(|| {
+                local_branches
+                    .iter()
+                    .find(|branch| branch.name == main_name)
+            })
+            .or_else(|| local_branches.first())
+            .or_else(|| {
+                remote_branches.iter().find(|branch| {
+                    branch.name.split_once('/').map(|(_, tail)| tail) == Some("main")
+                })
+            })
+            .or_else(|| {
+                remote_branches.iter().find(|branch| {
+                    branch.name.split_once('/').map(|(_, tail)| tail) == Some("master")
+                })
+            });
+        let mut branch_pairs: Vec<(String, String)> = Vec::new();
+        if let Some(branch) = default_branch {
+            let name = branch
+                .name
+                .split_once('/')
+                .map(|(_, tail)| tail)
+                .filter(|_| branch.kind == BranchKind::Remote)
+                .unwrap_or(&branch.name)
+                .to_owned();
+            branch_pairs.push((name, branch.commit.clone()));
+        } else if !head_sha.is_empty() {
+            let name = if main_name.is_empty() {
+                "HEAD".to_owned()
+            } else {
+                main_name
+            };
+            branch_pairs.push((name, head_sha.clone()));
+        }
+        for branch in &local_branches {
+            if branch_pairs.first().map(|(name, _)| name.as_str()) != Some(branch.name.as_str()) {
+                branch_pairs.push((branch.name.clone(), branch.commit.clone()));
+            }
+        }
+        for branch in &remote_branches {
+            if branch.name.ends_with("/HEAD") {
+                continue;
+            }
+            let display = branch
+                .name
+                .split_once('/')
+                .map(|(_, tail)| tail.to_owned())
+                .unwrap_or_else(|| branch.name.clone());
+            let duplicate = branch_pairs.iter().any(|(name, commit)| {
+                commit == &branch.commit && (name == &display || name == &branch.name)
+            });
+            if duplicate {
+                continue;
+            }
+            let name = if branch_pairs.iter().any(|(name, _)| name == &display) {
+                branch.name.clone()
+            } else {
+                display
+            };
+            branch_pairs.push((name, branch.commit.clone()));
+        }
+        Self::build_from_history(history, &head_sha, &branch_pairs)
+    }
+
     pub(crate) fn build_from_history(
         history: &FullHistory,
         head_id: &str,
@@ -198,7 +290,14 @@ impl TreeLayout {
             branch_names,
             branch_tips,
         );
+        let all_positions = crate::ui::bonsai::layout::place_all::place_all(history, &scene, seed);
         let tp = |p: crate::ui::bonsai::geom::GP| TreePoint { x: p.x, y: p.y };
+        let pos_of = |i: usize| {
+            all_positions
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| scene.commit_pos.get(i).copied().unwrap_or_default())
+        };
         let node_kinds: Vec<GraphNodeKind> = parents
             .iter()
             .map(|ps| match ps.len() {
@@ -213,10 +312,10 @@ impl TreeLayout {
             .map(|i| TreeLayoutNode {
                 commit_id: ids[i].clone(),
                 subject: String::new(),
-                position: tp(scene.commit_pos[i]),
+                position: tp(pos_of(i)),
                 graph_position: graph_positions[i],
                 kind: node_kinds[i],
-                twig_anchor: tp(scene.commit_pos[i]),
+                twig_anchor: tp(pos_of(i)),
                 branch_index: scene
                     .chain_of
                     .get(i)
@@ -228,8 +327,8 @@ impl TreeLayout {
         let mut out_branches = Vec::new();
         for i in 0..n {
             for (pi, &p) in parents[i].iter().enumerate() {
-                let start = tp(scene.commit_pos[i]);
-                let end = tp(scene.commit_pos[p]);
+                let start = tp(pos_of(i));
+                let end = tp(pos_of(p));
                 let mid = TreePoint {
                     x: (start.x + end.x) * 0.5,
                     y: (start.y + end.y) * 0.5,

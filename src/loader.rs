@@ -11,6 +11,7 @@ use crate::history_state::{
     ErrorKind, HistoryPayload, LoadFailure, LoadOutcome, RepositoryInfo, WorkerRequest,
     WorkerRequestKind, WorkerResponse,
 };
+use crate::ui::tree_layout::TreeLayout;
 
 pub struct HistoryLoader {
     shared: Option<Arc<SharedState>>,
@@ -417,12 +418,14 @@ fn load_first_history(
                     return;
                 }
                 last_progress = Some(Instant::now());
+                let layout = TreeLayout::build_from_repository(&repository_info, partial);
                 let _ = sender.send(WorkerResponse {
                     generation,
                     request_id,
                     outcome: LoadOutcome::Progress(HistoryPayload {
                         repository: repository_info.clone(),
                         history: partial.clone(),
+                        layout: Some(layout),
                     }),
                 });
                 ctx.request_repaint();
@@ -430,9 +433,11 @@ fn load_first_history(
         )
         .map_err(git_step)?;
     ensure_current(shared, generation, request_id, category)?;
+    let layout = TreeLayout::build_from_repository(&repository_info, &history);
     Ok(HistoryPayload {
         repository: repository_info,
         history,
+        layout: Some(layout),
     })
 }
 

@@ -1,6 +1,6 @@
 mod bonsai;
 mod canvas;
-mod tree_layout;
+pub(crate) mod tree_layout;
 mod tree_renderer;
 
 pub use bonsai::layout::{Kind, build_bonsai};
@@ -10,8 +10,8 @@ use eframe::egui::{
 };
 
 use crate::git::{
-    BranchKind, Commit, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineKind,
-    FileChangeKind, FileDiff, Head,
+    Commit, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineKind, FileChangeKind,
+    FileDiff, Head,
 };
 use crate::history_state::{ErrorRecovery, HistoryState, LoadingState};
 
@@ -100,115 +100,22 @@ impl HistoryCache {
     fn ensure_layout(&mut self, state: &HistoryState) {
         let key = (state.generation(), state.commit_count(), 0);
         if self.layout_key != Some(key) {
-            let Some(history) = state.history() else {
-                self.layout = None;
-                self.layout_key = None;
-                return;
-            };
-            let head_sha = state
-                .repository()
-                .and_then(|repo| head_commit_id(&repo.head))
-                .unwrap_or("")
-                .to_owned();
-            let main_name = match state.repository().map(|repo| &repo.head) {
-                Some(Head::Branch { name, .. }) => name.clone(),
-                Some(Head::Unborn { branch }) => branch.clone(),
-                _ => String::new(),
-            };
-            let all_branches: Vec<_> = state
-                .repository()
-                .map(|repo| repo.branches.iter().collect())
-                .unwrap_or_default();
-            let local_branches: Vec<_> = all_branches
-                .iter()
-                .copied()
-                .filter(|branch| branch.kind == BranchKind::Local)
-                .collect();
-            let remote_branches: Vec<_> = all_branches
-                .iter()
-                .copied()
-                .filter(|branch| branch.kind == BranchKind::Remote)
-                .collect();
-            let default_branch = local_branches
-                .iter()
-                .find(|branch| branch.name == "main")
-                .or_else(|| local_branches.iter().find(|branch| branch.name == "master"))
-                .or_else(|| {
-                    local_branches
-                        .iter()
-                        .find(|branch| branch.name == main_name)
-                })
-                .or_else(|| local_branches.first())
-                .or_else(|| {
-                    remote_branches.iter().find(|branch| {
-                        branch.name.split_once('/').map(|(_, tail)| tail) == Some("main")
-                    })
-                })
-                .or_else(|| {
-                    remote_branches.iter().find(|branch| {
-                        branch.name.split_once('/').map(|(_, tail)| tail) == Some("master")
-                    })
-                });
-            let mut branch_pairs: Vec<(String, String)> = Vec::new();
-            if let Some(branch) = default_branch {
-                let name = branch
-                    .name
-                    .split_once('/')
-                    .map(|(_, tail)| tail)
-                    .filter(|_| branch.kind == BranchKind::Remote)
-                    .unwrap_or(&branch.name)
-                    .to_owned();
-                branch_pairs.push((name, branch.commit.clone()));
-            } else if !head_sha.is_empty() {
-                let name = if main_name.is_empty() {
-                    "HEAD".to_owned()
-                } else {
-                    main_name.clone()
-                };
-                branch_pairs.push((name, head_sha.clone()));
-            }
-            for branch in &local_branches {
-                if branch_pairs.first().map(|(name, _)| name.as_str()) != Some(branch.name.as_str())
+            let layout = state.layout().cloned().or_else(|| {
+                let history = state.history()?;
+                let repository = state.repository()?;
+                Some(TreeLayout::build_from_repository(repository, history))
+            });
+            self.layout = layout;
+            self.layout_key = self.layout.as_ref().map(|_| key);
+            if self.layout.is_some() {
+                #[cfg(test)]
                 {
-                    branch_pairs.push((branch.name.clone(), branch.commit.clone()));
+                    self.layout_builds += 1;
                 }
-            }
-            for branch in &remote_branches {
-                if branch.name.ends_with("/HEAD") {
-                    continue;
-                }
-                let display = branch
-                    .name
-                    .split_once('/')
-                    .map(|(_, tail)| tail.to_owned())
-                    .unwrap_or_else(|| branch.name.clone());
-                let duplicate = branch_pairs.iter().any(|(name, commit)| {
-                    commit == &branch.commit && (name == &display || name == &branch.name)
-                });
-                if duplicate {
-                    continue;
-                }
-                let name = if branch_pairs.iter().any(|(name, _)| name == &display) {
-                    branch.name.clone()
-                } else {
-                    display
-                };
-                branch_pairs.push((name, branch.commit.clone()));
-            }
-            self.layout = Some(TreeLayout::build_from_history(
-                history,
-                &head_sha,
-                &branch_pairs,
-            ));
-            self.layout_key = Some(key);
-            #[cfg(test)]
-            {
-                self.layout_builds += 1;
             }
         }
     }
 }
-
 pub fn apply_theme(ctx: &egui::Context) {
     let theme = crate::config::theme();
     let mut visuals = if theme.is_light() {
@@ -252,6 +159,7 @@ pub(crate) fn render(
     state: &mut HistoryState,
     cache: &mut HistoryCache,
     window_chrome: bool,
+    debug_positions: bool,
 ) -> Vec<UiAction> {
     let mut actions = Vec::new();
     if state.repository().is_none() {
@@ -266,7 +174,14 @@ pub(crate) fn render(
         loading_or_empty(ui, state);
         return actions;
     }
-    canvas_screen(ui, state, cache, &mut actions, window_chrome);
+    canvas_screen(
+        ui,
+        state,
+        cache,
+        &mut actions,
+        window_chrome,
+        debug_positions,
+    );
     actions
 }
 
@@ -438,6 +353,7 @@ fn canvas_screen(
     cache: &mut HistoryCache,
     actions: &mut Vec<UiAction>,
     window_chrome: bool,
+    debug_positions: bool,
 ) {
     let viewport = ui.available_rect_before_wrap();
     let ctx = ui.ctx().clone();
@@ -683,6 +599,7 @@ fn canvas_screen(
         reveal,
         motion,
         time,
+        debug_positions,
     );
 }
 
@@ -2098,6 +2015,8 @@ mod tests {
                 branches: Vec::new(),
             },
             history,
+
+            layout: None,
         };
         state.apply_response(WorkerResponse {
             generation: request.generation,

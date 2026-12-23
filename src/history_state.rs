@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::git::{
     Branch, Commit, CommitChanges, CompactCommit, DiffComparison, FileDiff, FullHistory, Head,
 };
+use crate::ui::tree_layout::TreeLayout;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryInfo {
@@ -23,10 +24,11 @@ impl RepositoryInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HistoryPayload {
     pub repository: RepositoryInfo,
     pub history: FullHistory,
+    pub layout: Option<TreeLayout>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub struct LoadFailure {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LoadOutcome {
     First(Result<HistoryPayload, LoadFailure>),
     Progress(HistoryPayload),
@@ -73,7 +75,7 @@ pub struct WorkerRequest {
     pub kind: WorkerRequestKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkerResponse {
     pub generation: u64,
     pub request_id: u64,
@@ -123,6 +125,7 @@ struct FirstLoadPlan {
 pub struct HistoryState {
     repository: Option<RepositoryInfo>,
     history: Option<FullHistory>,
+    layout: Option<TreeLayout>,
     selected_commit_id: Option<String>,
     selected_commit: Option<Commit>,
     selected_parent_count: usize,
@@ -156,6 +159,7 @@ impl HistoryState {
         Self {
             repository: None,
             history: None,
+            layout: None,
             selected_commit_id: None,
             selected_commit: None,
             selected_parent_count: 0,
@@ -189,6 +193,10 @@ impl HistoryState {
 
     pub fn history(&self) -> Option<&FullHistory> {
         self.history.as_ref()
+    }
+
+    pub fn layout(&self) -> Option<&TreeLayout> {
+        self.layout.as_ref()
     }
 
     pub fn selected_commit_id(&self) -> Option<&str> {
@@ -574,6 +582,7 @@ impl HistoryState {
 
     fn reset_history(&mut self) {
         self.history = None;
+        self.layout = None;
         self.selected_commit_id = None;
         self.selected_commit = None;
         self.selected_parent_count = 0;
@@ -621,6 +630,7 @@ impl HistoryState {
             .or(fallback);
         self.repository = Some(payload.repository);
         self.history = Some(payload.history);
+        self.layout = payload.layout;
         self.error = None;
         self.select_after_history_update(selected);
     }
@@ -659,6 +669,7 @@ impl HistoryState {
             .or(fallback);
         self.repository = Some(payload.repository);
         self.history = Some(payload.history);
+        self.layout = payload.layout;
         self.error = None;
         self.notice = notice;
         self.select_after_history_update(selected);
@@ -814,6 +825,8 @@ mod tests {
                 vec![commit(1, 0, 2), commit(2, 2, 0), commit(3, 2, 0)],
                 vec![1, 2],
             ),
+
+            layout: None,
         };
         state.apply_response(first_response(&request, payload));
         state
@@ -866,6 +879,8 @@ mod tests {
         let payload = HistoryPayload {
             repository: repository_info(&head),
             history: history(vec![commit(1, 0, 1)], vec![]),
+
+            layout: None,
         };
         state.apply_response(WorkerResponse {
             generation: request.generation,
@@ -879,6 +894,8 @@ mod tests {
         let final_payload = HistoryPayload {
             repository: repository_info(&head),
             history: history(vec![commit(1, 0, 1), commit(2, 1, 0)], vec![1]),
+
+            layout: None,
         };
         state.apply_response(first_response(&request, final_payload));
         assert_eq!(state.loading(), LoadingState::Idle);
@@ -964,6 +981,8 @@ mod tests {
                 branches: Vec::new(),
             },
             history: history(Vec::new(), Vec::new()),
+
+            layout: None,
         };
         state.apply_response(first_response(&request, payload));
         assert_eq!(state.loading(), LoadingState::Idle);
@@ -1056,6 +1075,8 @@ mod tests {
             HistoryPayload {
                 repository: repository_info(&head_a),
                 history: history(vec![commit(1, 0, 0)], vec![]),
+
+                layout: None,
             },
         );
         state.apply_response(response_a.clone());
@@ -1078,6 +1099,8 @@ mod tests {
             HistoryPayload {
                 repository: info_b,
                 history: history(vec![commit(2, 0, 0)], vec![]),
+
+                layout: None,
             },
         ));
         assert_eq!(state.repository().unwrap().input_path, "repo-b");
@@ -1248,6 +1271,8 @@ mod tests {
                 branches: Vec::new(),
             },
             history: history(Vec::new(), Vec::new()),
+
+            layout: None,
         };
         state.apply_response(first_response(&request, payload));
         assert_eq!(state.loading(), LoadingState::Idle);
@@ -1288,6 +1313,8 @@ mod tests {
             HistoryPayload {
                 repository: repository_info(&head),
                 history: history(vec![commit(1, 0, 1), commit(2, 1, 0)], vec![1]),
+
+                layout: None,
             },
         ));
         assert_eq!(state.loading(), LoadingState::Idle);

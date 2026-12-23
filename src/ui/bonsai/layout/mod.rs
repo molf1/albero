@@ -2,6 +2,7 @@ mod chains;
 mod foliage;
 mod ground;
 mod labels;
+pub(crate) mod place_all;
 mod ribbons;
 mod roots;
 mod trunk;

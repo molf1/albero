@@ -17,6 +17,7 @@ pub struct AlberoApp {
     window_chrome: bool,
     title_dragging: bool,
     screenshot: Option<ScreenshotState>,
+    debug_positions: bool,
 }
 
 struct ScreenshotState {
@@ -76,6 +77,7 @@ impl AlberoApp {
             window_chrome,
             title_dragging: false,
             screenshot: None,
+            debug_positions: false,
         }
     }
 
@@ -88,6 +90,11 @@ impl AlberoApp {
         self
     }
 
+    pub fn with_debug_positions(mut self, enabled: bool) -> Self {
+        self.debug_positions = enabled;
+        self
+    }
+
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         self.drain_responses();
         self.sync_inspector_requests();
@@ -97,7 +104,13 @@ impl AlberoApp {
             .frame(egui::Frame::NONE.fill(ui::background()))
             .show(ui, |ui| {
                 viewport = ui.available_rect_before_wrap();
-                actions = ui::render(ui, &mut self.state, &mut self.cache, self.window_chrome);
+                actions = ui::render(
+                    ui,
+                    &mut self.state,
+                    &mut self.cache,
+                    self.window_chrome,
+                    self.debug_positions,
+                );
             });
         let had_actions = !actions.is_empty();
         self.apply_actions(actions);
