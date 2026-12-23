@@ -220,11 +220,16 @@ pub(super) fn build_layer(
         let count = agg.count.max(1);
         let density = 1.0 - (-((count as f32 - 1.0).max(0.0)) * 0.45).exp();
         let bright = 0.64 + 0.36 * density;
-        let color = mix_color(base, th().text, 0.20 * density);
-        let alpha0 = (0.80 + 0.16 * (1.0 - age) + if is_head { 0.04 } else { 0.0 })
+        let is_branch = node.branch_index != 0;
+        let mut color = mix_color(base, th().text, 0.20 * density);
+        let mut alpha0 = (0.80 + 0.16 * (1.0 - age) + if is_head { 0.04 } else { 0.0 })
             * marker_reveal
             * bright
             * lod.appear;
+        if is_branch {
+            color = mix_color(color, th().text, 0.24);
+            alpha0 = (alpha0 * 1.20).clamp(0.0, 1.0);
+        }
         if lod.dot > 0.01 {
             let r = (1.12 + 0.24 * (count as f32).ln_1p()) * if is_head { 1.25 } else { 1.0 };
             let dot_base = if is_head {
@@ -405,8 +410,13 @@ pub(super) fn paint_labels(
         let hovered = hovered_id == Some(id);
         let count = cell.agg.count.max(1);
         let density = 1.0 - (-((count as f32 - 1.0).max(0.0)) * 0.45).exp();
-        let alpha = (base_alpha * layer.lod.appear * layer.marker_reveal * (0.72 + 0.28 * density))
-            .clamp(0.0, 1.0);
+        let is_branch = node.branch_index != 0;
+        let alpha = (base_alpha
+            * layer.lod.appear
+            * layer.marker_reveal
+            * (0.72 + 0.28 * density)
+            * if is_branch { 1.18 } else { 1.0 })
+        .clamp(0.0, 1.0);
         let color = if selected {
             with_alpha(ink(), alpha)
         } else if head {
@@ -414,9 +424,19 @@ pub(super) fn paint_labels(
         } else if hovered {
             with_alpha(text(), alpha)
         } else if subject_mode {
-            with_alpha(mix_color(text(), th().secondary(), 0.35), alpha * 0.92)
+            with_alpha(
+                mix_color(
+                    text(),
+                    th().secondary(),
+                    if is_branch { 0.18 } else { 0.35 },
+                ),
+                alpha * 0.92,
+            )
         } else {
-            with_alpha(mix_color(th().muted, text(), 0.55), alpha * 0.95)
+            with_alpha(
+                mix_color(th().muted, text(), if is_branch { 0.78 } else { 0.55 }),
+                alpha * 0.95,
+            )
         };
         let font_size = if subject_mode { 9.4 } else { 9.0 };
         let galley = painter.layout_no_wrap(label_text, FontId::monospace(font_size), color);

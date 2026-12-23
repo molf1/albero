@@ -374,6 +374,59 @@ pub fn layout_scene(scene: &mut Scene) {
     scene.merge_edges = merge_edges;
 }
 
+pub(crate) fn commit_branch_indices(scene: &Scene) -> Vec<usize> {
+    let n = scene.dag.commits.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let full = chains::decompose(&scene.dag);
+    let mut node_chain = vec![0usize; n];
+    for (cid, chain) in full.iter().enumerate() {
+        for &node in &chain.nodes {
+            if node < n {
+                node_chain[node] = cid;
+            }
+        }
+    }
+    let mut chain_branch = vec![usize::MAX; full.len()];
+    for (bi, branch) in scene.dag.branches.iter().enumerate() {
+        if branch.tip < n {
+            let cid = node_chain[branch.tip];
+            if chain_branch[cid] == usize::MAX {
+                chain_branch[cid] = bi;
+            }
+        }
+    }
+    for cid in 0..full.len() {
+        let mut cur = cid;
+        for _ in 0..=full.len() {
+            if chain_branch[cur] != usize::MAX {
+                break;
+            }
+            if let Some(parent) = full[cur].parent {
+                cur = parent;
+            } else {
+                chain_branch[cur] = 0;
+                break;
+            }
+        }
+        if chain_branch[cur] == usize::MAX {
+            chain_branch[cur] = 0;
+        }
+        let branch = chain_branch[cur];
+        if chain_branch[cid] == usize::MAX {
+            chain_branch[cid] = branch;
+        }
+    }
+    node_chain
+        .into_iter()
+        .map(|cid| {
+            let branch = chain_branch[cid];
+            if branch == usize::MAX { 0 } else { branch }
+        })
+        .collect()
+}
+
 /// Builds the approved glyph bonsai layout for an arbitrary Git commit DAG.
 pub fn build_bonsai(
     seed: u64,

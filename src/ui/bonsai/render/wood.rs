@@ -144,14 +144,6 @@ pub(super) fn build_legacy_tree_mesh(
     shapes.tessellate(ctx, viewport, ppp)
 }
 
-fn ribbon_point(t: f32, len: usize) -> f32 {
-    if len <= 1 {
-        0.0
-    } else {
-        (t / (len - 1) as f32).clamp(0.0, 1.0)
-    }
-}
-
 fn add_ribbon_silhouette(
     mesh: &mut MeshBuilder,
     ribbon: &WoodRibbon,
@@ -164,7 +156,6 @@ fn add_ribbon_silhouette(
     if pts.len() < 2 {
         return;
     }
-    let zoom = camera.zoom;
     let screen: Vec<Pos2> = pts
         .iter()
         .map(|&p| {
@@ -174,63 +165,14 @@ fn add_ribbon_silhouette(
             )
         })
         .collect();
-    let n = pts.len();
-    let mut normals: Vec<Vec2> = Vec::with_capacity(n);
-    for i in 0..n {
-        let prev = if i > 0 {
-            (screen[i] - screen[i - 1]).normalized()
-        } else {
-            (screen[1] - screen[0]).normalized()
-        };
-        let next = if i + 1 < n {
-            (screen[i + 1] - screen[i]).normalized()
-        } else {
-            (screen[n - 1] - screen[n - 2]).normalized()
-        };
-        let tangent = if i == 0 {
-            next
-        } else if i + 1 == n {
-            prev
-        } else {
-            (prev + next).normalized()
-        };
-        normals.push(Vec2::new(-tangent.y, tangent.x));
-    }
-    let half_width = |i: usize| -> f32 {
-        let t = ribbon_point(i as f32, n);
-        let world_w = ribbon.w1 + (ribbon.w0 - ribbon.w1) * (1.0 - t).max(0.0).powf(ribbon.taper);
-        (world_w * zoom * 0.5).max(0.5)
-    };
-    let mut left: Vec<Pos2> = Vec::with_capacity(n);
-    let mut right: Vec<Pos2> = Vec::with_capacity(n);
-    for i in 0..n {
-        let half = half_width(i);
-        left.push(screen[i] + normals[i] * half);
-        right.push(screen[i] - normals[i] * half);
-    }
-    let color = with_alpha(color, alpha);
     let view = viewport.expand(4.0);
-    for i in 0..n - 1 {
-        let min_x = left[i]
-            .x
-            .min(left[i + 1].x)
-            .min(right[i].x)
-            .min(right[i + 1].x);
-        let max_x = left[i]
-            .x
-            .max(left[i + 1].x)
-            .max(right[i].x)
-            .max(right[i + 1].x);
-        let min_y = left[i]
-            .y
-            .min(left[i + 1].y)
-            .min(right[i].y)
-            .min(right[i + 1].y);
-        let max_y = left[i]
-            .y
-            .max(left[i + 1].y)
-            .max(right[i].y)
-            .max(right[i + 1].y);
+    let color = with_alpha(color, alpha);
+    for pair in screen.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let min_x = a.x.min(b.x);
+        let max_x = a.x.max(b.x);
+        let min_y = a.y.min(b.y);
+        let max_y = a.y.max(b.y);
         if max_x < view.left()
             || min_x > view.right()
             || max_y < view.top()
@@ -238,11 +180,7 @@ fn add_ribbon_silhouette(
         {
             continue;
         }
-        let a = left[i];
-        let b = left[i + 1];
-        let c = right[i + 1];
-        let d = right[i];
-        mesh.add_quad(a, b, c, d, color);
+        mesh.line_segment([a, b], eframe::egui::Stroke::new(1.1, color));
     }
 }
 
@@ -258,7 +196,7 @@ pub(super) fn build_silhouette_mesh(
     }
     let theme = crate::config::theme();
     let crown_color = crate::config::mix(theme.leaf_dark, theme.leaf_light, 0.45);
-    let crown_alpha = alpha * 0.6;
+    let crown_alpha = alpha * 0.55;
     let view = viewport.expand(4.0);
     for pad in &scene.pads {
         let center = camera.world_to_screen(
@@ -277,12 +215,14 @@ pub(super) fn build_silhouette_mesh(
         if !view.intersects(bounds) {
             continue;
         }
-        let mut points = Vec::with_capacity(48);
-        for i in 0..48 {
+        let color = with_alpha(crown_color, crown_alpha);
+        let mut prev = Pos2::new(center.x + rx, center.y);
+        for i in 1..=48 {
             let a = i as f32 / 48.0 * std::f32::consts::TAU;
-            points.push(Pos2::new(center.x + a.cos() * rx, center.y + a.sin() * ry));
+            let next = Pos2::new(center.x + a.cos() * rx, center.y + a.sin() * ry);
+            mesh.line_segment([prev, next], eframe::egui::Stroke::new(0.9, color));
+            prev = next;
         }
-        mesh.convex_polygon(&points, with_alpha(crown_color, crown_alpha));
     }
     let color = crate::config::mix(theme.wood_dark, theme.wood_light, 0.40);
     for ribbon in scene.ribbons.iter().chain(scene.roots.iter()) {

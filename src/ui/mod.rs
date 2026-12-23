@@ -1,5 +1,6 @@
 mod bonsai;
 mod canvas;
+mod minimap;
 pub(crate) mod tree_layout;
 mod tree_renderer;
 
@@ -571,12 +572,20 @@ fn canvas_screen(
         cache.canvas.camera.zoom,
         status_in,
     );
-    let mut overlays = Vec::with_capacity(5);
+    let minimap_rect = {
+        let rel_zoom = cache.canvas.camera.zoom / cache.canvas.initial_zoom().max(1e-6);
+        minimap::should_show(rel_zoom)
+            .then(|| minimap::layout_rect(viewport, inspector_rect, status_rect))
+    };
+    let mut overlays = Vec::with_capacity(6);
     overlays.push(hud_rect);
     if let Some(rect) = banner_rect {
         overlays.push(rect);
     }
     overlays.push(status_rect);
+    if let Some(rect) = minimap_rect {
+        overlays.push(rect);
+    }
     if let Some((panel, diff)) = inspector_rects {
         overlays.push(panel);
         overlays.push(diff);
@@ -635,9 +644,12 @@ fn canvas_screen(
             }
         }
     }
+    let pointer_on_minimap = pointer_pos
+        .zip(minimap_rect)
+        .is_some_and(|(pos, rect)| rect.contains(pos));
     if response.dragged() {
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-    } else if hovered_id.is_some() && !pointer_in_overlay {
+    } else if pointer_on_minimap || (hovered_id.is_some() && !pointer_in_overlay) {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
@@ -645,47 +657,59 @@ fn canvas_screen(
         && (response.double_clicked() || response.clicked())
         && let Some(pointer) = response.interact_pointer_pos().or(pointer_pos)
     {
-        let double_clicked = response.double_clicked();
-        let hit = if pointer_overlay(pointer, &overlays) {
-            None
-        } else {
-            hit_test_commit(
-                layout,
-                spatial,
-                &cache.render,
-                &cache.canvas.camera,
-                canvas_rect,
-                pointer,
-            )
-        };
-        match (double_clicked, hit) {
-            (_, Some(commit_id)) if double_clicked => {
-                cache.inspector_revealed = true;
-                cache.pending_clear_selection = false;
-                let target = layout.node(&commit_id).map(|node| node.position);
-                if state.select_commit(&commit_id) {
-                    ctx.request_repaint();
-                }
-                if let Some(position) = target {
-                    let zoom = cache.canvas.camera.zoom.max(0.85);
-                    cache
-                        .canvas
-                        .focus_on(position, zoom, motion_time(&ctx, 0.38));
-                    ctx.request_repaint();
-                }
-            }
-            (_, Some(commit_id)) => {
-                cache.inspector_revealed = true;
-                cache.pending_clear_selection = false;
-                if state.select_commit(&commit_id) {
-                    ctx.request_repaint();
-                }
-            }
-            (true, None) => {}
-            (false, None) => {
-                cache.inspector_revealed = false;
-                cache.pending_clear_selection = state.selected_commit_id().is_some();
+        if let Some(rect) = minimap_rect
+            && rect.contains(pointer)
+        {
+            if let Some(scene) = layout.bonsai.as_ref()
+                && let Some(world) = minimap::click_to_world(scene, rect, pointer)
+            {
+                let zoom = cache.canvas.camera.zoom;
+                cache.canvas.focus_on(world, zoom, motion_time(&ctx, 0.18));
                 ctx.request_repaint();
+            }
+        } else {
+            let double_clicked = response.double_clicked();
+            let hit = if pointer_overlay(pointer, &overlays) {
+                None
+            } else {
+                hit_test_commit(
+                    layout,
+                    spatial,
+                    &cache.render,
+                    &cache.canvas.camera,
+                    canvas_rect,
+                    pointer,
+                )
+            };
+            match (double_clicked, hit) {
+                (_, Some(commit_id)) if double_clicked => {
+                    cache.inspector_revealed = true;
+                    cache.pending_clear_selection = false;
+                    let target = layout.node(&commit_id).map(|node| node.position);
+                    if state.select_commit(&commit_id) {
+                        ctx.request_repaint();
+                    }
+                    if let Some(position) = target {
+                        let zoom = cache.canvas.camera.zoom.max(0.85);
+                        cache
+                            .canvas
+                            .focus_on(position, zoom, motion_time(&ctx, 0.38));
+                        ctx.request_repaint();
+                    }
+                }
+                (_, Some(commit_id)) => {
+                    cache.inspector_revealed = true;
+                    cache.pending_clear_selection = false;
+                    if state.select_commit(&commit_id) {
+                        ctx.request_repaint();
+                    }
+                }
+                (true, None) => {}
+                (false, None) => {
+                    cache.inspector_revealed = false;
+                    cache.pending_clear_selection = state.selected_commit_id().is_some();
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -729,6 +753,18 @@ fn canvas_screen(
         time,
         debug_point_px,
     );
+    if let Some(rect) = minimap_rect
+        && let Some(scene) = layout.bonsai.as_ref()
+    {
+        let minimap_painter = ui.painter().with_clip_rect(canvas_rect);
+        minimap::paint(
+            &minimap_painter,
+            scene,
+            &cache.canvas.camera,
+            canvas_rect,
+            rect,
+        );
+    }
 }
 
 pub(crate) fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {

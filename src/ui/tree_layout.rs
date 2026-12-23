@@ -331,6 +331,7 @@ impl TreeLayout {
             .collect();
         let graph_positions: Vec<GraphPosition> =
             (0..n).map(|row| GraphPosition { row, lane: 0 }).collect();
+        let commit_branches = crate::ui::bonsai::layout::commit_branch_indices(&scene);
         let nodes: Vec<TreeLayoutNode> = (0..n)
             .map(|i| TreeLayoutNode {
                 commit_id: ids[i].clone(),
@@ -339,12 +340,7 @@ impl TreeLayout {
                 graph_position: graph_positions[i],
                 kind: node_kinds[i],
                 twig_anchor: tp(pos_of(i)),
-                branch_index: scene
-                    .chain_of
-                    .get(i)
-                    .copied()
-                    .filter(|&cid| cid < scene.chain_nodes.len())
-                    .unwrap_or(0),
+                branch_index: commit_branches.get(i).copied().unwrap_or(0),
             })
             .collect();
         let mut out_branches = Vec::new();
