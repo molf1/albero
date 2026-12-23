@@ -85,13 +85,18 @@ fn clamp_point(p: GP, bounds: (f32, f32, f32, f32)) -> GP {
 }
 
 #[derive(Clone, Copy)]
+struct PadEllipse {
+    center: GP,
+    rx: f32,
+    ry: f32,
+}
+
+#[derive(Clone)]
 struct Crown {
     fork: GP,
     center: GP,
     dir: GP,
-    perp: GP,
-    half_u: f32,
-    half_v: f32,
+    pads: Vec<PadEllipse>,
 }
 
 fn crown_for(skeleton: &Scene, cid: usize, fallback_radius: f32) -> Crown {
@@ -120,68 +125,167 @@ fn crown_for(skeleton: &Scene, cid: usize, fallback_radius: f32) -> Crown {
         && let Some(&last) = nodes.last()
         && let Some(&p) = skeleton.commit_pos.get(last)
     {
-        let c = p;
-        (GP::new(0.0, -1.0), p, c)
+        (GP::new(0.0, -1.0), p, p)
     } else {
         let c = GP::new((min_x + max_x) * 0.5, min_y + height * 0.3);
         (GP::new(0.0, -1.0), c, c)
     };
-    let mut bbox: Option<(f32, f32, f32, f32)> = None;
+    let mut pads: Vec<PadEllipse> = Vec::new();
     for pad in &skeleton.pads {
-        if pad.branch != cid {
-            continue;
+        if pad.branch == cid && pad.rx > 0.0 && pad.ry > 0.0 {
+            pads.push(PadEllipse {
+                center: pad.center,
+                rx: pad.rx,
+                ry: pad.ry,
+            });
         }
-        let x0 = pad.center.x - pad.rx;
-        let y0 = pad.center.y - pad.ry;
-        let x1 = pad.center.x + pad.rx;
-        let y1 = pad.center.y + pad.ry;
-        bbox = Some(match bbox {
-            Some((ax0, ay0, ax1, ay1)) => (ax0.min(x0), ay0.min(y0), ax1.max(x1), ay1.max(y1)),
-            None => (x0, y0, x1, y1),
-        });
     }
-    let (center, bx0, by0, bx1, by1) = match bbox {
-        Some((x0, y0, x1, y1)) => (GP::new((x0 + x1) * 0.5, (y0 + y1) * 0.5), x0, y0, x1, y1),
-        None => {
-            let c = if cid == 0 {
-                GP::new((min_x + max_x) * 0.5, min_y + height * 0.34)
-            } else {
-                tip
-            };
-            let rx = if cid == 0 {
-                width * 0.22
-            } else {
-                fallback_radius
-            };
-            let ry = if cid == 0 {
-                height * 0.14
-            } else {
-                fallback_radius
-            };
-            (c, c.x - rx, c.y - ry, c.x + rx, c.y + ry)
+    if pads.is_empty() {
+        let (c, rx, ry) = if cid == 0 {
+            let rx = width * 0.22;
+            let ry = height * 0.14;
+            (
+                GP::new((min_x + max_x) * 0.5, min_y + height * 0.34),
+                rx,
+                ry,
+            )
+        } else {
+            (tip, fallback_radius, fallback_radius)
+        };
+        let max_y = -ry - 1.0;
+        let center = GP::new(c.x, c.y.min(max_y));
+        pads.push(PadEllipse { center, rx, ry });
+    }
+    let center = {
+        let mut sx = 0.0f32;
+        let mut sy = 0.0f32;
+        let mut area = 0.0f32;
+        for pad in &pads {
+            let a = pad.rx * pad.ry;
+            sx += pad.center.x * a;
+            sy += pad.center.y * a;
+            area += a;
         }
-    };
-    let perp = dir.perp();
-    let mut half_u = 0.0f32;
-    let mut half_v = 0.0f32;
-    for (x, y) in [(bx0, by0), (bx0, by1), (bx1, by0), (bx1, by1)] {
-        let d = GP::new(x, y) - center;
-        half_u = half_u.max((d.x * dir.x + d.y * dir.y).abs());
-        half_v = half_v.max((d.x * perp.x + d.y * perp.y).abs());
-    }
-    let min_radius = if cid == 0 {
-        (width.min(height) * 0.05).max(4.0)
-    } else {
-        fallback_radius.max(4.0)
+        if area > 1e-5 {
+            GP::new(sx / area, sy / area)
+        } else {
+            pads[0].center
+        }
     };
     Crown {
         fork,
         center,
         dir,
-        perp,
-        half_u: half_u.max(min_radius),
-        half_v: half_v.max(min_radius),
+        pads,
     }
+}
+
+fn keep_in_pad_above_ground(p: GP, pad: PadEllipse) -> GP {
+    if p.y <= -0.5 {
+        return p;
+    }
+    let y = -0.5f32.min(pad.center.y + pad.ry);
+    let dy = ((y - pad.center.y) / pad.ry.max(1.0)).clamp(-0.99, 0.99);
+    let span = pad.rx * (1.0 - dy * dy).max(0.0).sqrt() * 0.95;
+    let x = (p.x - pad.center.x).clamp(-span, span) + pad.center.x;
+    GP::new(x, y)
+}
+
+fn pick_pad_by_area(pads: &[PadEllipse], total_area: f32, pick: f32) -> &PadEllipse {
+    let mut remaining = pick.clamp(0.0, total_area * 0.999_999);
+    for (idx, pad) in pads.iter().enumerate() {
+        if idx + 1 == pads.len() {
+            return pad;
+        }
+        let area = pad.rx * pad.ry;
+        if remaining <= area {
+            return pad;
+        }
+        remaining -= area;
+    }
+    pads.last().unwrap()
+}
+
+fn point_in_pad_uniform(pad: PadEllipse, seed: u64, key: u64) -> GP {
+    let r = hash_key(seed, key, 8401).sqrt();
+    let theta = hash_key(seed, key, 8402) * std::f32::consts::TAU;
+    let p = pad.center + GP::new(pad.rx * r * theta.cos(), pad.ry * r * theta.sin());
+    keep_in_pad_above_ground(p, pad)
+}
+
+fn point_in_pad_axial(
+    pads: &[PadEllipse],
+    total_area: f32,
+    dir: GP,
+    t: f32,
+    seed: u64,
+    key: u64,
+) -> GP {
+    let perp = dir.perp();
+    let mut min_u = f32::INFINITY;
+    let mut max_u = f32::NEG_INFINITY;
+    for pad in pads {
+        let cu = pad.center.x * dir.x + pad.center.y * dir.y;
+        let ru = ((pad.rx * dir.x).powi(2) + (pad.ry * dir.y).powi(2)).sqrt();
+        min_u = min_u.min(cu - ru);
+        max_u = max_u.max(cu + ru);
+    }
+    if !min_u.is_finite() || !max_u.is_finite() || max_u - min_u < 1e-4 {
+        return point_in_pad_uniform(pads[0], seed, key);
+    }
+    let target_u = min_u + (max_u - min_u) * t.clamp(0.0, 1.0);
+    let mut pick = hash_key(seed, key, 8403) * total_area;
+    let mut chosen = pads[0];
+    let mut found = false;
+    for pad in pads {
+        let cu = pad.center.x * dir.x + pad.center.y * dir.y;
+        let ru = ((pad.rx * dir.x).powi(2) + (pad.ry * dir.y).powi(2)).sqrt();
+        if target_u >= cu - ru && target_u <= cu + ru {
+            let area = pad.rx * pad.ry;
+            if pick <= area {
+                chosen = *pad;
+                found = true;
+                break;
+            }
+            pick -= area;
+        }
+    }
+    if !found {
+        let mut best = (f32::INFINITY, pads[0]);
+        for pad in pads {
+            let cu = pad.center.x * dir.x + pad.center.y * dir.y;
+            let ru = ((pad.rx * dir.x).powi(2) + (pad.ry * dir.y).powi(2)).sqrt();
+            let dist = if target_u < cu - ru {
+                cu - ru - target_u
+            } else if target_u > cu + ru {
+                target_u - (cu + ru)
+            } else {
+                0.0
+            };
+            if dist < best.0 {
+                best = (dist, *pad);
+            }
+        }
+        chosen = best.1;
+    }
+    let cu = chosen.center.x * dir.x + chosen.center.y * dir.y;
+    let ru = ((chosen.rx * dir.x).powi(2) + (chosen.ry * dir.y).powi(2)).sqrt();
+    let target_u = target_u.clamp(cu - ru * 0.96, cu + ru * 0.96);
+    let dx = dir * (target_u - cu);
+    let rx = chosen.rx.max(1.0);
+    let ry = chosen.ry.max(1.0);
+    let a = (perp.x * perp.x) / (rx * rx) + (perp.y * perp.y) / (ry * ry);
+    let b = 2.0 * (dx.x * perp.x / (rx * rx) + dx.y * perp.y / (ry * ry));
+    let c = (dx.x * dx.x) / (rx * rx) + (dx.y * dx.y) / (ry * ry) - 1.0;
+    let disc = (b * b - 4.0 * a * c).max(0.0);
+    let root = disc.sqrt();
+    let denom = 2.0 * a.max(1e-6);
+    let w_lo = (-b - root) / denom;
+    let w_hi = (-b + root) / denom;
+    let mid = (w_lo + w_hi) * 0.5;
+    let half = (w_hi - w_lo) * 0.5 * 0.92;
+    let lateral = mid + (hash_key(seed, key, 8200) * 2.0 - 1.0) * half;
+    keep_in_pad_above_ground(chosen.center + dx + perp * lateral, chosen)
 }
 
 fn nearest_branch(anchor: GP, crowns: &[Crown]) -> usize {
@@ -393,9 +497,11 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
             }
         };
         chain_branch[ci] = Some(target);
-        let crown = crowns[target];
+        let crown = crowns[target].clone();
         let own_branch = skel_cid.is_some();
         let len = ch.nodes.len().max(1);
+        let total_area: f32 = crown.pads.iter().map(|p| p.rx * p.ry).sum();
+        let ground_bounds = (min_x, min_y, max_x, max_y.min(-0.5));
         for (k, &node) in ch.nodes.iter().enumerate() {
             if node >= n {
                 continue;
@@ -407,23 +513,19 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
                 } else {
                     k as f32 / (len - 1) as f32
                 };
-                let u = -0.85 + 1.7 * t;
-                let lateral = (hash_key(seed, key, 8200) - 0.5) * 2.0;
-                let width = (1.0 - u * u).max(0.0).sqrt();
-                let v = lateral * width * 0.92;
-                crown.center + crown.dir * (u * crown.half_u) + crown.perp * (v * crown.half_v)
+                point_in_pad_axial(&crown.pads, total_area, crown.dir, t, seed, key)
             } else {
-                let r = hash_key(seed, key, 8300).sqrt();
-                let theta = hash_key(seed, key, 8301) * std::f32::consts::TAU;
-                let u = r * theta.cos();
-                let v = r * theta.sin();
-                crown.center + crown.dir * (u * crown.half_u) + crown.perp * (v * crown.half_v)
+                let pad = pick_pad_by_area(
+                    &crown.pads,
+                    total_area,
+                    hash_key(seed, key, 8400) * total_area,
+                );
+                point_in_pad_uniform(*pad, seed, key)
             };
-            positions[node] = clamp_point(p, bounds);
+            positions[node] = clamp_point(p, ground_bounds);
             placed[node] = true;
         }
     }
-
     for i in 0..n {
         if placed[i] && positions[i].x.is_finite() && positions[i].y.is_finite() {
             continue;
@@ -450,7 +552,10 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
         } else {
             -1.0
         };
-        let p = clamp_point(anchor + GP::new(side * 18.0, -18.0), bounds);
+        let p = clamp_point(
+            anchor + GP::new(side * 18.0, -18.0),
+            (min_x, min_y, max_x, max_y.min(-0.5)),
+        );
         positions[i] = p;
         placed[i] = true;
     }
@@ -464,6 +569,7 @@ mod tests {
     use crate::ui::bonsai::layout::{Kind, build_bonsai, build_bonsai_with_keys};
     use crate::ui::tree_layout::TreeLayout;
 
+    use super::chains;
     use super::fixtures;
 
     fn oid(n: usize) -> gix::ObjectId {
@@ -664,6 +770,48 @@ mod tests {
                 "nearest-neighbor isolation regressed for N={n}: {before:.4} -> {frac:.4}"
             );
         }
+    }
+
+    #[test]
+    fn branch_commits_stay_inside_crown_and_above_ground() {
+        let n = 20_000;
+        let (parents, tips) = fixtures::synth_dag(n, 24, 42);
+        let ids: Vec<gix::ObjectId> = (0..n).map(oid).collect();
+        let layout = layout_for(&parents, &tips, &ids, 0);
+        let scene = layout.bonsai.as_ref().unwrap();
+        let full_chains = chains::decompose(&scene.dag);
+        let trunk: std::collections::HashSet<usize> = full_chains
+            .iter()
+            .find(|ch| {
+                ch.nodes
+                    .iter()
+                    .any(|&node| scene.chain_of.get(node).copied() == Some(0))
+            })
+            .map(|ch| ch.nodes.iter().copied().collect())
+            .unwrap_or_default();
+        let mut branch_commits = 0usize;
+        for (i, node) in layout.nodes.iter().enumerate() {
+            assert!(
+                node.position.y <= 0.0,
+                "commit {i} is below ground: y={}",
+                node.position.y
+            );
+            if trunk.contains(&i) {
+                continue;
+            }
+            branch_commits += 1;
+            let inside = scene.pads.iter().any(|pad| {
+                let dx = (node.position.x - pad.center.x) / pad.rx.max(1.0);
+                let dy = (node.position.y - pad.center.y) / pad.ry.max(1.0);
+                dx * dx + dy * dy <= 1.001
+            });
+            assert!(
+                inside,
+                "branch commit {i} at ({}, {}) is outside all branch crowns",
+                node.position.x, node.position.y
+            );
+        }
+        assert!(branch_commits > 0);
     }
 
     #[test]
