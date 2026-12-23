@@ -922,6 +922,138 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::{CompactCommit, FullHistory};
+    use crate::ui::bonsai::lod::Lod;
+    use crate::ui::bonsai::scale::tree_maturity;
+    use crate::ui::canvas::{median_neighbor_distance, zoom_limits};
+    use crate::ui::tree_layout::{TreeLayout, TreePoint};
+
+    fn oid(n: usize) -> gix::ObjectId {
+        gix::ObjectId::from_hex(format!("{:040x}", n + 1).as_bytes()).unwrap()
+    }
+
+    fn layout_from_parents(parents: &[Vec<usize>], tips: &[usize]) -> (TreeLayout, String) {
+        let n = parents.len();
+        let ids: Vec<gix::ObjectId> = (0..n).map(oid).collect();
+        let mut flat = Vec::new();
+        let mut commits = Vec::with_capacity(n);
+        for (i, ps) in parents.iter().enumerate() {
+            let first_parent = flat.len() as u32;
+            flat.extend(ps.iter().map(|&p| p as u32));
+            commits.push(CompactCommit {
+                id: ids[i],
+                time: (n - i) as i64,
+                author: 0,
+                first_parent,
+                parent_count: ps.len() as u16,
+            });
+        }
+        let history = FullHistory {
+            commits,
+            parents: flat,
+            authors: vec!["A <a@e>".to_owned()],
+            refs: Vec::new(),
+        };
+        let head_id = ids[0].to_string();
+        let mut branches = Vec::new();
+        for (i, &tip) in tips.iter().enumerate() {
+            let name = if i == 0 {
+                "main".to_owned()
+            } else {
+                format!("branch-{i}")
+            };
+            branches.push((name, ids[tip].to_string()));
+        }
+        (
+            TreeLayout::build_from_history(&history, &head_id, &branches),
+            head_id,
+        )
+    }
+
+    fn linear_parents(n: usize) -> Vec<Vec<usize>> {
+        (0..n)
+            .map(|i| if i + 1 < n { vec![i + 1] } else { Vec::new() })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "known overlap at max zoom: place_all skips MIN_SEP separation and max zoom uses median neighbor distance"]
+    fn max_zoom_commit_markers_do_not_overlap() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let mut cases: Vec<(String, Vec<Vec<usize>>, Vec<usize>)> = Vec::new();
+        for n in [12usize, 24, 68] {
+            cases.push((format!("linear-{n}"), linear_parents(n), vec![0]));
+        }
+        for (name, parents, tips) in cases {
+            let (layout, head_id) = layout_from_parents(&parents, &tips);
+            let count = layout.nodes.len();
+            let points: Vec<TreePoint> = layout.nodes.iter().map(|node| node.position).collect();
+            let median = median_neighbor_distance(&points);
+            let (initial, _, max_zoom) = zoom_limits(
+                &layout.bounds,
+                viewport,
+                tree_maturity(count),
+                count,
+                median,
+            );
+            let rel_zoom = max_zoom / initial.zoom.max(1e-6);
+            let commit_lod = CommitLod::from_relative_zoom(rel_zoom);
+            let fit = {
+                let bw = (layout.bounds.max_x - layout.bounds.min_x).max(1.0);
+                let bh = (layout.bounds.max_y - layout.bounds.min_y).max(1.0);
+                ((viewport.width() - 112.0).max(40.0) / bw)
+                    .min((viewport.height() - 112.0).max(40.0) / bh)
+                    .max(1e-4)
+            };
+            let zoom_rel = (max_zoom / fit).clamp(0.15, 12.0);
+            let lod = Lod::from_zoom(zoom_rel, 1.0);
+            let zscale = (max_zoom / 0.72).clamp(0.35, 1.0);
+            let zoom_scale = 1.0 + 0.14 * lod.marker_t + 0.28 * lod.close_t;
+            let radius = 5.6 * zoom_scale * zscale;
+            let halo = (2.4 + 0.7 * lod.marker_t + 0.8 * lod.close_t)
+                * (0.95 + 0.05 * 1.0)
+                * (1.0 + 0.18 * lod.close_t)
+                * zscale;
+            let tick = radius + 2.0 * zscale + (1.5 + 0.7 * lod.marker_t) * zscale;
+            let layer_radius = [
+                (commit_lod.dot > 0.01).then_some((1.12 + 0.24 * 2.0f32.ln_1p()) * 1.25 * zscale),
+                (commit_lod.diamond > 0.01).then_some(CommitLod::diamond_radius(2) + 2.0),
+                (commit_lod.label_alpha() > 0.01)
+                    .then_some(CommitLod::label_marker_radius(2) + 1.4),
+            ]
+            .into_iter()
+            .flatten()
+            .fold(0.0f32, f32::max);
+            let reach = (radius + halo).max(tick).max(layer_radius);
+            let head_pos = layout
+                .node(&head_id)
+                .map(|node| node.position)
+                .unwrap_or(points[0]);
+            let camera = CanvasCamera::new(head_pos, max_zoom);
+            let mut worst = f32::INFINITY;
+            let mut worst_pair = (0usize, 0usize);
+            for (i, &pi) in points.iter().enumerate() {
+                let a = camera.world_to_screen(pi, viewport);
+                for (j, &pj) in points.iter().enumerate().skip(i + 1) {
+                    let b = camera.world_to_screen(pj, viewport);
+                    let dist = a.distance(b);
+                    if dist < worst {
+                        worst = dist;
+                        worst_pair = (i, j);
+                    }
+                }
+            }
+            eprintln!(
+                "MAXZOOM {name}: n={count} zoom={max_zoom:.3} rel={rel_zoom:.2} reach={reach:.2} min_dist={worst:.2} pair={worst_pair:?} pos_i={:?} pos_j={:?}",
+                layout.nodes[worst_pair.0].position, layout.nodes[worst_pair.1].position
+            );
+            assert!(
+                worst + 1e-3 >= reach * 2.0,
+                "{name}: commit markers overlap at max zoom: min distance {worst:.2}px < 2*reach {:.2}px (pair {worst_pair:?})",
+                reach * 2.0
+            );
+        }
+    }
 
     #[test]
     fn commit_lod_progresses_dot_diamond_hash_subject() {
