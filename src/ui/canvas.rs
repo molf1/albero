@@ -54,33 +54,36 @@ impl CanvasCamera {
         self.center.x -= delta.x / self.zoom;
         self.center.y -= delta.y / self.zoom;
     }
-
-    pub(crate) fn fit(bounds: &TreeBounds, viewport: Rect, padding: f32) -> Option<Self> {
-        let available_width = (viewport.width() - padding * 2.0).max(1.0);
-        let available_height = (viewport.height() - padding * 2.0).max(1.0);
-        let fit_zoom = (available_width / bounds.width().max(1.0))
-            .min(available_height / bounds.height().max(1.0));
-        if !fit_zoom.is_finite() || fit_zoom < MIN_ZOOM {
-            return None;
-        }
-        Some(Self {
-            center: bounds.center(),
-            zoom: fit_zoom.min(MAX_ZOOM),
-        })
-    }
 }
+
+pub(crate) const GROUND_SCREEN_FRACTION: f32 = 0.76;
 
 pub(crate) fn initial_camera(
     bounds: &TreeBounds,
     viewport: Rect,
     selected: Option<TreePoint>,
+    maturity: f32,
 ) -> CanvasCamera {
-    CanvasCamera::fit(bounds, viewport, FIT_PADDING).unwrap_or_else(|| {
-        CanvasCamera::new(
-            selected.unwrap_or_else(|| bounds.center()),
-            DEFAULT_FOCUS_ZOOM,
-        )
-    })
+    let m = maturity.clamp(0.0, 1.0);
+    let target_fraction = 0.30 + 0.55 * m;
+    let height_zoom = viewport.height() * target_fraction / bounds.height().max(1.0);
+    let width_zoom = (viewport.width() - FIT_PADDING * 2.0).max(1.0) / bounds.width().max(1.0);
+    let zoom = height_zoom.min(width_zoom);
+    if !zoom.is_finite() || zoom < MIN_ZOOM {
+        return selected
+            .map(|point| CanvasCamera::new(point, DEFAULT_FOCUS_ZOOM))
+            .unwrap_or_else(|| CanvasCamera::new(bounds.center(), MIN_ZOOM));
+    }
+    let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    let ground_y = viewport.top() + viewport.height() * GROUND_SCREEN_FRACTION;
+    let center_y = (viewport.center().y - ground_y) / zoom;
+    CanvasCamera::new(
+        TreePoint {
+            x: bounds.center().x,
+            y: center_y,
+        },
+        zoom,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,23 +102,27 @@ pub(crate) struct CanvasState {
     pan_target: Option<TreePoint>,
     pan_velocity: Vec2,
     initialized_generation: Option<u64>,
+    initialized_commits: usize,
 }
 
 impl CanvasState {
     pub(crate) fn ensure_initialized(
         &mut self,
         generation: u64,
+        commits: usize,
         bounds: &TreeBounds,
         viewport: Rect,
         selected: Option<TreePoint>,
+        maturity: f32,
     ) {
-        if self.initialized_generation != Some(generation) {
-            self.camera = initial_camera(bounds, viewport, selected);
+        if self.initialized_generation != Some(generation) || self.initialized_commits != commits {
+            self.camera = initial_camera(bounds, viewport, selected, maturity);
             self.animation = None;
             self.zoom_goal = None;
             self.pan_target = None;
             self.pan_velocity = Vec2::ZERO;
             self.initialized_generation = Some(generation);
+            self.initialized_commits = commits;
         }
     }
 
@@ -292,17 +299,26 @@ mod tests {
     }
 
     #[test]
-    fn initial_camera_fits_small_tree_and_focuses_selected_for_huge_tree() {
+    fn initial_camera_uses_maturity_and_keeps_ground_line() {
         let viewport = viewport();
-        let small = TreeBounds {
+        let bounds = TreeBounds {
             min_x: -100.0,
-            min_y: -100.0,
+            min_y: -500.0,
             max_x: 100.0,
-            max_y: 100.0,
+            max_y: 80.0,
         };
-        let fit = initial_camera(&small, viewport, None);
-        assert!(fit.zoom > 1.0);
-        assert_eq!(fit.center, small.center());
+        let sprout = initial_camera(&bounds, viewport, None, 0.0);
+        let adult = initial_camera(&bounds, viewport, None, 1.0);
+        let sprout_fraction = bounds.height() * sprout.zoom / viewport.height();
+        let adult_fraction = bounds.height() * adult.zoom / viewport.height();
+        assert!((sprout_fraction - 0.30).abs() < 0.02);
+        assert!((adult_fraction - 0.85).abs() < 0.02);
+        let ground = TreePoint { x: 0.0, y: 0.0 };
+        let sprout_ground = sprout.world_to_screen(ground, viewport).y;
+        let adult_ground = adult.world_to_screen(ground, viewport).y;
+        let expected = viewport.top() + viewport.height() * GROUND_SCREEN_FRACTION;
+        assert!((sprout_ground - expected).abs() < 0.01);
+        assert!((adult_ground - expected).abs() < 0.01);
 
         let huge = TreeBounds {
             min_x: -500.0,
@@ -311,7 +327,7 @@ mod tests {
             max_y: 200_000.0,
         };
         let selected = TreePoint { x: 0.0, y: 0.0 };
-        let focused = initial_camera(&huge, viewport, Some(selected));
+        let focused = initial_camera(&huge, viewport, Some(selected), 1.0);
         assert_eq!(focused.zoom, DEFAULT_FOCUS_ZOOM.clamp(MIN_ZOOM, MAX_ZOOM));
         assert_eq!(focused.center, selected);
     }
@@ -370,7 +386,7 @@ mod tests {
         };
         let layout = TreeLayout::build_from_history(&history, &a, &[]);
         let viewport = viewport();
-        let camera = initial_camera(&layout.bounds, viewport, None);
+        let camera = initial_camera(&layout.bounds, viewport, None, 1.0);
         let node = layout.node(&a).unwrap();
         let screen = camera.world_to_screen(node.position, viewport);
         let hit = hit_test_node(&layout, &camera, viewport, screen).unwrap();

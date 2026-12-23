@@ -471,9 +471,11 @@ fn canvas_screen(
         .map(|node| node.position);
     cache.canvas.ensure_initialized(
         state.generation(),
+        state.commit_count(),
         &layout.bounds,
         viewport,
         selected_position,
+        crate::ui::bonsai::scale::tree_maturity(state.commit_count()),
     );
     let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.1);
     if cache.canvas.advance(dt) {
@@ -2140,9 +2142,14 @@ mod tests {
         cache.ensure_layout(&state);
         let first = cache.layout.as_ref().unwrap() as *const TreeLayout;
         let bounds = cache.layout.as_ref().unwrap().bounds;
-        cache
-            .canvas
-            .ensure_initialized(state.generation(), &bounds, viewport(), None);
+        cache.canvas.ensure_initialized(
+            state.generation(),
+            state.commit_count(),
+            &bounds,
+            viewport(),
+            None,
+            1.0,
+        );
         assert_eq!(cache.layout_builds, 1);
         assert_eq!(state.selected_commit_id(), Some(m.as_str()));
 
@@ -2238,7 +2245,7 @@ mod tests {
         cache.ensure_layout(&state);
         let layout = cache.layout.as_ref().unwrap();
         let viewport = viewport();
-        let camera = canvas::initial_camera(&layout.bounds, viewport, None);
+        let camera = canvas::initial_camera(&layout.bounds, viewport, None, 1.0);
         let merge_screen = camera.world_to_screen(layout.node(&m).unwrap().position, viewport);
         let (inspector_rect, _) = inspector_layout(viewport, Some(merge_screen));
 

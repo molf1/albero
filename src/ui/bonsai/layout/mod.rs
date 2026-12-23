@@ -7,6 +7,7 @@ mod roots;
 mod trunk;
 
 use super::geom::GP;
+use super::scale::{tree_maturity, tree_scale};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -134,7 +135,6 @@ pub fn layout_scene(scene: &mut Scene) {
         chains::MAX_DISPLAY_CHAINS,
         chains::MAX_DISPLAY_NODES,
     );
-    let max_depth = chains.iter().map(|c| c.depth).max().unwrap_or(0);
     let main_len = chains[0].nodes.len();
     let max_chain_len = chains
         .iter()
@@ -142,10 +142,13 @@ pub fn layout_scene(scene: &mut Scene) {
         .max()
         .unwrap_or(main_len);
     let skeleton_len = main_len.max(max_chain_len);
-    let height = trunk::trunk_height(skeleton_len, max_depth, seed);
-    let amp = trunk::trunk_amp(skeleton_len);
-    let old_t = ((commits as f32 - 30.0) / 70.0).clamp(0.0, 1.0);
-    let trunk_w0 = (height * (0.075 + 0.11 * old_t)).clamp(6.0, 700.0);
+    let maturity = tree_maturity(commits);
+    let real_branches = chains.len().saturating_sub(1);
+    let scale = tree_scale(commits, real_branches);
+    let height = scale.height;
+    let amp = 1.0 + 0.33 * maturity;
+    let old_t = maturity;
+    let trunk_w0 = scale.trunk_width.max(1.5);
     let sway_cap = (height * 0.75).clamp(240.0, 900.0);
     let trunk = |t: f32| {
         GP::new(
@@ -198,13 +201,12 @@ pub fn layout_scene(scene: &mut Scene) {
     // Final branch paths through resolved commit positions.
     let paths = ribbons::build_paths(&chains, &commit_pos, &main_path);
     let ground_ry = (trunk_w0 * 0.45).clamp(6.0, 80.0);
-    let pad_scale = (height / 550.0).clamp(0.5, 12.0);
     let density_pad = if chains.len() > 4 {
         (50.0 / (50.0 + chains.len() as f32)).sqrt().max(0.28)
     } else {
         1.0
     };
-    let pad_scale = pad_scale * density_pad;
+    let pad_scale = (scale.pad_radius / 70.0) * density_pad;
     let mut chain_reach: Vec<f32> = chains
         .iter()
         .skip(1)
@@ -229,7 +231,7 @@ pub fn layout_scene(scene: &mut Scene) {
 
     // Wood ribbons.
     let mut ribbons =
-        ribbons::build_wood_ribbons(&chains, &paths, height, trunk_w0, old_t, ground_ry);
+        ribbons::build_wood_ribbons(&chains, &paths, height, trunk_w0, old_t, commits, ground_ry);
 
     // Foliage pads. Large or narrow crowns get procedural boughs so every
     // repository reads as a full, tiered bonsai silhouette.
@@ -245,11 +247,22 @@ pub fn layout_scene(scene: &mut Scene) {
         skeleton_len,
         trunk_w0,
         height,
+        maturity,
+        scale.pad_radius,
     );
     ribbons.extend(foliage_ribbons);
 
     // Root depth and reach follow the whole above-ground tree size.
-    let roots = roots::build_roots(seed, commits, &ribbons, &pads, height, trunk_w0, ground_ry);
+    let roots = roots::build_roots(
+        seed,
+        commits,
+        &ribbons,
+        &pads,
+        height,
+        trunk_w0,
+        ground_ry,
+        scale.root_depth,
+    );
     let ground_rx = roots::ground_radius(&roots, trunk_w0);
 
     // Ground with grass and pebbles scaled to the root zone.

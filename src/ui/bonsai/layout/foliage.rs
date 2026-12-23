@@ -16,10 +16,13 @@ pub(super) fn build_foliage(
     skeleton_len: usize,
     trunk_w0: f32,
     height: f32,
+    maturity: f32,
+    pad_radius: f32,
 ) -> (Vec<Pad>, Vec<WoodRibbon>) {
     let mut pads: Vec<Pad> = Vec::new();
     let mut foliage_ribbons: Vec<WoodRibbon> = Vec::new();
-    let trunk_pad_count = if commits <= 3 || crown_fill > 0.0 {
+    let decor_scale = smoothstep(0.62, 0.92, maturity);
+    let trunk_pad_count = if commits <= 3 || crown_fill > 0.0 || decor_scale <= 0.01 {
         0
     } else {
         let pad_cap = 6.0 + 4.0 * old_t;
@@ -42,12 +45,14 @@ pub(super) fn build_foliage(
         let side = if j % 2 == 0 { 1.0 } else { -1.0 };
         let h = hash_u(seed, 8100 + j as u64);
         let taper = (1.05 - 0.50 * jf.powf(1.5)).clamp(0.52, 1.05);
-        let size = (0.56 + 0.16 * h) * pad_scale * 0.90 * taper * (1.0 + 0.15 * old_t);
+        let size =
+            (0.56 + 0.16 * h) * pad_scale * 0.90 * taper * (1.0 + 0.15 * old_t) * decor_scale;
         let rx = 104.0 * size;
         let ry = 70.0 * size;
         let gap = (48.0 + 42.0 * hash_u(seed, 8200 + j as u64))
             * (1.0 + 0.35 * old_t)
-            * pad_scale.max(0.65);
+            * pad_scale.max(0.65)
+            * decor_scale;
         let center = GP::new(anchor.x + side * (rx + gap), anchor.y - 12.0 - ry * 0.22);
         let p1 = anchor + GP::new((center.x - anchor.x) * 0.35, 10.0);
         let p2 = anchor + GP::new((center.x - anchor.x) * 0.72, (center.y - anchor.y) * 0.55);
@@ -60,7 +65,7 @@ pub(super) fn build_foliage(
             seed ^ 0x8100 ^ j as u64,
             2.0,
         );
-        let bw = (trunk_w0 * (0.10 + 0.04 * old_t)).clamp(0.9, 10.0);
+        let bw = (trunk_w0 * (0.10 + 0.04 * old_t)).clamp(0.9, 10.0) * decor_scale;
         foliage_ribbons.push(ribbon(
             path,
             bw,
@@ -76,12 +81,12 @@ pub(super) fn build_foliage(
             rx,
             ry,
             level: 1,
-            weight: decor_weight,
+            weight: decor_weight * decor_scale,
             branch: 0,
         });
     }
 
-    if crown_fill > 0.0 {
+    if crown_fill > 0.0 && decor_scale > 0.01 {
         let limb_count = (4.0 + 4.0 * crown_fill).round().clamp(4.0, 8.0) as usize;
         for j in 0..limb_count {
             let jf = if limb_count <= 1 {
@@ -96,7 +101,7 @@ pub(super) fn build_foliage(
             let t = (0.24 + 0.64 * (j as f32 + 0.5) / limb_count as f32 + (h1 - 0.5) * 0.04)
                 .clamp(0.18, 0.92);
             let anchor = trunk(t);
-            let reach = height * (0.38 - 0.21 * jf) * (0.88 + 0.24 * h2);
+            let reach = height * (0.38 - 0.21 * jf) * (0.88 + 0.24 * h2) * decor_scale;
             let rise = reach * (0.34 + 0.30 * h3);
             let tip = anchor + GP::new(side * reach, -rise);
             let p1 = anchor + GP::new(side * reach * 0.34, rise * 0.06);
@@ -110,16 +115,16 @@ pub(super) fn build_foliage(
                 seed ^ 0x8500 ^ j as u64,
                 (trunk_w0 * 0.024).clamp(1.0, 7.0),
             );
-            let w0 = (trunk_w0 * (0.24 - 0.13 * jf)).max(2.4);
+            let w0 = (trunk_w0 * (0.24 - 0.13 * jf)).max(2.4) * decor_scale;
             let w1 = (w0 * 0.26).max(1.0);
             let role = if jf < 0.55 {
                 WoodRole::Limb
             } else {
                 WoodRole::Bough
             };
-            let pad_rx = height * (0.185 - 0.07 * jf) * (0.90 + 0.18 * h1);
+            let pad_rx = height * (0.185 - 0.07 * jf) * (0.90 + 0.18 * h1) * decor_scale;
             let pad_ry = pad_rx * 0.54;
-            let weight_base = ((commits as f32) * (0.22 - 0.08 * jf) + 2.0).max(2.0);
+            let weight_base = ((commits as f32) * (0.22 - 0.08 * jf) + 2.0).max(2.0) * decor_scale;
             let sub = if j + 2 < limb_count {
                 let hs = hash_u(seed, 8600 + j as u64);
                 let start = sample_path(&path, 0.44 + 0.14 * hs);
@@ -198,27 +203,62 @@ pub(super) fn build_foliage(
         }
     }
 
-    // Apex pad.
-    let top = trunk(1.0);
-    let apex_size = if commits <= 2 {
-        0.30
-    } else {
-        ((0.50 + 0.055 * (commits as f32).sqrt()).min(1.15)
-            * pad_scale
-            * 0.85
-            * (1.0 + 0.20 * old_t))
-            .max(0.34)
-    };
-    let apex_rx = 104.0 * apex_size;
-    let apex_ry = 70.0 * apex_size;
-    pads.push(Pad {
-        center: GP::new(top.x + 6.0 * apex_size, top.y - apex_ry * 0.55),
-        rx: apex_rx,
-        ry: apex_ry,
-        level: 0,
-        weight: commits as f32,
-        branch: 0,
-    });
+    // Sprout leaves and apex pad, driven by one maturity parameter.
+    let sprout_phase = 1.0 - smoothstep(0.25, 0.65, maturity);
+    if sprout_phase > 0.02 {
+        let leaf_r = pad_radius * (2.8 + 0.4 * maturity);
+        let starts = [0.0f32, 0.0, 0.03, 0.08, 0.15, 0.22];
+        for (index, &start) in starts.iter().enumerate() {
+            let active = if index < 2 {
+                1.0
+            } else {
+                smoothstep(start, start + 0.12, maturity)
+            };
+            let amount = active * sprout_phase;
+            if amount <= 0.02 {
+                continue;
+            }
+            let side = if index % 2 == 0 { 1.0 } else { -1.0 };
+            let tier = (index / 2) as f32;
+            let anchor = trunk(0.82 - 0.09 * tier);
+            let center = anchor
+                + GP::new(
+                    side * leaf_r * (0.85 + 0.10 * tier),
+                    -leaf_r * 0.12 * amount,
+                );
+            pads.push(Pad {
+                center,
+                rx: leaf_r * 0.78 * amount,
+                ry: leaf_r * 0.48 * amount,
+                level: 1,
+                weight: commits as f32 * amount,
+                branch: 0,
+            });
+        }
+    }
+    let apex_phase = (1.0 - sprout_phase).clamp(0.0, 1.0);
+    if apex_phase > 0.02 {
+        let top = trunk(1.0);
+        let apex_size = if commits <= 2 {
+            0.30
+        } else {
+            ((0.50 + 0.055 * (commits as f32).sqrt()).min(1.15)
+                * pad_scale
+                * 0.85
+                * (1.0 + 0.20 * old_t))
+                .max(0.34)
+        } * apex_phase;
+        let apex_rx = 104.0 * apex_size;
+        let apex_ry = 70.0 * apex_size;
+        pads.push(Pad {
+            center: GP::new(top.x + 6.0 * apex_size, top.y - apex_ry * 0.55),
+            rx: apex_rx,
+            ry: apex_ry,
+            level: 0,
+            weight: commits as f32 * apex_phase,
+            branch: 0,
+        });
+    }
 
     // Branch pads at chain tips (last commit sits inside the foliage).
     for (cid, ch) in chains.iter().enumerate().skip(1) {
@@ -273,4 +313,9 @@ pub(super) fn build_foliage(
         }
     }
     (pads, foliage_ribbons)
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }

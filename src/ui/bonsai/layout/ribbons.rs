@@ -105,6 +105,7 @@ pub(super) fn build_wood_ribbons(
     height: f32,
     trunk_w0: f32,
     old_t: f32,
+    commits: usize,
     ground_ry: f32,
 ) -> Vec<WoodRibbon> {
     let mut ribbons: Vec<WoodRibbon> = Vec::with_capacity(chains.len() + 4);
@@ -124,14 +125,8 @@ pub(super) fn build_wood_ribbons(
     for (cid, ch) in chains.iter().enumerate().skip(1) {
         let depth = ch.depth;
         let subtree = ch.subtree.max(ch.nodes.len());
-        let base = (trunk_w0
-            * match depth {
-                1 => 0.42 + 0.10 * old_t,
-                2 => 0.27 + 0.07 * old_t,
-                3 => 0.18 + 0.05 * old_t,
-                _ => 0.12 + 0.03 * old_t,
-            })
-        .min(
+        let share = (subtree as f32 / commits.max(1) as f32).sqrt();
+        let base = (trunk_w0 * share).min(
             height
                 * match depth {
                     1 => 0.085,
@@ -140,8 +135,7 @@ pub(super) fn build_wood_ribbons(
                     _ => 0.026,
                 },
         );
-        let weight = 0.62 + 0.38 * (subtree as f32 / 12.0).min(1.0);
-        let w0 = (base * weight).max(1.5);
+        let w0 = base.max(1.5);
         let w1 = (w0 * (0.16 + 0.24 * old_t)).max(0.9);
         let role = match depth {
             1 => WoodRole::Limb,

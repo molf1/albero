@@ -3,3 +3,4 @@ mod glyph;
 pub(super) mod layout;
 mod lod;
 pub(super) mod render;
+pub(super) mod scale;

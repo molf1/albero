@@ -2,6 +2,7 @@ use super::super::geom::{GP, gnarl_path, hash_u, sample_path};
 use super::ribbons::ribbon;
 use super::{Pad, WoodRibbon, WoodRole};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_roots(
     seed: u64,
     commits: usize,
@@ -10,6 +11,7 @@ pub(super) fn build_roots(
     height: f32,
     trunk_w0: f32,
     ground_ry: f32,
+    root_depth: f32,
 ) -> Vec<WoodRibbon> {
     let mut surface_top = 0.0f32;
     for ribbon in ribbons {
@@ -36,7 +38,7 @@ pub(super) fn build_roots(
                 1 => 0.82,
                 _ => 0.65,
             };
-            let depth = surface_height * (0.23 + 0.05 * h1) * tier_depth;
+            let depth = root_depth * (0.82 + 0.18 * h1) * tier_depth;
             let reach_frac = match tier_idx {
                 0 => 0.20 + 0.06 * h2,
                 1 => 0.24 + 0.08 * h2,
@@ -121,7 +123,7 @@ pub(super) fn build_roots(
             (h1 * 2.0 - 1.0) * trunk_w0 * 0.025,
             ground_ry * (0.02 + 0.06 * h3),
         );
-        let depth = surface_height * (0.21 + 0.04 * h2) * (1.0 - 0.03 * ci as f32);
+        let depth = root_depth * (0.75 + 0.15 * h2) * (1.0 - 0.03 * ci as f32);
         let p1 = start + GP::new(sway * 0.28, depth * 0.26);
         let p2 = start + GP::new(sway * 0.78, depth * 0.64);
         let p3 = start + GP::new(sway * 1.10, depth);

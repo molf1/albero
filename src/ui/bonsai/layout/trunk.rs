@@ -4,37 +4,11 @@ use super::super::geom::{GP, cubic_path, hash_u};
 use super::chains::Chain;
 use super::{COMMIT_SEP, MIN_SEP};
 
-pub(super) fn trunk_amp(main_len: usize) -> f32 {
-    1.0 + (main_len as f32 / 120.0).min(2.5)
-}
-
 pub(super) fn trunk_shape(t: f32, seed: u64) -> f32 {
     let ph1 = -0.30 + 0.10 * (hash_u(seed, 40) - 0.5);
     let ph2 = 0.90;
     0.145 * t.powf(1.9) - 0.205 * (t * 7.2 + ph1).sin() * t.powf(0.55)
         + 0.035 * (t * 13.5 + ph2).sin() * t.powf(1.25)
-}
-
-fn trunk_x(height: f32, t: f32, seed: u64, amp: f32) -> f32 {
-    (height * amp).min(520.0) * trunk_shape(t, seed)
-}
-
-pub(super) fn trunk_height(main_len: usize, max_depth: usize, seed: u64) -> f32 {
-    let base = 46.0 + (max_depth as f32) * COMMIT_SEP * 0.35;
-    if main_len <= 1 {
-        return base;
-    }
-    let amp = trunk_amp(main_len);
-    let mut len = 0.0f32;
-    let mut prev = GP::new(trunk_x(1.0, 0.0, seed, amp), 0.0);
-    for i in 1..=160 {
-        let t = i as f32 / 160.0;
-        let p = GP::new(trunk_x(1.0, t, seed, amp), -t);
-        len += p.dist(prev);
-        prev = p;
-    }
-    let need = (main_len - 1) as f32 * COMMIT_SEP * 1.14 / 0.88;
-    (need / len.max(1e-3)).max(base)
 }
 
 fn node_tangent(chains: &[Chain], cid: usize, idx: usize, commit_pos: &[GP]) -> GP {
