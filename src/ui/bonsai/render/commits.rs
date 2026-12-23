@@ -357,10 +357,28 @@ pub(super) fn paint_labels(
     subjects: &mut SubjectStore,
     reserved_rects: &mut Vec<Rect>,
     label_hits: &mut Vec<(Rect, String)>,
+    skeleton_symbols: &[(usize, Rect)],
 ) {
     if layer.cells.is_empty() || layer.lod.label_alpha() <= 0.01 || layer.marker_reveal <= 0.001 {
         return;
     }
+    let mut symbol_rects: Vec<(usize, Rect)> = layer
+        .cells
+        .iter()
+        .map(|cell| {
+            let s = layer.camera.world_to_screen(
+                TreePoint {
+                    x: cell.agg.center.x,
+                    y: cell.agg.center.y,
+                },
+                layer.viewport,
+            );
+            let count = cell.agg.count.max(1);
+            let r = CommitLod::label_marker_radius(count) + 1.4 + 1.5;
+            (cell.index, Rect::from_center_size(s, Vec2::splat(r * 2.0)))
+        })
+        .collect();
+    symbol_rects.extend_from_slice(skeleton_symbols);
     let subject_mode = layer.lod.subject >= layer.lod.hash;
     let base_alpha = if subject_mode {
         layer.lod.subject
@@ -493,9 +511,13 @@ pub(super) fn paint_labels(
                     .y
                     .clamp(safe_top, (safe_bottom - box_size.y).max(safe_top));
                 let bg = Rect::from_min_size(Pos2::new(x, y), box_size);
-                if reserved_rects
-                    .iter()
-                    .all(|r| rect_overlap(r.expand(2.0), bg) <= 0.01)
+                let covers_symbol = symbol_rects.iter().any(|(index, rect)| {
+                    *index != cell.index && rect_overlap(rect.expand(1.0), bg) > 0.01
+                });
+                if !covers_symbol
+                    && reserved_rects
+                        .iter()
+                        .all(|r| rect_overlap(r.expand(2.0), bg) <= 0.01)
                 {
                     chosen = Some(bg);
                     break 'search;
@@ -576,6 +598,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
     time: f32,
     reserved_rects: &mut Vec<Rect>,
     label_hits: &mut Vec<(Rect, String)>,
+    symbol_rects: &mut Vec<(usize, Rect)>,
 ) {
     // Commit markers.
     let far = lod.marker_t < 0.04;
@@ -757,6 +780,17 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
                 painter.circle_filled(s, (r * 0.30).max(0.6), col);
             }
         }
+        let ring = if selected {
+            6.2
+        } else if hovered {
+            5.0
+        } else if head {
+            5.6
+        } else {
+            0.0
+        };
+        let reach = (r + halo).max(r * 1.35 + 1.0).max(r + ring) + 1.5;
+        symbol_rects.push((idx, Rect::from_center_size(s, Vec2::splat(reach * 2.0))));
         let pulse = (time * 2.6 + idx as f32 * 0.7).sin();
         if selected {
             painter.circle_stroke(

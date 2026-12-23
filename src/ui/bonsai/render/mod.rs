@@ -302,6 +302,7 @@ pub(crate) fn paint(
         reserved_rects.push(rect.expand(4.0));
     }
     let mut label_hits = Vec::new();
+    let mut symbol_rects: Vec<(usize, Rect)> = Vec::new();
     commits::paint_skeleton_commits(
         painter,
         layout,
@@ -318,6 +319,7 @@ pub(crate) fn paint(
         time,
         &mut reserved_rects,
         &mut label_hits,
+        &mut symbol_rects,
     );
     labels::paint_labels(
         painter,
@@ -346,6 +348,7 @@ pub(crate) fn paint(
             &mut cache.subjects,
             &mut reserved_rects,
             &mut label_hits,
+            &symbol_rects,
         );
     }
     cache.label_hits = label_hits;
