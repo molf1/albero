@@ -99,6 +99,8 @@ pub(crate) struct HistoryCache {
     banner_notice: Option<String>,
     inspector_motion: InspectorMotion,
     diff_motion: InspectorMotion,
+    last_activity_at: f64,
+    last_config_revision: u64,
     pub(crate) canvas: CanvasState,
     pub(crate) render: RenderCache,
     spatial: Option<SpatialGrid>,
@@ -110,15 +112,22 @@ pub(crate) struct HistoryCache {
 
 impl HistoryCache {
     fn ensure_layout(&mut self, state: &HistoryState) {
-        let key = (state.generation(), state.commit_count(), 0);
+        let revision = crate::config::revision() as usize;
+        let key = (state.generation(), state.commit_count(), revision);
         if self.layout_key != Some(key) {
-            let layout = state.layout_shared().cloned().or_else(|| {
-                let history = state.history()?;
-                let repository = state.repository()?;
-                Some(std::sync::Arc::new(TreeLayout::build_from_repository(
-                    repository, history,
-                )))
-            });
+            let reuse_shared = self
+                .layout_key
+                .is_none_or(|(_, _, previous_revision)| previous_revision == revision);
+            let layout = reuse_shared
+                .then(|| state.layout_shared().cloned())
+                .flatten()
+                .or_else(|| {
+                    let history = state.history()?;
+                    let repository = state.repository()?;
+                    Some(std::sync::Arc::new(TreeLayout::build_from_repository(
+                        repository, history,
+                    )))
+                });
             self.median_neighbor = layout.as_ref().and_then(|layout| {
                 let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
                 canvas::median_neighbor_distance(&points)
@@ -454,6 +463,16 @@ fn canvas_screen(
         .map(|repo| repo.input_path.clone())
         .unwrap_or_default();
     let generation = state.generation();
+    let config_revision = crate::config::revision();
+    let now = ui.input(|input| input.time);
+    let had_events = ui.input(|input| !input.events.is_empty());
+    if had_events
+        || cache.revealed_generation != Some(generation)
+        || cache.last_config_revision != config_revision
+    {
+        cache.last_activity_at = now;
+        cache.last_config_revision = config_revision;
+    }
     if cache.revealed_generation != Some(generation) {
         cache.revealed_generation = Some(generation);
         cache.inspector_revealed = false;
@@ -503,8 +522,12 @@ fn canvas_screen(
         .map(|node| node.position)
         .map(|position| cache.canvas.camera.world_to_screen(position, viewport));
     let motion = motion_time(&ctx, 0.16);
-    if motion > 0.0 {
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    let cfg = crate::config::config();
+    let idle_animating = cfg.scene.idle_animation == crate::config::IdleAnimation::Always
+        || (now - cache.last_activity_at) < 2.0;
+    if motion > 0.0 && cfg.scene.motion && idle_animating {
+        let interval = 1.0 / f64::from(cfg.scene.animation_fps.max(1));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(interval));
     }
     let desired_inspector_open = cache.inspector_revealed && selected_id.is_some();
     let open_t = ctx.animate_bool_with_time(
@@ -573,9 +596,11 @@ fn canvas_screen(
         status_in,
     );
     let minimap_rect = {
+        let cfg = crate::config::config();
         let rel_zoom = cache.canvas.camera.zoom / cache.canvas.initial_zoom().max(1e-6);
-        minimap::should_show(rel_zoom)
-            .then(|| minimap::layout_rect(viewport, inspector_rect, status_rect))
+        (cfg.minimap && minimap::should_show(rel_zoom)).then(|| {
+            minimap::layout_rect(viewport, inspector_rect, status_rect, cfg.minimap_corner)
+        })
     };
     let mut overlays = Vec::with_capacity(6);
     overlays.push(hud_rect);
@@ -801,7 +826,8 @@ fn hit_test_commit(
         return Some(id.to_owned());
     }
     let world = camera.screen_to_world(pointer, viewport);
-    let radius = COMMIT_HIT_RADIUS_SCREEN / camera.zoom.max(1e-6);
+    let radius =
+        COMMIT_HIT_RADIUS_SCREEN * crate::config::config().commit_size / camera.zoom.max(1e-6);
     spatial
         .nearest(GP::new(world.x, world.y), radius)
         .and_then(|index| layout.nodes.get(index))

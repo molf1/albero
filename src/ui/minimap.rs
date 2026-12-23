@@ -3,6 +3,7 @@ use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2
 use super::bonsai::layout::Scene;
 use super::canvas::CanvasCamera;
 use super::tree_layout::TreePoint;
+use crate::config::MinimapCorner;
 
 pub(crate) const MINIMAP_MIN_REL_ZOOM: f32 = 3.0;
 const MINIMAP_SIZE: Vec2 = Vec2::new(172.0, 132.0);
@@ -18,28 +19,66 @@ pub(crate) fn should_show(rel_zoom: f32) -> bool {
     rel_zoom.is_finite() && rel_zoom >= MINIMAP_MIN_REL_ZOOM
 }
 
-pub(crate) fn layout_rect(viewport: Rect, inspector: Option<Rect>, status: Rect) -> Rect {
-    let top_right = Rect::from_min_size(
+fn corner_rect(viewport: Rect, corner: MinimapCorner) -> Rect {
+    let x = match corner {
+        MinimapCorner::TopRight | MinimapCorner::BottomRight => {
+            viewport.right() - MINIMAP_MARGIN - MINIMAP_SIZE.x
+        }
+        MinimapCorner::TopLeft | MinimapCorner::BottomLeft => viewport.left() + MINIMAP_MARGIN,
+    };
+    let y = match corner {
+        MinimapCorner::TopRight | MinimapCorner::TopLeft => viewport.top() + MINIMAP_TOP_OFFSET,
+        MinimapCorner::BottomRight | MinimapCorner::BottomLeft => {
+            viewport.bottom() - MINIMAP_MARGIN - MINIMAP_SIZE.y
+        }
+    };
+    Rect::from_min_size(
+        Pos2::new(x.max(viewport.left() + MINIMAP_MARGIN), y),
+        MINIMAP_SIZE,
+    )
+}
+
+pub(crate) fn layout_rect(
+    viewport: Rect,
+    inspector: Option<Rect>,
+    status: Rect,
+    corner: MinimapCorner,
+) -> Rect {
+    let available = |rect: Rect| {
+        viewport.contains_rect(rect)
+            && inspector.is_none_or(|panel| !rect.intersects(panel))
+            && !rect.intersects(status.expand(4.0))
+    };
+    for candidate in [
+        corner,
+        MinimapCorner::TopRight,
+        MinimapCorner::TopLeft,
+        MinimapCorner::BottomRight,
+        MinimapCorner::BottomLeft,
+    ] {
+        let rect = corner_rect(viewport, candidate);
+        if available(rect) {
+            return rect;
+        }
+    }
+    let preferred = corner_rect(viewport, corner);
+    let min_x = viewport.left() + MINIMAP_MARGIN;
+    let min_y = viewport.top() + MINIMAP_MARGIN;
+    let max_x = (viewport.right() - MINIMAP_MARGIN - MINIMAP_SIZE.x).max(min_x);
+    let max_y = (viewport.bottom() - MINIMAP_MARGIN - MINIMAP_SIZE.y).max(min_y);
+    let mut fallback = Rect::from_min_size(
         Pos2::new(
-            (viewport.right() - MINIMAP_MARGIN - MINIMAP_SIZE.x)
-                .max(viewport.left() + MINIMAP_MARGIN),
-            viewport.top() + MINIMAP_TOP_OFFSET,
+            preferred.min.x.clamp(min_x, max_x),
+            preferred.min.y.clamp(min_y, max_y),
         ),
         MINIMAP_SIZE,
     );
-    let top_left = Rect::from_min_size(
-        Pos2::new(viewport.left() + MINIMAP_MARGIN, viewport.top() + 52.0),
-        MINIMAP_SIZE,
-    );
-    for candidate in [top_right, top_left] {
-        let clear_inspector = inspector.is_none_or(|rect| !candidate.intersects(rect));
-        if clear_inspector && !candidate.intersects(status.expand(4.0)) {
-            return candidate;
-        }
-    }
-    let mut fallback = top_right;
     if fallback.intersects(status.expand(4.0)) {
-        fallback = fallback.translate(Vec2::new(0.0, -(fallback.bottom() - status.top() + 8.0)));
+        let above = status.top() - MINIMAP_SIZE.y - 8.0;
+        fallback = Rect::from_min_size(
+            Pos2::new(fallback.min.x, above.clamp(min_y, max_y)),
+            MINIMAP_SIZE,
+        );
     }
     fallback
 }
@@ -198,13 +237,17 @@ mod tests {
     fn minimap_rect_avoids_status_bar_and_inspector() {
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
         let status = Rect::from_min_size(Pos2::new(560.0, 755.0), Vec2::new(160.0, 32.0));
-        let rect = layout_rect(viewport, None, status);
+        let rect = layout_rect(viewport, None, status, MinimapCorner::TopRight);
         assert!(!rect.intersects(status));
         assert!(viewport.contains_rect(rect));
         let inspector = Rect::from_min_size(Pos2::new(850.0, 52.0), Vec2::new(300.0, 500.0));
-        let shifted = layout_rect(viewport, Some(inspector), status);
+        let shifted = layout_rect(viewport, Some(inspector), status, MinimapCorner::TopRight);
         assert!(!shifted.intersects(inspector));
         assert!(!shifted.intersects(status));
         assert!(viewport.contains_rect(shifted));
+        let bottom_left = layout_rect(viewport, None, status, MinimapCorner::BottomLeft);
+        assert_eq!(bottom_left.left(), viewport.left() + MINIMAP_MARGIN);
+        assert_eq!(bottom_left.bottom(), viewport.bottom() - MINIMAP_MARGIN);
+        assert!(!bottom_left.intersects(status));
     }
 }

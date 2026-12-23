@@ -167,6 +167,96 @@ impl Rasterizer {
         }
     }
 
+    pub fn dirty_rects(&self, tile: usize) -> Option<Vec<(usize, usize, usize, usize)>> {
+        let w = self.w;
+        let h = self.h;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if !self.has_prev || self.prev.len() != self.rgb.len() {
+            return Some(vec![(0, 0, w, h)]);
+        }
+        let tile = tile.max(1);
+        let tw = w.div_ceil(tile);
+        let th = h.div_ceil(tile);
+        let mut tiles = vec![false; tw * th];
+        let cur = &self.rgb;
+        let old = &self.prev;
+        let mut min_x = w;
+        let mut min_y = h;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        let mut any = false;
+        for y in 0..h {
+            let row = y * w * 3;
+            let c = &cur[row..row + w * 3];
+            let o = &old[row..row + w * 3];
+            if c == o {
+                continue;
+            }
+            let ty = y / tile;
+            let mut row_any = false;
+            for x in 0..w {
+                let i = x * 3;
+                if c[i] != o[i] || c[i + 1] != o[i + 1] || c[i + 2] != o[i + 2] {
+                    any = true;
+                    row_any = true;
+                    tiles[ty * tw + x / tile] = true;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x + 1);
+                }
+            }
+            if row_any {
+                min_y = min_y.min(y);
+                max_y = y + 1;
+            }
+        }
+        if !any {
+            return None;
+        }
+        let mut visited = vec![false; tw * th];
+        let mut rects = Vec::new();
+        let mut covered = 0usize;
+        for ty in 0..th {
+            for tx in 0..tw {
+                if !tiles[ty * tw + tx] || visited[ty * tw + tx] {
+                    continue;
+                }
+                let mut x1 = tx;
+                while x1 + 1 < tw && tiles[ty * tw + x1 + 1] && !visited[ty * tw + x1 + 1] {
+                    x1 += 1;
+                }
+                let mut y1 = ty;
+                'grow: while y1 + 1 < th {
+                    for cx in tx..=x1 {
+                        let idx = (y1 + 1) * tw + cx;
+                        if !tiles[idx] || visited[idx] {
+                            break 'grow;
+                        }
+                    }
+                    y1 += 1;
+                }
+                for yy in ty..=y1 {
+                    for xx in tx..=x1 {
+                        visited[yy * tw + xx] = true;
+                        covered += 1;
+                    }
+                }
+                rects.push((
+                    tx * tile,
+                    ty * tile,
+                    ((x1 + 1) * tile).min(w),
+                    ((y1 + 1) * tile).min(h),
+                ));
+            }
+        }
+        if rects.len() > 24 || covered * 100 > tw * th * 55 {
+            Some(vec![(min_x, min_y, max_x, max_y)])
+        } else {
+            Some(rects)
+        }
+    }
+
     pub fn render(&mut self, primitives: &[ClippedPrimitive], pixels_per_point: f32) {
         let w = self.w;
         let h = self.h;
@@ -238,7 +328,7 @@ impl Rasterizer {
             .map(|n| n.get())
             .unwrap_or(4);
         let nthreads = avail.clamp(1, 8).min(total.max(1)).min(h.max(1));
-        let single = nthreads <= 1 || total < 2500;
+        let single = nthreads <= 1 || total < 2500 || w.saturating_mul(h) <= 600_000;
 
         let Rasterizer {
             rgb, prep, uvpool, ..
@@ -850,5 +940,36 @@ mod tests {
             );
             assert!(raster.rgb.as_chunks::<3>().0.iter().any(|p| p != &BG));
         }
+    }
+
+    #[test]
+    fn dirty_rects_cover_scattered_changes_and_skip_clean_frames() {
+        let mut raster = Rasterizer::new([0, 0, 0]);
+        raster.resize(96, 64);
+        raster.has_prev = true;
+        raster.prev.fill(0);
+        raster.rgb.fill(0);
+        let mut changed = Vec::new();
+        for (ox, oy) in [(9usize, 11usize), (80, 50)] {
+            for y in oy..oy + 2 {
+                for x in ox..ox + 2 {
+                    let i = (y * 96 + x) * 3;
+                    raster.rgb[i..i + 3].copy_from_slice(&[220, 40, 20]);
+                    changed.push((x, y));
+                }
+            }
+        }
+        let rects = raster.dirty_rects(16).expect("changes detected");
+        assert!(rects.len() >= 2, "islands should stay separate: {rects:?}");
+        for (x, y) in changed {
+            assert!(
+                rects
+                    .iter()
+                    .any(|&(x0, y0, x1, y1)| x >= x0 && x < x1 && y >= y0 && y < y1),
+                "changed pixel ({x},{y}) uncovered by {rects:?}"
+            );
+        }
+        raster.mark_clean();
+        assert!(raster.dirty_rects(16).is_none());
     }
 }

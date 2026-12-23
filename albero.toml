@@ -43,6 +43,9 @@ theme = "default"
 # ground     = "#8a968e"   # horizon, roots, grass and pebbles
 # shape_seed = 0           # 0 = stable repo-specific tree; any other integer reshapes it
 # branch_tints = true      # subtle per-branch foliage hue shifts
+# branch_tint_strength = 1.0 # 0.0..=2.0; scales branch tint strength (0 turns tints off)
+# commit_size = 1.0        # 0.5..=2.0; scales every commit marker
+# commit_brightness = 1.0  # 0.2..=2.0; dims or brightens commit markers
 
 # ── Scene extras ─────────────────────────────────────────────────────────────
 [scene]
@@ -53,6 +56,13 @@ theme = "default"
 # comets     = false       # occasional slow comet trails across the sky (moonlit enables this)
 # lake       = false       # minimalist lake beside the tree with falling leaves and ripples (sakura enables this)
 # rising_sun = false       # red sun rises slowly from behind the horizon and stays above the tree (paper enables this)
+# idle_animation = "always" # always | stop; stop pauses background effects after 2 s without input
+# animation_fps = 30       # 1..=60; ambient/theme animation rate (zoom, pan and hover stay up to 60 fps)
+
+# ── Interface overlays ───────────────────────────────────────────────────────
+[ui]
+# minimap        = true         # show the minimap once zoomed in at least 3x
+# minimap_corner = "top-right"  # top-right | top-left | bottom-right | bottom-left
 
 # ── Example: warm paper custom palette ───────────────────────────────────────
 # Uncomment the whole block to start from a hand-tuned light theme.

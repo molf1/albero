@@ -717,8 +717,7 @@ impl Stats {
 }
 
 const KITTY_IMAGE_ID: u32 = 1;
-const ANIMATION_INTERVAL: Duration = Duration::from_millis(50);
-const ANIMATION_IDLE_GRACE: Duration = Duration::from_secs(2);
+const INTERACTION_INTERVAL: Duration = Duration::from_millis(16);
 const SIZE_POLL: Duration = Duration::from_millis(100);
 
 fn send_size_query(out: &mut io::StdoutLock<'_>) {
@@ -726,17 +725,13 @@ fn send_size_query(out: &mut io::StdoutLock<'_>) {
     let _ = out.flush();
 }
 
-fn schedule_next_repaint(delay: Duration, had_input: bool, now: Instant) -> Option<Instant> {
+fn schedule_next_repaint(delay: Duration, frame_start: Instant, now: Instant) -> Option<Instant> {
     if delay == Duration::MAX {
         None
     } else if delay == Duration::ZERO {
-        if had_input {
-            Some(now)
-        } else {
-            Some(now + ANIMATION_INTERVAL)
-        }
+        Some((frame_start + INTERACTION_INTERVAL).max(now))
     } else {
-        Some(now + delay.max(ANIMATION_INTERVAL))
+        Some((frame_start + delay).max(now))
     }
 }
 
@@ -757,11 +752,17 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(UI_SCALE);
     let main_thread = std::thread::current().id();
-    let wake = std::sync::Mutex::new(wake_tx);
+    let wake = std::sync::Arc::new(std::sync::Mutex::new(wake_tx));
+    let wake_cb = wake.clone();
     ctx.set_request_repaint_callback(move |_| {
         if std::thread::current().id() != main_thread
-            && let Ok(tx) = wake.lock()
+            && let Ok(tx) = wake_cb.lock()
         {
+            let _ = tx.send(());
+        }
+    });
+    crate::config::set_reload_waker(move || {
+        if let Ok(tx) = wake.lock() {
             let _ = tx.send(());
         }
     });
@@ -782,7 +783,6 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let mut last_cells = (metrics.cols, metrics.rows);
     let mut last_frame_at = Instant::now();
     let mut next_repaint: Option<Instant> = Some(Instant::now());
-    let mut animate_until = Instant::now() + ANIMATION_IDLE_GRACE;
     let mut avg_work_ms = 16.0f64;
     let env_deadline = env_seconds.map(|secs| *start + Duration::from_secs_f64(secs));
 
@@ -938,7 +938,6 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
             clear_needed = true;
             reset_screen = true;
         }
-        let had_input = got_input || metric_dirty || size_changed || !raw_events.is_empty();
         let t_phase0 = Instant::now();
         let pass_now = Instant::now();
         let predicted_dt = pass_now
@@ -1051,8 +1050,8 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                 raster.mark_clean();
             }
             Backend::Kitty => {
-                let bbox = raster.dirty_bbox();
-                if reset_screen || bbox.is_some() {
+                let dirty = raster.dirty_rects(24);
+                if reset_screen || dirty.is_some() {
                     out_buf.extend_from_slice(b"\x1b[H\x1b[?2026h");
                     if reset_screen {
                         if kitty_image {
@@ -1063,19 +1062,21 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                         clear_needed = false;
                         kitty_image = false;
                     }
-                    if let Some((x0, y0, x1, y1)) = bbox {
+                    if let Some(rects) = dirty {
                         out_buf.extend_from_slice(b"\x1b[H");
                         if kitty_image {
-                            kitty::encode_rect(
-                                &mut out_buf,
-                                &raster.rgb,
-                                w,
-                                x0,
-                                y0,
-                                x1 - x0,
-                                y1 - y0,
-                                KITTY_IMAGE_ID,
-                            )?;
+                            for (x0, y0, x1, y1) in rects {
+                                kitty::encode_rect(
+                                    &mut out_buf,
+                                    &raster.rgb,
+                                    w,
+                                    x0,
+                                    y0,
+                                    x1 - x0,
+                                    y1 - y0,
+                                    KITTY_IMAGE_ID,
+                                )?;
+                            }
                         } else {
                             kitty::encode_frame(&mut out_buf, &raster.rgb, w, h, KITTY_IMAGE_ID)?;
                             kitty_image = true;
@@ -1118,15 +1119,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         if quit {
             break;
         }
-        let now = Instant::now();
-        if had_input || woke {
-            animate_until = now + ANIMATION_IDLE_GRACE;
-        }
-        next_repaint = if !had_input && !woke && now >= animate_until {
-            None
-        } else {
-            schedule_next_repaint(repaint_delay, had_input, now)
-        };
+        next_repaint = schedule_next_repaint(repaint_delay, frame_start, Instant::now());
     }
     Ok(())
 }

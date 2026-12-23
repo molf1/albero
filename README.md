@@ -152,8 +152,8 @@ Every colour, tree palette and scene toggle lives in a plain, commented config f
 
 <sub>
 Load order: <code>--config &lt;path&gt;</code> → <code>ALBERO_CONFIG</code> → <code>./albero.toml</code> → global config.<br>
-Syntax: <code>key = value</code>, <code># comments</code>, sections <code>[window]</code>, <code>[tree]</code>, <code>[scene]</code>.<br>
-Colours: quoted hex <code>"#rrggbb"</code> or <code>"#rgb"</code>. Every key is optional.
+Syntax: TOML (<code>toml</code> + <code>serde</code>), <code># comments</code>, sections <code>[window]</code>, <code>[tree]</code>, <code>[scene]</code>, <code>[ui]</code>.<br>
+Colours: quoted hex <code>"#rrggbb"</code> or <code>"#rgb"</code>. Every key is optional. The file is watched with <code>notify</code>: valid edits reload live (also in Kitty/Sixel); a broken file keeps the last good config and shows a line-numbered error banner.
 </sub>
 
 <br>
@@ -168,10 +168,12 @@ Built-in themes: <b>default</b> · <b>moonlit</b> (night sky) · <b>paper</b> (l
 <sub>
 Change window size with <code>[window] width / height</code> (320–7680 px).<br>
 Changing only <code>[window] background</code> to a light colour automatically switches unspecified colours to a readable light baseline.<br>
-Tune the tree with <code>[tree] wood_dark / wood_light / leaf_dark / leaf_light / ground</code>, <code>shape_seed</code> to reshape it.<br>
+Tune the tree with <code>[tree] wood_dark / wood_light / leaf_dark / leaf_light / ground</code>, <code>shape_seed</code> to reshape it, <code>branch_tints</code>, <code>branch_tint_strength</code> (0–2), and <code>commit_size</code> (0.5–2) / <code>commit_brightness</code> (0.2–2).<br>
 Scene toggles: <code>stars</code>, <code>comets</code>, <code>lake</code>, <code>rising_sun</code>, <code>leaves</code>, <code>insects</code>, <code>motion</code>.<br>
+Animation: <code>idle_animation = "always" | "stop"</code> (default <code>always</code>) and <code>animation_fps</code> (default <code>30</code>, 1–60); zoom/pan/hover stay up to 60 fps, unchanged frames are not sent. With <code>stop</code>, background effects pause after 2 s without input.<br>
+Overlay: <code>[ui] minimap = true</code> and <code>minimap_corner = "top-right" | "top-left" | "bottom-right" | "bottom-left"</code> (falls back to a free corner if the inspector/status bar overlaps).<br>
 <b>moonlit</b> enables stars + comets · <b>paper</b> enables the red sun that rises slowly and stays above the tree · <b>sakura</b> enables the lakeside shore with falling leaves.<br>
-Config mistakes show a clear line-numbered banner.
+Config mistakes show a clear line-numbered banner; idle CPU/bytes measurements are in <a href="docs/perf.md"><code>docs/perf.md</code></a>.
 </sub>
 
 ## Specs
@@ -203,7 +205,7 @@ Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</co
 Terminal backend is chosen by querying the terminal (Kitty <code>a=q</code> + DA1, max 200 ms), not by terminal name; unsupported terminals, pipes and redirected output fall back to the native window cleanly. Sixel is enabled only by <code>--sixel</code>.<br>
 <code>--raster &lt;png&gt;</code> saves a 1280×800 CPU-rasterizer frame with no terminal or window (use <code>--zoom</code>/<code>--focus</code> as with screenshots).<br>
 Set <code>ALBERO_SIXEL_FULL=1</code> to send every Sixel frame as a full opaque frame (no partial updates).<br>
-Kitty output uses zlib compression, one reused image id with partial root-frame updates, and synchronized output (<code>?2026</code>); unchanged frames are skipped, background animation is capped at 20 fps, and idle animation pauses after 2 s without input.<br>
+Kitty output uses zlib compression, one reused image id with partial root-frame updates, and synchronized output (<code>?2026</code>); unchanged frames are skipped, ambient animation defaults to 30 fps in idle (configurable), and zoom/pan stay up to 60 fps.<br>
 Verified manually in Kitty 0.41.1 (Debian 13 VM) using <code>docs/terminal-check.md</code>, plus the Windows 11 native window, pipes/redirection, and the CPU rasterizer PNG. Ghostty was not installed in the test environment.<br>
 Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
 Needs Rust 1.95+, Git CLI for tests, and Kitty or an OpenGL desktop.

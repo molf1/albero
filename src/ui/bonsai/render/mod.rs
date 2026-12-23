@@ -104,6 +104,7 @@ struct TreeKey {
     rel_zoom: u32,
     ppp: u32,
     theme: usize,
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -210,6 +211,7 @@ pub(crate) fn paint(
         rel_zoom: rel_zoom.to_bits(),
         ppp: ppp.to_bits(),
         theme: th() as *const _ as usize,
+        revision: crate::config::revision(),
     };
     if cache.tree_key != Some(tree_key) {
         cache.tree_key = Some(tree_key);

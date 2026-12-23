@@ -186,3 +186,62 @@ The residual differences are confined to the Task-7 animated layer
 (head glow/pulse, ambient insects/falling leaves, grass sway and canopy
 pulse); the cached static glyph tree, branch labels, UI and camera are
 pixel-identical.
+
+# Idle performance (Task 12)
+Measured in the task test VM: Debian 13 (trixie) under QEMU, kitty 0.41.1,
+Xfce, software OpenGL (llvmpipe). Host CPU model is whatever QEMU
+`-accel whpx -cpu max` exposes; treat numbers as relative on this VM, not
+benchmarks of bare metal.
+
+Config for both rows (all other defaults unchanged):
+
+```toml
+theme = "default"
+[scene]
+idle_animation = "always" # or "stop"
+animation_fps = 30
+```
+
+Method: `ALBERO_STATS=1` gives frames/bytes/CPU work; process CPU is read from
+`/proc/<pid>/stat` (`utime + stime`) over a 5 s sample starting 3-4 s after
+launch (after history/reveal settles). Kitty content area is 864×630
+(96×35 cells, 9×18 px cell, 870×644 window). "Idle bytes/s" is output emitted
+while idle; for `stop`, frames after the 2 s activity grace are zero.
+
+| Backend | `idle_animation` | Idle CPU (% of 1 core) | Idle bytes/s | Notes |
+|---|---|---:|---:|---|
+| Kitty | `always` | 14.6% | ~471 KB/s (15,309 B/frame at ~30.8 fps) | 247 frames in 8.03 s |
+| Kitty | `stop` | 0.00% | 0 B/s after 2 s | 69 startup/grace frames, then sleep |
+| Native window (llvmpipe) | `always` | 49.6% | n/a | software OpenGL window; no terminal byte stream |
+| Native window (llvmpipe) | `stop` | 0.00% | n/a | sleeps after 2 s |
+| Sixel (PTY harness) | `always` | 17.2% | ~2.32 MB/s (sampled) | 30.7 fps; adaptive 12..24 palette levels |
+| Sixel (PTY harness) | `stop` | 0.00% | 0 B/s in the 5 s sample | 69 startup/grace frames, then sleep |
+
+Sixel note: no Sixel-capable terminal was installed in the VM, so the Sixel
+backend was run under a PTY that answered the Kitty probe/DA1 query as a
+Sixel terminal (`CSI ?62;4c`) and answered the cell/area queries; stdout was
+counted in the harness. Visual Sixel was not checked in this task.
+
+## Kitty optimization
+
+The first 30 fps Kitty build using one dirty bounding box measured 20.4% idle
+CPU in this VM (above the 15% target). Kept animation on and optimized:
+
+- `flate2` now uses `zlib-rs` (faster zlib compression at the same protocol
+  `o=z`).
+- Small/medium raster frames (≤ 600,000 px, covering the 864×630 VM window)
+  render on the rasterizer's single-thread path; thread-scope setup cost was
+  higher than the work saved on these frames. Larger frames keep the parallel
+  path.
+- Kitty updates split changed pixels into multiple small dirty rectangles
+  (24 px tiles, greedy merge; fallback to one bounding box for dense changes
+  or >24 rectangles). This reduces idle output from ~80 KB/frame to ~15 KB/frame
+  and cuts encode/write CPU.
+
+Result: 14.6% CPU with `idle_animation = "always"` and continuous animation,
+below 15%. Unchanged frames are still skipped. During interaction (zoom/pan),
+the terminal loop uses up to 60 fps; idle ambient animation uses `animation_fps`
+(default 30).
+
+Window CPU with `always` is dominated by llvmpipe software OpenGL in the VM;
+with `stop` it drops to 0.00%.

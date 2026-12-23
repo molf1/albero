@@ -72,15 +72,22 @@ fn a8(v: f32) -> u8 {
 }
 
 pub fn branch_tint(branch: usize) -> [i16; 3] {
-    if branch == 0 {
-        return [3, 1, -2];
+    let cfg = crate::config::config();
+    if !cfg.theme.branch_tints {
+        return [0, 0, 0];
     }
-    let h = (branch as f32 * 0.618_034 + 0.18).fract() * std::f32::consts::TAU;
-    [
-        (h.cos() * 24.0).round() as i16,
-        ((h - 2.094_395).cos() * 24.0).round() as i16,
-        ((h - 4.188_79).cos() * 24.0).round() as i16,
-    ]
+    let raw = if branch == 0 {
+        [3, 1, -2]
+    } else {
+        let h = (branch as f32 * 0.618_034 + 0.18).fract() * std::f32::consts::TAU;
+        [
+            (h.cos() * 24.0).round() as i16,
+            ((h - 2.094_395).cos() * 24.0).round() as i16,
+            ((h - 4.188_79).cos() * 24.0).round() as i16,
+        ]
+    };
+    let scale = cfg.branch_tint_strength;
+    raw.map(|value| (value as f32 * scale).round() as i16)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

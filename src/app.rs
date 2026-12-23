@@ -20,6 +20,7 @@ pub struct AlberoApp {
     title_dragging: bool,
     screenshot: Option<ScreenshotState>,
     debug_positions: bool,
+    config_revision: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,6 +105,7 @@ impl AlberoApp {
             title_dragging: false,
             screenshot: None,
             debug_positions: false,
+            config_revision: crate::config::revision(),
         }
     }
 
@@ -197,6 +199,11 @@ impl AlberoApp {
     }
 
     pub fn frame(&mut self, ui: &mut egui::Ui) {
+        let revision = crate::config::revision();
+        if self.config_revision != revision {
+            self.config_revision = revision;
+            ui::apply_theme(&self.ctx);
+        }
         self.drain_responses();
         self.sync_inspector_requests();
         let mut actions = Vec::new();

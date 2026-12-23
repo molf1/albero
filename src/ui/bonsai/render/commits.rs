@@ -54,11 +54,11 @@ impl CommitLod {
     }
 
     pub fn diamond_radius(count: u32) -> f32 {
-        4.0 + 0.55 * (count.max(1) as f32).ln_1p()
+        (4.0 + 0.55 * (count.max(1) as f32).ln_1p()) * crate::config::config().commit_size
     }
 
     pub fn label_marker_radius(count: u32) -> f32 {
-        3.6 + 0.45 * (count.max(1) as f32).ln_1p()
+        (3.6 + 0.45 * (count.max(1) as f32).ln_1p()) * crate::config::config().commit_size
     }
 }
 
@@ -106,6 +106,7 @@ pub(super) struct CommitKey {
     pub marker_reveal: u32,
     pub rel_zoom: u32,
     pub hovered_branch: u32,
+    pub revision: u64,
 }
 
 impl CommitKey {
@@ -131,6 +132,7 @@ impl CommitKey {
             marker_reveal: (marker_reveal.clamp(0.0, 1.0) * 4096.0).round() as u32,
             rel_zoom: rel_zoom.to_bits(),
             hovered_branch: hovered_branch.unwrap_or(u32::MAX),
+            revision: crate::config::revision(),
         }
     }
 }
@@ -163,6 +165,8 @@ pub(super) fn build_layer(
     hovered_branch: Option<u32>,
 ) -> CommitLayer {
     let lod = CommitLod::from_relative_zoom(rel_zoom);
+    let size = crate::config::config().commit_size;
+    let brightness = crate::config::config().commit_brightness;
     let mut mesh = MeshBuilder::new();
     let mut cells = Vec::new();
     if lod.appear <= 0.001 {
@@ -245,8 +249,10 @@ pub(super) fn build_layer(
             color = mix_color(color, th().text, 0.24);
         }
         alpha0 = alpha0.clamp(0.0, 1.0);
+        alpha0 = (alpha0 * brightness).clamp(0.0, 1.0);
         if lod.dot > 0.01 {
-            let r = (1.12 + 0.24 * (count as f32).ln_1p()) * if is_head { 1.25 } else { 1.0 };
+            let r =
+                (1.12 + 0.24 * (count as f32).ln_1p()) * if is_head { 1.25 } else { 1.0 } * size;
             let dot_base = if is_head {
                 base
             } else {
@@ -255,10 +261,10 @@ pub(super) fn build_layer(
             mesh.circle_filled(screen, r, with_alpha(dot_base, alpha0 * lod.dot));
         }
         if lod.diamond > 0.01 {
-            let r = CommitLod::diamond_radius(count) + if is_head { 0.7 } else { 0.0 };
+            let r = CommitLod::diamond_radius(count) + if is_head { 0.7 * size } else { 0.0 };
             mesh.diamond(
                 screen,
-                r + 2.0,
+                r + 2.0 * size,
                 with_alpha(
                     th().background,
                     0.72 * lod.diamond * marker_reveal * lod.appear,
@@ -271,7 +277,7 @@ pub(super) fn build_layer(
             let r = CommitLod::label_marker_radius(count);
             mesh.diamond(
                 screen,
-                r + 1.4,
+                r + 1.4 * size,
                 with_alpha(th().background, 0.62 * label_a * marker_reveal),
             );
             mesh.diamond(screen, r, with_alpha(color, alpha0 * label_a));
@@ -374,7 +380,8 @@ pub(super) fn paint_labels(
                 layer.viewport,
             );
             let count = cell.agg.count.max(1);
-            let r = CommitLod::label_marker_radius(count) + 1.4 + 1.5;
+            let size = crate::config::config().commit_size;
+            let r = CommitLod::label_marker_radius(count) + (1.4 + 1.5) * size;
             (cell.index, Rect::from_center_size(s, Vec2::splat(r * 2.0)))
         })
         .collect();
@@ -603,6 +610,8 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
     // Commit markers.
     let far = lod.marker_t < 0.04;
     let close = lod.close_t;
+    let size = crate::config::config().commit_size;
+    let brightness = crate::config::config().commit_brightness;
     let total = layout.nodes.len();
     let node_stride = if total > 500 && lod.zoom_rel < 2.2 {
         (total / 240).max(1)
@@ -675,13 +684,14 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             Kind::Merge => 5.6,
             Kind::Root => 4.8,
             Kind::Normal => 4.4,
-        };
+        } * size;
         let r = base_r * zoom_scale * sel_scale * scale * (0.55 + 0.45 * marker_reveal);
         let halo = (2.4 + 0.7 * lod.marker_t + 0.8 * close + if head { 1.5 } else { 0.0 })
             * (0.95 + 0.05 * sel_scale)
             * (1.0 + 0.18 * close)
             * scale
-            * (0.6 + 0.4 * marker_reveal);
+            * (0.6 + 0.4 * marker_reveal)
+            * size;
         let age = if total > 1 {
             idx as f32 / (total - 1) as f32
         } else {
@@ -715,6 +725,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
         marker_a = (marker_a
             * marker_reveal
             * focus_min
+            * brightness
             * if hovered_branch == Some(branch) {
                 1.15
             } else {
@@ -725,8 +736,8 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
         let glow = fresh.max(select_t * 0.5) * focus_min;
         if glow > 0.02 {
             let gl = (0.55 + 0.45 * pulse01(time, idx as f32 * 0.37 + 1.3)) * glow * marker_reveal;
-            painter.circle_filled(s, r + halo + 10.0, with_alpha(accent(), 0.035 * gl));
-            painter.circle_filled(s, r + halo + 4.0, with_alpha(accent(), 0.075 * gl));
+            painter.circle_filled(s, r + halo + 10.0 * size, with_alpha(accent(), 0.035 * gl));
+            painter.circle_filled(s, r + halo + 4.0 * size, with_alpha(accent(), 0.075 * gl));
         }
         painter.circle_filled(
             s,
@@ -750,7 +761,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
         if is_merge {
             let d = r * 1.32;
             painter.add(Shape::convex_polygon(diamond(d), col, Stroke::NONE));
-            outline_diamond(d + 2.5, 1.05, with_alpha(base_col, 0.55 * marker_a));
+            outline_diamond(d + 2.5 * size, 1.05, with_alpha(base_col, 0.55 * marker_a));
         } else if far {
             if head || selected || hovered {
                 painter.add(Shape::convex_polygon(diamond(r * 1.35), col, Stroke::NONE));
@@ -764,8 +775,8 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
                 painter.circle_stroke(s, r, Stroke::new((r * 0.30).clamp(1.1, 1.8), col));
             }
             if scale >= 0.55 && !head {
-                let d0 = r + 2.0 * scale;
-                let d1 = d0 + (1.5 + 0.7 * lod.marker_t) * scale;
+                let d0 = r + 2.0 * scale * size;
+                let d1 = d0 + (1.5 + 0.7 * lod.marker_t) * scale * size;
                 for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                     painter.line_segment(
                         [
@@ -780,7 +791,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
                 painter.circle_filled(s, (r * 0.30).max(0.6), col);
             }
         }
-        let ring = if selected {
+        let ring = (if selected {
             6.2
         } else if hovered {
             5.0
@@ -788,14 +799,14 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             5.6
         } else {
             0.0
-        };
-        let reach = (r + halo).max(r * 1.35 + 1.0).max(r + ring) + 1.5;
+        }) * size;
+        let reach = (r + halo).max(r * 1.35 + size).max(r + ring) + 1.5 * size;
         symbol_rects.push((idx, Rect::from_center_size(s, Vec2::splat(reach * 2.0))));
         let pulse = (time * 2.6 + idx as f32 * 0.7).sin();
         if selected {
             painter.circle_stroke(
                 s,
-                r + 5.2 + pulse * 0.6,
+                r + (5.2 + pulse * 0.6) * size,
                 Stroke::new(
                     1.2,
                     with_alpha(ink(), (0.84 + 0.12 * pulse) * select_t * marker_reveal),
@@ -805,14 +816,14 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
         if hovered && !selected {
             painter.circle_stroke(
                 s,
-                r + 4.4 + pulse * 0.45,
+                r + (4.4 + pulse * 0.45) * size,
                 Stroke::new(1.0, with_alpha(text(), 0.70 * hover_t * marker_reveal)),
             );
         }
         if head {
             painter.circle_stroke(
                 s,
-                r + 5.0 + pulse * 0.55 * (0.4 + 0.6 * close),
+                r + (5.0 + pulse * 0.55 * (0.4 + 0.6 * close)) * size,
                 Stroke::new(
                     1.1,
                     with_alpha(

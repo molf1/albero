@@ -172,6 +172,8 @@ fn run_window(
         "Albero",
         options,
         Box::new(move |cc| {
+            let repaint_ctx = cc.egui_ctx.clone();
+            config::set_reload_waker(move || repaint_ctx.request_repaint());
             let app = AlberoApp::new(cc);
             let app = match screenshot {
                 Some(path) => app.with_screenshot(path, zoom, focus),
