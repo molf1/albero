@@ -77,9 +77,9 @@ pub fn branch_tint(branch: usize) -> [i16; 3] {
     }
     let h = (branch as f32 * 0.618_034 + 0.18).fract() * std::f32::consts::TAU;
     [
-        (h.cos() * 17.0).round() as i16,
-        ((h - 2.094_395).cos() * 17.0).round() as i16,
-        ((h - 4.188_79).cos() * 17.0).round() as i16,
+        (h.cos() * 24.0).round() as i16,
+        ((h - 2.094_395).cos() * 24.0).round() as i16,
+        ((h - 4.188_79).cos() * 24.0).round() as i16,
     ]
 }
 

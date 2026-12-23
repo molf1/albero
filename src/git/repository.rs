@@ -85,6 +85,7 @@ impl Repository {
             is_bare: self.inner.is_bare(),
             head,
             branches: self.branches()?,
+            tags: self.tags()?,
             latest_commit,
         })
     }
@@ -406,6 +407,27 @@ impl Repository {
             .find_blob(oid)
             .map_err(|err| read_error("failed to read blob", err))?;
         Ok(std::mem::take(&mut blob.data))
+    }
+
+    fn tags(&self) -> Result<Vec<(String, String)>, GitError> {
+        let references = self
+            .inner
+            .references()
+            .map_err(|err| read_error("failed to list references", err))?;
+        let mut tags = Vec::new();
+        for item in references
+            .tags()
+            .map_err(|err| read_error("failed to list tags", err))?
+        {
+            let mut reference = item.map_err(|err| read_error("failed to read tag", err))?;
+            let name = short_ref_name(reference.name());
+            let commit = reference
+                .peel_to_commit()
+                .map_err(|err| read_error("failed to resolve tag commit", err))?;
+            tags.push((name, commit.id().to_string()));
+        }
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(tags)
     }
 
     fn branches(&self) -> Result<Vec<Branch>, GitError> {

@@ -9,7 +9,7 @@ use super::super::lod::Lod;
 use super::super::spatial::{CellAgg, SpatialGrid};
 use super::{
     accent, accent_soft, age_color, anim_secs, ink, mix_color, pulse01, smooth01, text, th,
-    with_alpha,
+    tint_color, with_alpha,
 };
 use crate::git::Repository;
 use crate::ui::canvas::CanvasCamera;
@@ -105,6 +105,7 @@ pub(super) struct CommitKey {
     pub viewport: [u32; 4],
     pub marker_reveal: u32,
     pub rel_zoom: u32,
+    pub hovered_branch: u32,
 }
 
 impl CommitKey {
@@ -114,6 +115,7 @@ impl CommitKey {
         viewport: Rect,
         marker_reveal: f32,
         rel_zoom: f32,
+        hovered_branch: Option<u32>,
     ) -> Self {
         Self {
             generation,
@@ -128,6 +130,7 @@ impl CommitKey {
             ],
             marker_reveal: (marker_reveal.clamp(0.0, 1.0) * 4096.0).round() as u32,
             rel_zoom: rel_zoom.to_bits(),
+            hovered_branch: hovered_branch.unwrap_or(u32::MAX),
         }
     }
 }
@@ -157,6 +160,7 @@ pub(super) fn build_layer(
     viewport: Rect,
     rel_zoom: f32,
     marker_reveal: f32,
+    hovered_branch: Option<u32>,
 ) -> CommitLayer {
     let lod = CommitLod::from_relative_zoom(rel_zoom);
     let mut mesh = MeshBuilder::new();
@@ -220,16 +224,27 @@ pub(super) fn build_layer(
         let count = agg.count.max(1);
         let density = 1.0 - (-((count as f32 - 1.0).max(0.0)) * 0.45).exp();
         let bright = 0.64 + 0.36 * density;
-        let is_branch = node.branch_index != 0;
+        let branch = node.branch_index as u32;
+        let is_branch = branch != 0;
+        let branch_focus: f32 = match hovered_branch {
+            None => 1.0,
+            Some(target) if target == branch => 1.25,
+            Some(_) => 0.16,
+        };
         let mut color = mix_color(base, th().text, 0.20 * density);
         let mut alpha0 = (0.80 + 0.16 * (1.0 - age) + if is_head { 0.04 } else { 0.0 })
             * marker_reveal
             * bright
-            * lod.appear;
+            * lod.appear
+            * branch_focus;
         if is_branch {
-            color = mix_color(color, th().text, 0.24);
+            color = tint_color(mix_color(color, th().text, 0.24), branch);
             alpha0 = (alpha0 * 1.20).clamp(0.0, 1.0);
         }
+        if branch_focus > 1.0 {
+            color = mix_color(color, th().text, 0.24);
+        }
+        alpha0 = alpha0.clamp(0.0, 1.0);
         if lod.dot > 0.01 {
             let r = (1.12 + 0.24 * (count as f32).ln_1p()) * if is_head { 1.25 } else { 1.0 };
             let dot_base = if is_head {
@@ -336,6 +351,7 @@ pub(super) fn paint_labels(
     selected_id: Option<&str>,
     head_id: Option<&str>,
     hovered_id: Option<&str>,
+    hovered_branch: Option<u32>,
     generation: u64,
     repo_path: &str,
     subjects: &mut SubjectStore,
@@ -410,34 +426,42 @@ pub(super) fn paint_labels(
         let hovered = hovered_id == Some(id);
         let count = cell.agg.count.max(1);
         let density = 1.0 - (-((count as f32 - 1.0).max(0.0)) * 0.45).exp();
-        let is_branch = node.branch_index != 0;
+        let branch = node.branch_index as u32;
+        let is_branch = branch != 0;
+        let branch_focus: f32 = match hovered_branch {
+            None => 1.0,
+            Some(target) if target == branch => 1.25,
+            Some(_) => 0.18,
+        };
         let alpha = (base_alpha
             * layer.lod.appear
             * layer.marker_reveal
             * (0.72 + 0.28 * density)
-            * if is_branch { 1.18 } else { 1.0 })
-        .clamp(0.0, 1.0);
-        let color = if selected {
-            with_alpha(ink(), alpha)
+            * if is_branch { 1.18 } else { 1.0 }
+            * branch_focus)
+            .clamp(0.0, 1.0);
+        let mut color = if selected {
+            ink()
         } else if head {
-            with_alpha(accent_soft(), alpha)
+            accent_soft()
         } else if hovered {
-            with_alpha(text(), alpha)
+            text()
         } else if subject_mode {
-            with_alpha(
-                mix_color(
-                    text(),
-                    th().secondary(),
-                    if is_branch { 0.18 } else { 0.35 },
-                ),
-                alpha * 0.92,
+            mix_color(
+                text(),
+                th().secondary(),
+                if is_branch { 0.18 } else { 0.35 },
             )
         } else {
-            with_alpha(
-                mix_color(th().muted, text(), if is_branch { 0.78 } else { 0.55 }),
-                alpha * 0.95,
-            )
+            mix_color(th().muted, text(), if is_branch { 0.78 } else { 0.55 })
         };
+        if is_branch {
+            color = tint_color(color, branch);
+        }
+        if branch_focus > 1.0 {
+            color = mix_color(color, th().text, 0.25);
+        }
+        let color = with_alpha(color, alpha * if subject_mode { 0.92 } else { 0.95 });
         let font_size = if subject_mode { 9.4 } else { 9.0 };
         let galley = painter.layout_no_wrap(label_text, FontId::monospace(font_size), color);
         let size = galley.size();
@@ -546,10 +570,12 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
     selected_id: Option<&str>,
     head_id: Option<&str>,
     hovered_id: Option<&str>,
+    hovered_branch: Option<u32>,
     lod: &Lod,
     marker_reveal: f32,
     time: f32,
     reserved_rects: &mut Vec<Rect>,
+    label_hits: &mut Vec<(Rect, String)>,
 ) {
     // Commit markers.
     let far = lod.marker_t < 0.04;
@@ -577,6 +603,12 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             continue;
         }
         let c = &scene.dag.commits[idx];
+        let branch = node.branch_index as u32;
+        let branch_focus: f32 = match hovered_branch {
+            None => 1.0,
+            Some(target) if target == branch => 1.25,
+            Some(_) => 0.16,
+        };
         let selected = selected_id == Some(node.commit_id.as_str());
         let head = head_id == Some(node.commit_id.as_str());
         let hovered = hovered_id == Some(node.commit_id.as_str());
@@ -638,21 +670,36 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             1.0 - smooth01(0.0, 0.16, age)
         };
         let aged = age_color(age, fresh);
-        let base_col = if selected {
+        let mut base_col = if selected {
             ink()
         } else if is_merge {
             mix_color(aged, th().text, 0.30)
         } else {
             aged
         };
-        let marker_a = if selected || hovered {
+        if branch != 0 {
+            base_col = tint_color(base_col, branch);
+        }
+        if branch_focus > 1.0 {
+            base_col = mix_color(base_col, ink(), 0.18);
+        }
+        let focus_min = branch_focus.min(1.0);
+        let mut marker_a = if selected || hovered {
             1.0
         } else {
             (0.76 + 0.22 * (1.0 - age) + 0.04 * lod.marker_t).clamp(0.0, 1.0)
         };
-        let marker_a = marker_a * marker_reveal;
+        marker_a = (marker_a
+            * marker_reveal
+            * focus_min
+            * if hovered_branch == Some(branch) {
+                1.15
+            } else {
+                1.0
+            })
+        .clamp(0.0, 1.0);
         let col = with_alpha(base_col, marker_a);
-        let glow = fresh.max(select_t * 0.5);
+        let glow = fresh.max(select_t * 0.5) * focus_min;
         if glow > 0.02 {
             let gl = (0.55 + 0.45 * pulse01(time, idx as f32 * 0.37 + 1.3)) * glow * marker_reveal;
             painter.circle_filled(s, r + halo + 10.0, with_alpha(accent(), 0.035 * gl));
@@ -661,7 +708,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
         painter.circle_filled(
             s,
             r + halo,
-            with_alpha(th().background, 0.90 * marker_reveal),
+            with_alpha(th().background, 0.90 * marker_reveal * focus_min),
         );
         let diamond = |rad: f32| {
             vec![
@@ -736,7 +783,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
                     1.1,
                     with_alpha(
                         accent_soft(),
-                        (0.58 + 0.16 * close + 0.10 * pulse) * marker_reveal,
+                        (0.58 + 0.16 * close + 0.10 * pulse) * marker_reveal * focus_min,
                     ),
                 ),
             );
@@ -758,31 +805,41 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             let g = painter.layout_no_wrap(
                 "HEAD".to_owned(),
                 FontId::monospace(9.2),
-                with_alpha(accent_soft(), 0.96 * marker_reveal),
+                with_alpha(accent_soft(), 0.96 * marker_reveal * focus_min),
             );
             let g2 = painter.layout_no_wrap(
                 label,
                 FontId::monospace(8.2),
-                with_alpha(text(), 0.88 * marker_reveal),
+                with_alpha(text(), 0.88 * marker_reveal * focus_min),
             );
             let w = g.size().x.max(g2.size().x) + 12.0;
             let h = g.size().y + g2.size().y + 3.0;
             let bx = (s.x + r + 10.0).min(viewport.right() - 12.0 - w);
             let by = s.y - h * 0.5 - 1.0 + (1.0 - marker_reveal) * 4.0;
             let bg = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(w, h));
-            painter.rect_filled(bg, 3.0, with_alpha(th().surface, 0.78 * marker_reveal));
+            painter.rect_filled(
+                bg,
+                3.0,
+                with_alpha(th().surface, 0.78 * marker_reveal * focus_min),
+            );
             let g1h = g.size().y;
             painter.galley(
                 Pos2::new(bx + (w - g.size().x) * 0.5, by + 1.5),
                 g,
-                with_alpha(accent_soft(), 0.96 * marker_reveal),
+                with_alpha(accent_soft(), 0.96 * marker_reveal * focus_min),
             );
             painter.galley(
                 Pos2::new(bx + (w - g2.size().x) * 0.5, by + 1.5 + g1h),
                 g2,
-                with_alpha(text(), 0.88 * marker_reveal),
+                with_alpha(text(), 0.88 * marker_reveal * focus_min),
             );
             reserved_rects.push(bg.expand2(Vec2::new(5.0, 4.0)));
+            let hit_w = bg.width().max(16.0) + 2.0;
+            let hit_h = bg.height().max(16.0) + 2.0;
+            label_hits.push((
+                Rect::from_center_size(bg.center(), Vec2::new(hit_w, hit_h)),
+                node.commit_id.clone(),
+            ));
         }
         if (selected || hovered) && close > 0.25 {
             let g = painter.layout_no_wrap(
@@ -799,7 +856,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             painter.rect_filled(
                 bg,
                 3.0,
-                with_alpha(th().surface, 0.86 * close * marker_reveal),
+                with_alpha(th().surface, 0.78 * close * marker_reveal),
             );
             painter.galley(
                 Pos2::new(bx + 5.0, by + 2.0),
@@ -807,6 +864,12 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
                 with_alpha(ink(), 0.92 * close * marker_reveal),
             );
             reserved_rects.push(bg.expand2(Vec2::new(4.0, 3.0)));
+            let hit_w = bg.width().max(16.0) + 2.0;
+            let hit_h = bg.height().max(16.0) + 2.0;
+            label_hits.push((
+                Rect::from_center_size(bg.center(), Vec2::new(hit_w, hit_h)),
+                node.commit_id.clone(),
+            ));
         }
     }
 }

@@ -102,6 +102,21 @@ pub(crate) struct TreeBoundaryIndicator {
     pub point: TreePoint,
 }
 
+pub(crate) const LABEL_DEFAULT: u8 = 1;
+pub(crate) const LABEL_LOCAL: u8 = 2;
+pub(crate) const LABEL_REMOTE: u8 = 3;
+pub(crate) const LABEL_TAG: u8 = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TreeLabel {
+    pub name: String,
+    pub commit_id: String,
+    pub position: TreePoint,
+    pub priority: u8,
+    pub branch_index: u32,
+    pub side: f32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TreeLayout {
     pub bonsai: Option<crate::ui::bonsai::layout::Scene>,
@@ -109,6 +124,7 @@ pub(crate) struct TreeLayout {
     pub branches: Vec<TreeBranch>,
     pub limbs: Vec<Limb>,
     pub indicators: Vec<TreeBoundaryIndicator>,
+    pub labels: Vec<TreeLabel>,
     pub bounds: TreeBounds,
     node_index: HashMap<String, usize>,
 }
@@ -167,6 +183,7 @@ impl TreeLayout {
                 })
             });
         let mut branch_pairs: Vec<(String, String)> = Vec::new();
+        let mut branch_priorities: Vec<u8> = Vec::new();
         if let Some(branch) = default_branch {
             let name = branch
                 .name
@@ -176,6 +193,7 @@ impl TreeLayout {
                 .unwrap_or(&branch.name)
                 .to_owned();
             branch_pairs.push((name, branch.commit.clone()));
+            branch_priorities.push(LABEL_DEFAULT);
         } else if !head_sha.is_empty() {
             let name = if main_name.is_empty() {
                 "HEAD".to_owned()
@@ -183,10 +201,12 @@ impl TreeLayout {
                 main_name
             };
             branch_pairs.push((name, head_sha.clone()));
+            branch_priorities.push(LABEL_DEFAULT);
         }
         for branch in &local_branches {
             if branch_pairs.first().map(|(name, _)| name.as_str()) != Some(branch.name.as_str()) {
                 branch_pairs.push((branch.name.clone(), branch.commit.clone()));
+                branch_priorities.push(LABEL_LOCAL);
             }
         }
         for branch in &remote_branches {
@@ -210,14 +230,46 @@ impl TreeLayout {
                 display
             };
             branch_pairs.push((name, branch.commit.clone()));
+            branch_priorities.push(LABEL_REMOTE);
         }
-        Self::build_from_history(history, &head_sha, &branch_pairs)
+        let tags = repository
+            .tags
+            .iter()
+            .map(|(name, commit)| (name.clone(), commit.clone()))
+            .collect::<Vec<_>>();
+        Self::build_from_history_with_labels(
+            history,
+            &head_sha,
+            &branch_pairs,
+            &branch_priorities,
+            &tags,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn build_from_history(
         history: &FullHistory,
         head_id: &str,
         branches: &[(String, String)],
+    ) -> Self {
+        let priorities: Vec<u8> = (0..branches.len())
+            .map(|index| {
+                if index == 0 {
+                    LABEL_DEFAULT
+                } else {
+                    LABEL_LOCAL
+                }
+            })
+            .collect();
+        Self::build_from_history_with_labels(history, head_id, branches, &priorities, &[])
+    }
+
+    fn build_from_history_with_labels(
+        history: &FullHistory,
+        head_id: &str,
+        branches: &[(String, String)],
+        branch_priorities: &[u8],
+        tags: &[(String, String)],
     ) -> Self {
         let n = history.commits.len();
         if n == 0 {
@@ -227,6 +279,7 @@ impl TreeLayout {
                 branches: Vec::new(),
                 limbs: Vec::new(),
                 indicators: Vec::new(),
+                labels: Vec::new(),
                 bounds: TreeBounds::point(TreePoint { x: 0.0, y: 0.0 }),
                 node_index: HashMap::new(),
             };
@@ -422,12 +475,51 @@ impl TreeLayout {
             .enumerate()
             .map(|(i, node)| (node.commit_id.clone(), i))
             .collect();
+        let mut labels: Vec<TreeLabel> = Vec::new();
+        for (index, (name, sha)) in branches.iter().enumerate() {
+            let Some(&node_idx) = id_to_index.get(sha.as_str()) else {
+                continue;
+            };
+            let Some(node) = nodes.get(node_idx) else {
+                continue;
+            };
+            labels.push(TreeLabel {
+                name: name.clone(),
+                commit_id: node.commit_id.clone(),
+                position: node.position,
+                priority: branch_priorities.get(index).copied().unwrap_or(LABEL_LOCAL),
+                branch_index: node.branch_index as u32,
+                side: if node.position.x >= 0.0 { 1.0 } else { -1.0 },
+            });
+        }
+        for (name, sha) in tags {
+            let Some(&node_idx) = id_to_index.get(sha.as_str()) else {
+                continue;
+            };
+            let Some(node) = nodes.get(node_idx) else {
+                continue;
+            };
+            labels.push(TreeLabel {
+                name: name.clone(),
+                commit_id: node.commit_id.clone(),
+                position: node.position,
+                priority: LABEL_TAG,
+                branch_index: node.branch_index as u32,
+                side: if node.position.x >= 0.0 { 1.0 } else { -1.0 },
+            });
+        }
+        labels.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         Self {
             bonsai: Some(scene),
             nodes,
             branches: out_branches,
             limbs,
             indicators: Vec::new(),
+            labels,
             bounds: TreeBounds {
                 min_x,
                 min_y,
@@ -595,5 +687,57 @@ mod tests {
         assert!(scene.chain_nodes[0].len() <= 40);
         let (_, min_y, _, max_y) = scene.bounds;
         assert!(max_y - min_y < 3000.0);
+    }
+
+    #[test]
+    fn ref_labels_keep_priority_order_and_include_tags() {
+        let history = FullHistory {
+            commits: vec![
+                compact(1, 100, 0, 1),
+                compact(2, 90, 1, 1),
+                compact(3, 80, 2, 1),
+                compact(4, 70, 3, 0),
+            ],
+            parents: vec![1, 2, 3],
+            authors: vec!["Author <author@example.com>".to_owned()],
+            refs: vec![
+                ("main".to_owned(), 0),
+                ("feature".to_owned(), 1),
+                ("origin/remote".to_owned(), 2),
+                ("v1.0".to_owned(), 3),
+            ],
+        };
+        let branches = vec![
+            ("main".to_owned(), oid(1).to_string()),
+            ("feature".to_owned(), oid(2).to_string()),
+            ("origin/remote".to_owned(), oid(3).to_string()),
+        ];
+        let priorities = [LABEL_DEFAULT, LABEL_LOCAL, LABEL_REMOTE];
+        let tags = vec![("v1.0".to_owned(), oid(4).to_string())];
+        let layout = TreeLayout::build_from_history_with_labels(
+            &history,
+            &oid(1).to_string(),
+            &branches,
+            &priorities,
+            &tags,
+        );
+        let names: Vec<&str> = layout
+            .labels
+            .iter()
+            .map(|label| label.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["main", "feature", "origin/remote", "v1.0"]);
+        let prios: Vec<u8> = layout.labels.iter().map(|label| label.priority).collect();
+        assert_eq!(
+            prios,
+            vec![LABEL_DEFAULT, LABEL_LOCAL, LABEL_REMOTE, LABEL_TAG]
+        );
+        assert!(
+            layout
+                .labels
+                .iter()
+                .all(|label| label.position.x.is_finite())
+        );
+        assert_eq!(layout.nodes.len(), 4);
     }
 }

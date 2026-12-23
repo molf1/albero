@@ -7,6 +7,7 @@ pub struct RepositoryOverview {
     pub is_bare: bool,
     pub head: Head,
     pub branches: Vec<Branch>,
+    pub tags: Vec<(String, String)>,
     pub latest_commit: Option<Commit>,
 }
 

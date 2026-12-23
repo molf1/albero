@@ -78,6 +78,15 @@ fn smooth01(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+pub(super) fn tint_color(color: Color32, branch: u32) -> Color32 {
+    let tint = super::glyph::branch_tint(branch as usize);
+    Color32::from_rgb(
+        (color.r() as i16 + tint[0]).clamp(0, 255) as u8,
+        (color.g() as i16 + tint[1]).clamp(0, 255) as u8,
+        (color.b() as i16 + tint[2]).clamp(0, 255) as u8,
+    )
+}
+
 fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
@@ -139,6 +148,7 @@ pub(crate) fn paint(
     repo_path: &str,
     camera: &CanvasCamera,
     viewport: Rect,
+    minimap_rect: Option<Rect>,
     selected_id: Option<&str>,
     head_id: Option<&str>,
     hovered_id: Option<&str>,
@@ -174,6 +184,9 @@ pub(crate) fn paint(
             viewport,
         )
     };
+    let hovered_branch = hovered_id
+        .and_then(|id| layout.node(id))
+        .map(|node| node.branch_index as u32);
 
     scene_fx::paint_mist(painter, scene, &to_screen, reveal);
     let bg_time = if reduced { 0.0 } else { time };
@@ -241,7 +254,14 @@ pub(crate) fn paint(
         reduced,
     );
 
-    let commit_key = commits::CommitKey::new(generation, camera, viewport, marker_reveal, rel_zoom);
+    let commit_key = commits::CommitKey::new(
+        generation,
+        camera,
+        viewport,
+        marker_reveal,
+        rel_zoom,
+        hovered_branch,
+    );
     if cache.commit_key != Some(commit_key) {
         cache.commit_key = Some(commit_key);
         cache.commit_layer = Some(commits::build_layer(
@@ -253,6 +273,7 @@ pub(crate) fn paint(
             viewport,
             rel_zoom,
             marker_reveal,
+            hovered_branch,
         ));
         cache.label_hits.clear();
         cache.label_camera = None;
@@ -277,6 +298,10 @@ pub(crate) fn paint(
         );
     }
     let mut reserved_rects: Vec<Rect> = Vec::new();
+    if let Some(rect) = minimap_rect {
+        reserved_rects.push(rect.expand(4.0));
+    }
+    let mut label_hits = Vec::new();
     commits::paint_skeleton_commits(
         painter,
         layout,
@@ -287,23 +312,26 @@ pub(crate) fn paint(
         selected_id,
         head_id,
         hovered_id,
+        hovered_branch,
         &lod,
         marker_reveal,
         time,
         &mut reserved_rects,
+        &mut label_hits,
     );
     labels::paint_labels(
         painter,
         layout,
-        scene,
         &to_screen,
         viewport,
         selected_id,
+        hovered_id,
+        hovered_branch,
         lod.close_t,
         marker_reveal,
         &mut reserved_rects,
+        &mut label_hits,
     );
-    let mut label_hits = Vec::new();
     if let Some(layer) = cache.commit_layer.as_ref() {
         commits::paint_labels(
             painter,
@@ -312,6 +340,7 @@ pub(crate) fn paint(
             selected_id,
             head_id,
             hovered_id,
+            hovered_branch,
             generation,
             repo_path,
             &mut cache.subjects,

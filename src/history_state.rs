@@ -14,6 +14,7 @@ pub struct RepositoryInfo {
     pub is_bare: bool,
     pub head: Head,
     pub branches: Vec<Branch>,
+    pub tags: Vec<(String, String)>,
 }
 
 impl RepositoryInfo {
@@ -796,6 +797,7 @@ mod tests {
                 kind: BranchKind::Local,
                 commit: head.to_owned(),
             }],
+            tags: Vec::new(),
         }
     }
 
@@ -980,6 +982,7 @@ mod tests {
                     branch: "main".to_owned(),
                 },
                 branches: Vec::new(),
+                tags: Vec::new(),
             },
             history: history(Vec::new(), Vec::new()),
 
@@ -1270,6 +1273,7 @@ mod tests {
                     branch: "main".to_owned(),
                 },
                 branches: Vec::new(),
+                tags: Vec::new(),
             },
             history: history(Vec::new(), Vec::new()),
 

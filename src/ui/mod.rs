@@ -745,6 +745,7 @@ fn canvas_screen(
         &cache.canvas.camera,
         cache.canvas.initial_zoom(),
         canvas_rect,
+        minimap_rect,
         current_selected.as_deref(),
         head_id.as_deref(),
         hovered_id.as_deref(),
@@ -2198,6 +2199,7 @@ mod tests {
                     commit: m,
                 },
                 branches: Vec::new(),
+                tags: Vec::new(),
             },
             history,
 

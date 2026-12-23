@@ -519,3 +519,24 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_branch_indices_cover_normal_commits() {
+        let parents = vec![vec![1, 2], vec![3], vec![3], vec![]];
+        let kinds = [Kind::Merge, Kind::Normal, Kind::Normal, Kind::Root];
+        let scene = build_bonsai(
+            42,
+            0,
+            &parents,
+            &kinds,
+            vec!["main".to_owned(), "feature".to_owned()],
+            vec![0, 2],
+        );
+        let branches = commit_branch_indices(&scene);
+        assert_eq!(branches, vec![0, 0, 1, 0]);
+    }
+}

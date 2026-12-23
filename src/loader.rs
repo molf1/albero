@@ -402,6 +402,7 @@ fn load_first_history(
         is_bare: overview.is_bare,
         head: overview.head,
         branches: overview.branches,
+        tags: overview.tags,
     };
     let cancel = shared.lifecycle_cancel();
     let mut last_progress: Option<Instant> = None;
