@@ -14,9 +14,29 @@ use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, P
 use raster::Rasterizer;
 use sixel::SixelPalette;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleKey {
+    pub generation: u64,
+    pub commits: usize,
+    pub revision: u64,
+    pub camera_x: u32,
+    pub camera_y: u32,
+    pub zoom: u32,
+    pub viewport: [u32; 4],
+    pub selection: u64,
+}
+
 pub trait TerminalApp {
     fn frame(&mut self, ui: &mut egui::Ui);
     fn background(&self) -> [u8; 3];
+    fn idle_key(&self, viewport: Rect) -> Option<IdleKey> {
+        let _ = viewport;
+        None
+    }
+    fn set_static_only(&mut self, _static_only: bool) {}
+    fn paint_idle_particles(&mut self, _ui: &mut egui::Ui, _viewport: Rect, _time: f32) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,6 +143,7 @@ enum TermEvent {
     KittyOk,
     TextArea { w: usize, h: usize },
     CellSize { w: usize, h: usize },
+    Focus(bool),
 }
 
 struct Parser {
@@ -274,6 +295,8 @@ impl Parser {
         let body = &seq[2..seq.len() - 1];
         let text = std::str::from_utf8(body).unwrap_or("");
         match final_b {
+            b'I' => self.events.push(TermEvent::Focus(true)),
+            b'O' => self.events.push(TermEvent::Focus(false)),
             b'c' if text.starts_with('?') => {
                 self.events.push(TermEvent::Da1(text[1..].to_owned()));
             }
@@ -341,6 +364,7 @@ impl Session {
         if backend == Backend::Kitty && pixel_mouse {
             out.write_all(b"\x1b[?1016h")?;
         }
+        out.write_all(b"\x1b[?1004h")?;
         out.write_all(b"\x1b[2J\x1b[H")?;
         out.flush()?;
         Ok(Self {
@@ -357,7 +381,7 @@ impl Drop for Session {
             let _ = out.write_all(b"\x1b_Ga=d,d=a,q=2\x1b\\");
         }
         let _ = out.write_all(
-            b"\x1b[?1006l\x1b[?1016l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l",
+            b"\x1b[?1004l\x1b[?1006l\x1b[?1016l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l",
         );
         let _ = out.flush();
         self.guard.take();
@@ -642,7 +666,7 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let sent_fps = stats.frames as f64 / exit_time.as_secs_f64().max(1e-6);
     let loop_fps = stats.ticks as f64 / exit_time.as_secs_f64().max(1e-6);
     let report = format!(
-        "backend={:?} size={}x{} cols={}x{} cell={:.1}x{:.1} ticks={} frames={} seconds={:.2} loop_fps={:.1} fps={:.1} avg_work_ms={:.2} avg_bytes={} levels={}..{} level_changes={} ms(egui={:.2} run={:.2} tess={:.2} raster={:.2} enc={:.2} write={:.2}) tris={} px={} text_px={}\n",
+        "backend={:?} size={}x{} cols={}x{} cell={:.1}x{:.1} ticks={} frames={} seconds={:.2} loop_fps={:.1} fps={:.1} avg_work_ms={:.2} avg_bytes={} levels={}..{} level_changes={} ms(ui={:.2} tess={:.2} raster={:.2} diff={:.2} zlib={:.2} write={:.2}) tris={} px={} text_px={}\n",
         backend,
         metrics.content_w,
         metrics.content_h,
@@ -660,10 +684,10 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         stats.min_levels,
         stats.max_levels,
         stats.level_changes,
-        stats.per_tick_ms(stats.t_egui),
         stats.per_tick_ms(stats.t_run),
         stats.per_tick_ms(stats.t_tess),
         stats.per_tick_ms(stats.t_raster),
+        stats.per_tick_ms(stats.t_diff),
         stats.per_tick_ms(stats.t_encode),
         stats.per_tick_ms(stats.t_write),
         stats.tris,
@@ -687,10 +711,10 @@ struct Stats {
     level_changes: u32,
     min_levels: usize,
     max_levels: usize,
-    t_egui: Duration,
     t_run: Duration,
     t_tess: Duration,
     t_raster: Duration,
+    t_diff: Duration,
     t_encode: Duration,
     t_write: Duration,
     tris: u64,
@@ -717,19 +741,29 @@ impl Stats {
 }
 
 const KITTY_IMAGE_ID: u32 = 1;
-const INTERACTION_INTERVAL: Duration = Duration::from_millis(16);
 const SIZE_POLL: Duration = Duration::from_millis(100);
+const IDLE_STATIC_DELAY: Duration = Duration::from_millis(1200);
 
 fn send_size_query(out: &mut io::StdoutLock<'_>) {
     let _ = out.write_all(b"\x1b[16t\x1b[14t");
     let _ = out.flush();
 }
 
+fn interaction_interval() -> Duration {
+    let fps = crate::config::config().scene.interaction_fps.max(1);
+    Duration::from_secs_f64(1.0 / f64::from(fps))
+}
+
+fn idle_interval() -> Duration {
+    let fps = crate::config::config().scene.idle_fps.max(1);
+    Duration::from_secs_f64(1.0 / f64::from(fps))
+}
+
 fn schedule_next_repaint(delay: Duration, frame_start: Instant, now: Instant) -> Option<Instant> {
     if delay == Duration::MAX {
         None
     } else if delay == Duration::ZERO {
-        Some((frame_start + INTERACTION_INTERVAL).max(now))
+        Some((frame_start + interaction_interval()).max(now))
     } else {
         Some((frame_start + delay).max(now))
     }
@@ -785,6 +819,13 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let mut next_repaint: Option<Instant> = Some(Instant::now());
     let mut avg_work_ms = 16.0f64;
     let env_deadline = env_seconds.map(|secs| *start + Duration::from_secs_f64(secs));
+    let idle_ctx = egui::Context::default();
+    idle_ctx.set_pixels_per_point(UI_SCALE);
+    let mut static_base: Option<Vec<u8>> = None;
+    let mut static_key: Option<IdleKey> = None;
+    let mut overlay_dirty: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut focused = true;
+    let mut activity_at = Instant::now();
 
     stats.min_levels = levels;
     stats.max_levels = levels;
@@ -855,6 +896,39 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         if !(due || woke || got_input || has_events || size_changed) {
             continue;
         }
+        let external_activity = got_input || woke || has_events || size_changed;
+        if external_activity {
+            activity_at = Instant::now();
+            static_base = None;
+            static_key = None;
+            overlay_dirty.clear();
+        }
+        let viewport = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(
+                metrics.content_w as f32 / UI_SCALE,
+                metrics.content_h as f32 / UI_SCALE,
+            ),
+        );
+        let current_idle_key = if focused {
+            app.idle_key(viewport)
+        } else {
+            None
+        };
+        if static_base.is_some() && static_key != current_idle_key {
+            static_base = None;
+            static_key = None;
+            overlay_dirty.clear();
+        }
+        let idle_age = activity_at.elapsed();
+        let cfg_idle = crate::config::config();
+        let idle_animating = cfg_idle.scene.motion
+            && (cfg_idle.scene.idle_animation == crate::config::IdleAnimation::Always
+                || idle_age < Duration::from_secs(2));
+        let can_fast = focused && idle_animating && current_idle_key.is_some();
+        let mut use_fast = can_fast && static_base.is_some();
+        let build_static =
+            !use_fast && can_fast && static_base.is_none() && idle_age >= IDLE_STATIC_DELAY;
         stats.ticks += 1;
         let frame_start = Instant::now();
 
@@ -930,6 +1004,15 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                         metrics.cell_h = h as f32;
                     }
                 }
+                TermEvent::Focus(value) => {
+                    if focused != value {
+                        focused = value;
+                        static_base = None;
+                        static_key = None;
+                        overlay_dirty.clear();
+                        activity_at = Instant::now();
+                    }
+                }
                 TermEvent::Da1(_) | TermEvent::KittyOk => {}
             }
         }
@@ -938,47 +1021,95 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
             clear_needed = true;
             reset_screen = true;
         }
-        let t_phase0 = Instant::now();
-        let pass_now = Instant::now();
-        let predicted_dt = pass_now
-            .duration_since(last_frame_at)
-            .as_secs_f32()
-            .clamp(1.0 / 240.0, 1.0 / 20.0);
-        last_frame_at = pass_now;
-        let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                Pos2::ZERO,
-                Vec2::new(
-                    metrics.content_w as f32 / UI_SCALE,
-                    metrics.content_h as f32 / UI_SCALE,
-                ),
-            )),
-            time: Some(pass_now.saturating_duration_since(*start).as_secs_f64()),
-            predicted_dt,
-            focused: true,
-            events: raw_events,
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
-        let repaint_delay = output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .map(|v| v.repaint_delay)
-            .unwrap_or(Duration::MAX);
-        raster.apply_textures(&output.textures_delta);
-        output.textures_delta.clear();
-        let t_run_end = Instant::now();
-        let primitives = ctx.tessellate(output.shapes, UI_SCALE);
-        let t_phase1 = Instant::now();
-        stats.t_run += t_run_end - t_phase0;
-        stats.t_tess += t_phase1 - t_run_end;
-        raster.render(&primitives, UI_SCALE);
-        stats.tris = raster.stat_tris;
-        stats.px = raster.stat_px;
-        stats.text_px = raster.stat_text_px;
-        let t_phase2 = Instant::now();
-        stats.t_egui += t_phase1 - t_phase0;
-        stats.t_raster += t_phase2 - t_phase1;
+        if build_static {
+            app.set_static_only(true);
+            let pass_now = Instant::now();
+            let raw = egui::RawInput {
+                screen_rect: Some(viewport),
+                time: Some(pass_now.saturating_duration_since(*start).as_secs_f64()),
+                predicted_dt: 1.0 / 60.0,
+                focused,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
+            raster.apply_textures(&output.textures_delta);
+            output.textures_delta.clear();
+            let primitives = ctx.tessellate(output.shapes, UI_SCALE);
+            raster.render(&primitives, UI_SCALE);
+            static_base = Some(raster.rgb.clone());
+            static_key = current_idle_key;
+            overlay_dirty.clear();
+            app.set_static_only(false);
+            use_fast = true;
+        }
+        let repaint_delay;
+        let t_phase2;
+        if use_fast {
+            let t_phase0 = Instant::now();
+            let pass_now = Instant::now();
+            let elapsed = pass_now.saturating_duration_since(*start);
+            let raw = egui::RawInput {
+                screen_rect: Some(viewport),
+                time: Some(elapsed.as_secs_f64()),
+                predicted_dt: 1.0 / 60.0,
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = idle_ctx.run_ui(raw, |ui| {
+                app.paint_idle_particles(ui, viewport, elapsed.as_secs_f32());
+            });
+            output.textures_delta.clear();
+            let t_run_end = Instant::now();
+            let primitives = idle_ctx.tessellate(output.shapes, UI_SCALE);
+            let t_phase1 = Instant::now();
+            stats.t_run += t_run_end - t_phase0;
+            stats.t_tess += t_phase1 - t_run_end;
+            if let Some(base) = &static_base {
+                raster.restore_rects(base, &overlay_dirty);
+            }
+            raster.render_in_place(&primitives, UI_SCALE);
+            stats.tris = raster.stat_tris;
+            stats.px = raster.stat_px;
+            stats.text_px = raster.stat_text_px;
+            t_phase2 = Instant::now();
+            stats.t_raster += t_phase2 - t_phase1;
+            repaint_delay = idle_interval();
+        } else {
+            let t_phase0 = Instant::now();
+            let pass_now = Instant::now();
+            let predicted_dt = pass_now
+                .duration_since(last_frame_at)
+                .as_secs_f32()
+                .clamp(1.0 / 240.0, 1.0 / 20.0);
+            last_frame_at = pass_now;
+            let raw = egui::RawInput {
+                screen_rect: Some(viewport),
+                time: Some(pass_now.saturating_duration_since(*start).as_secs_f64()),
+                predicted_dt,
+                focused,
+                events: raw_events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
+            repaint_delay = output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|v| v.repaint_delay)
+                .unwrap_or(Duration::MAX);
+            raster.apply_textures(&output.textures_delta);
+            output.textures_delta.clear();
+            let t_run_end = Instant::now();
+            let primitives = ctx.tessellate(output.shapes, UI_SCALE);
+            let t_phase1 = Instant::now();
+            stats.t_run += t_run_end - t_phase0;
+            stats.t_tess += t_phase1 - t_run_end;
+            raster.render(&primitives, UI_SCALE);
+            stats.tris = raster.stat_tris;
+            stats.px = raster.stat_px;
+            stats.text_px = raster.stat_text_px;
+            t_phase2 = Instant::now();
+            stats.t_raster += t_phase2 - t_phase1;
+        }
 
         let w = raster.w;
         let h = raster.h;
@@ -986,7 +1117,11 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         let mut sent_frame = false;
         match backend {
             Backend::Sixel => {
-                if let Some((bx0, by0, bx1, by1)) = raster.dirty_bbox() {
+                let dirty = raster.dirty_bbox();
+                if use_fast && dirty.is_some() {
+                    overlay_dirty = dirty.map(|rect| vec![rect]).unwrap_or_default();
+                }
+                if let Some((bx0, by0, bx1, by1)) = dirty {
                     let full = sixel_full || reset_screen || clear_needed || !raster.has_prev;
                     let mut partial = None;
                     if !full {
@@ -1050,7 +1185,13 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                 raster.mark_clean();
             }
             Backend::Kitty => {
+                let t_diff0 = Instant::now();
                 let dirty = raster.dirty_rects(24);
+                let t_diff_elapsed = t_diff0.elapsed();
+                stats.t_diff += t_diff_elapsed;
+                if use_fast && let Some(rects) = &dirty {
+                    overlay_dirty = rects.clone();
+                }
                 if reset_screen || dirty.is_some() {
                     out_buf.extend_from_slice(b"\x1b[H\x1b[?2026h");
                     if reset_screen {
@@ -1089,7 +1230,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                     out.write_all(&out_buf)?;
                     out.flush()?;
                     let t_phase4 = Instant::now();
-                    stats.t_encode += t_phase3 - t_phase2;
+                    stats.t_encode += t_phase3 - t_phase2 - t_diff_elapsed;
                     stats.t_write += t_phase4 - t_phase3;
                 }
             }
@@ -1119,7 +1260,17 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         if quit {
             break;
         }
-        next_repaint = schedule_next_repaint(repaint_delay, frame_start, Instant::now());
+        if !focused {
+            next_repaint = None;
+        } else if use_fast {
+            let now = Instant::now();
+            let keep = crate::config::config().scene.idle_animation
+                == crate::config::IdleAnimation::Always
+                || now.duration_since(activity_at) < Duration::from_secs(2);
+            next_repaint = keep.then(|| (frame_start + idle_interval()).max(now));
+        } else {
+            next_repaint = schedule_next_repaint(repaint_delay, frame_start, Instant::now());
+        }
     }
     Ok(())
 }
@@ -1153,6 +1304,17 @@ mod tests {
         );
         assert_eq!(choose_backend(None, false, || true), Some(Backend::Kitty));
         assert_eq!(choose_backend(None, false, || false), None);
+    }
+
+    #[test]
+    fn parser_detects_terminal_focus_events() {
+        let mut parser = Parser::new();
+        parser.feed(b"\x1b[O\x1b[I");
+        assert!(matches!(
+            parser.events.first(),
+            Some(TermEvent::Focus(false))
+        ));
+        assert!(matches!(parser.events.get(1), Some(TermEvent::Focus(true))));
     }
 
     #[test]

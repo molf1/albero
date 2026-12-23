@@ -14,7 +14,7 @@ use super::glyph::GlyphGrid;
 use super::lod::{Lod, silhouette_alpha, static_layer_alpha};
 use super::spatial::SpatialGrid;
 use crate::ui::canvas::CanvasCamera;
-use crate::ui::tree_layout::TreeLayout;
+use crate::ui::tree_layout::{TreeLayout, TreePoint};
 
 // Frozen sway/pulse phase of the cached Task-7 glyph layer at the start frame.
 const LEGACY_TREE_PHASE: f32 = 1.822;
@@ -109,6 +109,7 @@ struct TreeKey {
 
 #[derive(Default)]
 pub(crate) struct RenderCache {
+    pub(crate) static_only: bool,
     tree_key: Option<TreeKey>,
     tree_mesh: Option<Arc<Mesh>>,
     silhouette_mesh: Option<Arc<Mesh>>,
@@ -136,6 +137,38 @@ impl RenderCache {
             .find(|(rect, _)| rect.contains(pos))
             .map(|(_, id)| id.as_str())
     }
+}
+
+pub(crate) fn paint_ambient_overlay(
+    painter: &Painter,
+    layout: &TreeLayout,
+    camera: &CanvasCamera,
+    viewport: Rect,
+    time: f32,
+) {
+    let Some(scene) = layout.bonsai.as_ref() else {
+        return;
+    };
+    let (min_x, min_y, max_x, max_y) = scene.bounds;
+    let bw = (max_x - min_x).max(1.0);
+    let bh = (max_y - min_y).max(1.0);
+    let fit = ((viewport.width() - 112.0).max(40.0) / bw)
+        .min((viewport.height() - 112.0).max(40.0) / bh)
+        .max(1e-4);
+    let zoom_rel = (camera.zoom / fit).clamp(0.15, 12.0);
+    let lod = Lod::from_zoom(zoom_rel, 1.0);
+    let to_screen = |p: GP| camera.world_to_screen(TreePoint { x: p.x, y: p.y }, viewport);
+    foliage::paint_ambient(
+        painter,
+        scene,
+        &to_screen,
+        viewport,
+        camera.zoom,
+        1.0,
+        time,
+        lod.decor_t,
+        !crate::config::config().scene.motion,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -244,17 +277,19 @@ pub(crate) fn paint(
         painter.add(Shape::mesh(mesh.clone()));
     }
 
-    foliage::paint_ambient(
-        painter,
-        scene,
-        &to_screen,
-        viewport,
-        camera.zoom,
-        reveal,
-        time,
-        lod.decor_t,
-        reduced,
-    );
+    if !cache.static_only {
+        foliage::paint_ambient(
+            painter,
+            scene,
+            &to_screen,
+            viewport,
+            camera.zoom,
+            reveal,
+            time,
+            lod.decor_t,
+            reduced,
+        );
+    }
 
     let commit_key = commits::CommitKey::new(
         generation,

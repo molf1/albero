@@ -57,7 +57,8 @@ theme = "default"
 # lake       = false       # minimalist lake beside the tree with falling leaves and ripples (sakura enables this)
 # rising_sun = false       # red sun rises slowly from behind the horizon and stays above the tree (paper enables this)
 # idle_animation = "always" # always | stop; stop pauses background effects after 2 s without input
-# animation_fps = 30       # 1..=60; ambient/theme animation rate (zoom, pan and hover stay up to 60 fps)
+# idle_fps = 12          # 1..=60; ambient/theme animation rate while idle
+# interaction_fps = 60   # 1..=60; zoom, pan and hover animation rate
 
 # ── Interface overlays ───────────────────────────────────────────────────────
 [ui]

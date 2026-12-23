@@ -245,3 +245,88 @@ the terminal loop uses up to 60 fps; idle ambient animation uses `animation_fps`
 
 Window CPU with `always` is dominated by llvmpipe software OpenGL in the VM;
 with `stop` it drops to 0.00%.
+
+# Idle performance (Task 13)
+
+Same VM and 864×630 Kitty content area as Task 12. Defaults now use
+`idle_fps = 12` and `interaction_fps = 60` (both configurable 1–60).
+
+## Initial idle profile (before optimization)
+
+Old full-frame path at 30 fps, 864×630, default theme, `ALBERO_STATS=1`:
+`avg_work_ms = 5.10` per tick. Breakdown (ms/tick and share of work):
+
+| Stage | ms/tick | Share |
+| --- | ---: | ---: |
+| egui UI | 0.22 | 4.3% |
+| Tessellation | 0.88 | 17.3% |
+| Raster | 3.31 | 64.9% |
+| Dirty diff | 0.16 | 3.1% |
+| zlib/base64 encode | 0.27 | 5.3% |
+| stdout write | 0.27 | 5.3% |
+
+Raster dominated the old idle frame (24,646 triangles, 87,522 px).
+
+## Changes
+
+- Cache the static rendered layer keyed by data generation/count, config
+  revision, camera, selection and viewport size; any input, focus change,
+  wake, resize or invalidation drops the cache and triggers a full frame.
+- During idle, draw only ambient particles over the cached static base,
+  restore the previous particle dirty rectangles before redrawing, and send
+  only newly dirty particle rectangles (Kitty/Sixel partial updates).
+- `idle_fps` (default 12) controls idle animation scheduling; interaction
+  frames (zoom, pan, hover) use `interaction_fps` (default 60). Motion remains
+  time-based.
+- Enable terminal focus reporting (`?1004h`); disable it on exit with all
+  other terminal modes restored. Focus out pauses scheduling immediately;
+  focus in resumes immediately.
+
+## Idle fps scan (after optimization)
+
+Steady-state Kitty idle CPU from `/proc/<pid>/stat` and output from
+`/proc/<pid>/io` `wchar`, sampled for 5 s starting 3.5 s after launch:
+
+| `idle_fps` | CPU (% of 1 core) | Output KB/s |
+| ---: | ---: | ---: |
+| 8 | 0.60% | 102 |
+| 12 | 1.00% | 149 |
+| 15 | 1.20% | 184 |
+| 30 | 3.00% | 361 |
+
+Fast idle frame stats (`ALBERO_STATS=1`, 12 fps, 6 s run including startup):
+`avg_work_ms = 2.84`, breakdown `ui=0.32 tess=0.34 raster=1.34 diff=0.18
+zlib=0.37 write=0.21` ms/tick. Steady frames rasterize 272 triangles / 253 px
+instead of a full frame.
+
+## Focus pause/resume (Kitty)
+
+Live window focus test over 864×630 Kitty (`idle_fps = 12`):
+
+| State | CPU (% of 1 core) | Output |
+| --- | ---: | ---: |
+| Focused baseline | 0.50% | ~148 KB/s |
+| Unfocused (3 s sample) | 0.00% | 0 B/s |
+| Refocused (first 2 s) | 2.99% | ~157 KB/s |
+
+A forced-Kitty PTY run confirmed `?1004h` on enter and the final restore
+sequence includes `?1004l`, mouse/focus disables, `?7h`, `?25h`, `?1049l`.
+
+## Before/after summary
+
+Before = Task 12 baseline (`idle_fps` 30 full-frame path, or `stop`).
+After = static layer cache + 12 fps idle + particle rectangles.
+
+| Backend | Mode | Before | After |
+| --- | --- | --- | --- |
+| Kitty | `always` | 14.6% CPU, ~471 KB/s | 1.00% CPU, ~149 KB/s |
+| Kitty | `stop` | 0.00% CPU, 0 B/s | 0.00% CPU, 0 B/s |
+| Sixel (PTY) | `always` | 17.2% CPU, ~2.32 MB/s | 2.20% CPU, ~843 KB/s |
+| Sixel (PTY) | `stop` | 0.00% CPU, 0 B/s | 0.00% CPU, 0 B/s |
+| Native window (llvmpipe) | `always` | 49.6% CPU | 26.6% CPU |
+| Native window (llvmpipe) | `stop` | 0.00% CPU | 0.00% CPU |
+
+Kitty idle CPU target `< 3%` is met with continuous animation (`1.0%` at the
+12 fps default). Sixel stays on the same PTY harness (no visual Sixel
+terminal in the VM); its adaptive palette rose to 12..20 levels in the after
+run as work per frame dropped.

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use eframe::egui::{self, Rect};
 
 use crate::git::Branch;
 use crate::git::Head;
@@ -460,6 +460,62 @@ impl crate::term::TerminalApp for AlberoApp {
     fn background(&self) -> [u8; 3] {
         let background = ui::background();
         [background.r(), background.g(), background.b()]
+    }
+
+    fn idle_key(&self, viewport: Rect) -> Option<crate::term::IdleKey> {
+        if self.state.loading() != crate::history_state::LoadingState::Idle {
+            return None;
+        }
+        if !self.cache.reveal_ready {
+            return None;
+        }
+        let cfg = crate::config::config();
+        if !cfg.scene.motion
+            || cfg.scene.stars
+            || cfg.scene.comets
+            || cfg.scene.lake
+            || cfg.scene.rising_sun
+        {
+            return None;
+        }
+        let layout = self.cache.layout.as_ref()?;
+        layout.bonsai.as_ref()?;
+        let camera = &self.cache.canvas.camera;
+        let selection = self
+            .state
+            .selected_commit_id()
+            .map(|id| {
+                let mut hash = 0xcbf2_9ce4_8422_2325u64;
+                for byte in id.bytes() {
+                    hash ^= u64::from(byte);
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                hash
+            })
+            .unwrap_or(0);
+        Some(crate::term::IdleKey {
+            generation: self.state.generation(),
+            commits: self.state.commit_count(),
+            revision: crate::config::revision(),
+            camera_x: camera.center.x.to_bits(),
+            camera_y: camera.center.y.to_bits(),
+            zoom: camera.zoom.to_bits(),
+            viewport: [
+                viewport.min.x.to_bits(),
+                viewport.min.y.to_bits(),
+                viewport.max.x.to_bits(),
+                viewport.max.y.to_bits(),
+            ],
+            selection,
+        })
+    }
+
+    fn set_static_only(&mut self, static_only: bool) {
+        self.cache.render.static_only = static_only;
+    }
+
+    fn paint_idle_particles(&mut self, ui: &mut egui::Ui, viewport: Rect, time: f32) -> bool {
+        ui::paint_idle_particles(ui, &self.cache, viewport, time)
     }
 }
 

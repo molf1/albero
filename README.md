@@ -140,7 +140,7 @@ One universal layout pipeline — no per-repository presets. The same rules grow
 <br>
 
 **Alive at rest, smooth in motion**<br>
-<sub>Falling leaves, insects and theme effects keep moving at a configurable idle animation rate (30 fps by default); zoom, pan and hover run up to 60 fps. An <code>idle_animation = "stop"</code> option pauses background effects after inactivity.</sub>
+<sub>Falling leaves, insects and theme effects keep moving at a configurable idle rate (12 fps by default) while zoom, pan and hover run up to 60 fps. An <code>idle_animation = "stop"</code> option pauses background effects after inactivity, and terminal focus reporting pauses work while unfocused.</sub>
 
 ## Themes
 
@@ -181,7 +181,7 @@ Change window size with <code>[window] width / height</code> (320–7680 px).<br
 Changing only <code>[window] background</code> to a light colour automatically switches unspecified colours to a readable light baseline.<br>
 Tune the tree with <code>[tree] wood_dark / wood_light / leaf_dark / leaf_light / ground</code>, <code>shape_seed</code> to reshape it, <code>branch_tints</code>, <code>branch_tint_strength</code> (0–2), and <code>commit_size</code> (0.5–2) / <code>commit_brightness</code> (0.2–2).<br>
 Scene toggles: <code>stars</code>, <code>comets</code>, <code>lake</code>, <code>rising_sun</code>, <code>leaves</code>, <code>insects</code>, <code>motion</code>.<br>
-Animation: <code>idle_animation = "always" | "stop"</code> (default <code>always</code>) and <code>animation_fps</code> (default <code>30</code>, 1–60); zoom/pan/hover stay up to 60 fps, unchanged frames are not sent. With <code>stop</code>, background effects pause after 2 s without input.<br>
+Animation: <code>idle_animation = "always" | "stop"</code> (default <code>always</code>), <code>idle_fps</code> (default <code>12</code>, 1-60) and <code>interaction_fps</code> (default <code>60</code>, 1-60); unchanged frames are not sent. With <code>stop</code>, background effects pause after 2 s without input.<br>
 Overlay: <code>[ui] minimap = true</code> and <code>minimap_corner = "top-right" | "top-left" | "bottom-right" | "bottom-left"</code> (falls back to a free corner if the inspector/status bar overlaps).<br>
 <b>moonlit</b> enables stars + comets · <b>paper</b> enables the red sun that rises slowly and stays above the tree · <b>sakura</b> enables the lakeside shore with falling leaves.<br>
 Config mistakes show a clear line-numbered banner; idle CPU/bytes measurements are in <a href="docs/perf.md"><code>docs/perf.md</code></a>.
@@ -192,7 +192,7 @@ Config mistakes show a clear line-numbered banner; idle CPU/bytes measurements a
 <sub>
 Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
 Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
-Rendering: terminal glyphs · Kitty graphics (probed, zlib, partial rectangles, <code>?2026</code>) · Sixel with <code>--sixel</code> · native OpenGL window fallback<br>
+Rendering: terminal glyphs · Kitty graphics (probed, zlib, partial rectangles, cached idle static layer, <code>?2026</code>, focus reporting pause) · Sixel with <code>--sixel</code> · native OpenGL window fallback<br>
 Config: TOML with hot reload, four themes, scene effects, minimap, branch tints, commit markers and animation controls<br>
 Stack: Rust 1.95+ · eframe/egui · gix · flate2 (zlib-rs) · toml · serde · notify · png
 </sub>
@@ -217,7 +217,7 @@ Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</co
 Terminal backend is chosen by querying the terminal (Kitty <code>a=q</code> + DA1, max 200 ms), not by terminal name; unsupported terminals, pipes and redirected output fall back to the native window cleanly. Sixel is enabled only by <code>--sixel</code>.<br>
 <code>--raster &lt;png&gt;</code> saves a 1280×800 CPU-rasterizer frame with no terminal or window (use <code>--zoom</code>/<code>--focus</code> as with screenshots).<br>
 Set <code>ALBERO_SIXEL_FULL=1</code> to send every Sixel frame as a full opaque frame (no partial updates).<br>
-Kitty output uses zlib compression, one reused image id with partial root-frame updates, and synchronized output (<code>?2026</code>); unchanged frames are skipped, ambient animation defaults to 30 fps in idle (configurable), and zoom/pan stay up to 60 fps.<br>
+Kitty output uses zlib compression, one reused image id with partial root-frame updates, and synchronized output (<code>?2026</code>); unchanged frames are skipped, idle ambient animation defaults to 12 fps with cached static layer and partial particle rectangles, interaction stays up to 60 fps, and focus reporting pauses idle work when the terminal loses focus.<br>
 Verified manually in Kitty 0.41.1 (Debian 13 VM) using <code>docs/terminal-check.md</code>, plus the Windows 11 native window, pipes/redirection, and the CPU rasterizer PNG. Ghostty was not installed in the test environment.<br>
 Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
 Needs Rust 1.95+, Git CLI for tests, and Kitty or an OpenGL desktop.

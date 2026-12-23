@@ -258,16 +258,56 @@ impl Rasterizer {
     }
 
     pub fn render(&mut self, primitives: &[ClippedPrimitive], pixels_per_point: f32) {
+        self.render_inner(Background::Fill, primitives, pixels_per_point);
+    }
+
+    pub fn render_in_place(&mut self, primitives: &[ClippedPrimitive], pixels_per_point: f32) {
+        self.render_inner(Background::Keep, primitives, pixels_per_point);
+    }
+
+    pub fn restore_rects(&mut self, base: &[u8], rects: &[(usize, usize, usize, usize)]) {
+        if base.len() != self.rgb.len() {
+            return;
+        }
+        let w = self.w;
+        let h = self.h;
+        for &(x0, y0, x1, y1) in rects {
+            let x0 = x0.min(w);
+            let x1 = x1.min(w);
+            let y0 = y0.min(h);
+            let y1 = y1.min(h);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            for y in y0..y1 {
+                let a = (y * w + x0) * 3;
+                let b = (y * w + x1) * 3;
+                self.rgb[a..b].copy_from_slice(&base[a..b]);
+            }
+        }
+    }
+
+    fn render_inner(
+        &mut self,
+        background: Background,
+        primitives: &[ClippedPrimitive],
+        pixels_per_point: f32,
+    ) {
         let w = self.w;
         let h = self.h;
         if w == 0 || h == 0 {
             return;
         }
         let bg = self.bg;
-        for px in self.rgb.as_chunks_mut::<3>().0 {
-            px[0] = bg[0];
-            px[1] = bg[1];
-            px[2] = bg[2];
+        match background {
+            Background::Keep => {}
+            Background::Fill => {
+                for px in self.rgb.as_chunks_mut::<3>().0 {
+                    px[0] = bg[0];
+                    px[1] = bg[1];
+                    px[2] = bg[2];
+                }
+            }
         }
         self.stat_tris = 0;
         self.stat_px = 0;
@@ -425,6 +465,12 @@ impl Rasterizer {
         self.stat_text_px = text_px;
         self.stat_tris = total as u64;
     }
+}
+
+#[derive(Clone, Copy)]
+enum Background {
+    Fill,
+    Keep,
 }
 
 struct Entry<'a> {
@@ -976,5 +1022,63 @@ mod tests {
         }
         raster.mark_clean();
         assert!(raster.dirty_rects(16).is_none());
+    }
+
+    #[test]
+    fn static_base_in_place_overlay_matches_clean_render() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let base_raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(W as f32, H as f32),
+            )),
+            time: Some(0.0),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(base_raw.clone(), |ui| draw_frame(ui, 0));
+        let mut raster = Rasterizer::new(BG);
+        raster.resize(W, H);
+        raster.apply_textures(&output.textures_delta);
+        output.textures_delta.clear();
+        let base_primitives = ctx.tessellate(output.shapes, 1.0);
+        raster.render(&base_primitives, 1.0);
+        let base = raster.rgb.clone();
+
+        let overlay = |ui: &mut egui::Ui, frame: usize| {
+            ui.painter().circle_filled(
+                Pos2::new(14.0 + frame as f32 * 19.0, 12.0 + (frame % 3) as f32 * 11.0),
+                5.0,
+                Color32::from_rgb(200, 80, 40),
+            );
+        };
+        let mut dirty = Vec::new();
+        for frame in 0..4 {
+            raster.restore_rects(&base, &dirty);
+            let mut raw = base_raw.clone();
+            raw.time = Some((frame + 1) as f64 / 12.0);
+            let mut output = ctx.run_ui(raw, |ui| overlay(ui, frame));
+            output.textures_delta.clear();
+            let primitives = ctx.tessellate(output.shapes, 1.0);
+            raster.render_in_place(&primitives, 1.0);
+            dirty = raster.dirty_rects(16).expect("overlay changed pixels");
+
+            let mut clean = Rasterizer::new(BG);
+            clean.resize(W, H);
+            for (id, tex) in &raster.textures {
+                clean.textures.insert(
+                    *id,
+                    Texture {
+                        w: tex.w,
+                        h: tex.h,
+                        px: tex.px.clone(),
+                    },
+                );
+            }
+            clean.render(&base_primitives, 1.0);
+            clean.render_in_place(&primitives, 1.0);
+            assert_eq!(raster.rgb, clean.rgb, "overlay differs at frame {frame}");
+        }
     }
 }

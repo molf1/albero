@@ -57,7 +57,8 @@ pub(crate) struct SceneConfig {
     pub lake: bool,
     pub rising_sun: bool,
     pub idle_animation: IdleAnimation,
-    pub animation_fps: u32,
+    pub idle_fps: u32,
+    pub interaction_fps: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +86,8 @@ fn default_scene() -> SceneConfig {
         lake: false,
         rising_sun: false,
         idle_animation: IdleAnimation::Always,
-        animation_fps: 30,
+        idle_fps: 12,
+        interaction_fps: 60,
     }
 }
 
@@ -393,7 +395,7 @@ where
         .transpose()
 }
 
-fn de_opt_fps<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+fn de_opt_fps<'de, D>(deserializer: D, name: &str) -> Result<Option<u32>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -401,12 +403,26 @@ where
         .map(|value| {
             if !(FPS_MIN..=FPS_MAX).contains(&value) {
                 return Err(serde::de::Error::custom(format!(
-                    "animation_fps must be between {FPS_MIN} and {FPS_MAX}, got `{value}`"
+                    "{name} must be between {FPS_MIN} and {FPS_MAX}, got `{value}`"
                 )));
             }
             Ok(value)
         })
         .transpose()
+}
+
+fn de_opt_idle_fps<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_opt_fps(deserializer, "idle_fps")
+}
+
+fn de_opt_interaction_fps<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_opt_fps(deserializer, "interaction_fps")
 }
 
 fn de_opt_number<'de, D>(
@@ -572,8 +588,10 @@ struct RawScene {
     rising_sun: Option<bool>,
     #[serde(deserialize_with = "de_opt_idle_animation")]
     idle_animation: Option<IdleAnimation>,
-    #[serde(deserialize_with = "de_opt_fps")]
-    animation_fps: Option<u32>,
+    #[serde(deserialize_with = "de_opt_idle_fps")]
+    idle_fps: Option<u32>,
+    #[serde(deserialize_with = "de_opt_interaction_fps")]
+    interaction_fps: Option<u32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -678,8 +696,11 @@ fn apply_raw(config: &mut Config, raw: &RawConfig) {
         if let Some(v) = scene.idle_animation {
             config.scene.idle_animation = v;
         }
-        if let Some(v) = scene.animation_fps {
-            config.scene.animation_fps = v;
+        if let Some(v) = scene.idle_fps {
+            config.scene.idle_fps = v;
+        }
+        if let Some(v) = scene.interaction_fps {
+            config.scene.interaction_fps = v;
         }
     }
     if let Some(ui) = &raw.ui {
@@ -941,7 +962,8 @@ mod tests {
         assert_eq!(config.shape_seed, 0);
         assert!(config.scene.leaves && config.scene.insects && config.scene.motion);
         assert_eq!(config.scene.idle_animation, IdleAnimation::Always);
-        assert_eq!(config.scene.animation_fps, 30);
+        assert_eq!(config.scene.idle_fps, 12);
+        assert_eq!(config.scene.interaction_fps, 60);
         assert_eq!(config.branch_tint_strength, 1.0);
         assert_eq!(config.commit_size, 1.0);
         assert_eq!(config.commit_brightness, 1.0);
@@ -1081,7 +1103,8 @@ mod tests {
             leaves = false
             insects = false
             idle_animation = "stop"
-            animation_fps = 20
+            idle_fps = 8
+            interaction_fps = 45
             [ui]
             minimap = false
             minimap_corner = "bottom-left"
@@ -1093,7 +1116,8 @@ mod tests {
         assert_eq!(config.commit_brightness, 0.6);
         assert!(!config.scene.leaves && !config.scene.insects);
         assert_eq!(config.scene.idle_animation, IdleAnimation::Stop);
-        assert_eq!(config.scene.animation_fps, 20);
+        assert_eq!(config.scene.idle_fps, 8);
+        assert_eq!(config.scene.interaction_fps, 45);
         assert!(!config.minimap);
         assert_eq!(config.minimap_corner, MinimapCorner::BottomLeft);
     }
@@ -1104,9 +1128,13 @@ mod tests {
         assert!(err.starts_with("line 2:"), "{err}");
         assert!(err.contains("always") && err.contains("stop"), "{err}");
 
-        let err = parse_config("[scene]\nanimation_fps = 0\n").unwrap_err();
+        let err = parse_config("[scene]\nidle_fps = 0\n").unwrap_err();
         assert!(err.starts_with("line 2:"), "{err}");
         assert!(err.contains("between 1 and 60"), "{err}");
+
+        let err = parse_config("[scene]\ninteraction_fps = 61\n").unwrap_err();
+        assert!(err.starts_with("line 2:"), "{err}");
+        assert!(err.contains("interaction_fps"), "{err}");
 
         let err = parse_config("[ui]\nminimap_corner = \"middle\"\n").unwrap_err();
         assert!(err.starts_with("line 2:"), "{err}");
@@ -1122,7 +1150,9 @@ mod tests {
         let err = parse_config("[scene]\nframe_rate = 30\n").unwrap_err();
         assert!(err.starts_with("line 2:"), "{err}");
         assert!(
-            err.contains("animation_fps") && err.contains("idle_animation"),
+            err.contains("idle_fps")
+                && err.contains("interaction_fps")
+                && err.contains("idle_animation"),
             "{err}"
         );
         assert!(err.contains("leaves") && err.contains("insects"), "{err}");

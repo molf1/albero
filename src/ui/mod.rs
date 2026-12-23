@@ -101,6 +101,8 @@ pub(crate) struct HistoryCache {
     diff_motion: InspectorMotion,
     last_activity_at: f64,
     last_config_revision: u64,
+    last_focused: bool,
+    pub(crate) reveal_ready: bool,
     pub(crate) canvas: CanvasState,
     pub(crate) render: RenderCache,
     spatial: Option<SpatialGrid>,
@@ -466,7 +468,11 @@ fn canvas_screen(
     let config_revision = crate::config::revision();
     let now = ui.input(|input| input.time);
     let had_events = ui.input(|input| !input.events.is_empty());
+    let focused = ui.input(|input| input.focused);
+    let focus_changed = cache.last_focused != focused;
+    cache.last_focused = focused;
     if had_events
+        || focus_changed
         || cache.revealed_generation != Some(generation)
         || cache.last_config_revision != config_revision
     {
@@ -525,8 +531,8 @@ fn canvas_screen(
     let cfg = crate::config::config();
     let idle_animating = cfg.scene.idle_animation == crate::config::IdleAnimation::Always
         || (now - cache.last_activity_at) < 2.0;
-    if motion > 0.0 && cfg.scene.motion && idle_animating {
-        let interval = 1.0 / f64::from(cfg.scene.animation_fps.max(1));
+    if motion > 0.0 && cfg.scene.motion && focused && idle_animating {
+        let interval = 1.0 / f64::from(cfg.scene.idle_fps.max(1));
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(interval));
     }
     let desired_inspector_open = cache.inspector_revealed && selected_id.is_some();
@@ -747,6 +753,7 @@ fn canvas_screen(
         true,
         motion_time(&ctx, 0.65),
     );
+    cache.reveal_ready = reveal >= 0.999;
     let current_selected = active_selected.clone();
     let time = ui.input(|input| input.time) as f32;
     let (_, max_zoom) = cache.canvas.zoom_range();
@@ -791,6 +798,20 @@ fn canvas_screen(
             rect,
         );
     }
+}
+
+pub(crate) fn paint_idle_particles(
+    ui: &mut Ui,
+    cache: &HistoryCache,
+    viewport: Rect,
+    time: f32,
+) -> bool {
+    let Some(layout) = cache.layout.as_deref() else {
+        return false;
+    };
+    let painter = ui.painter().with_clip_rect(viewport);
+    bonsai::render::paint_ambient_overlay(&painter, layout, &cache.canvas.camera, viewport, time);
+    true
 }
 
 pub(crate) fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {
