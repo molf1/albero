@@ -22,6 +22,7 @@ mod imp {
 
     impl RawGuard {
         pub fn enable() -> io::Result<Self> {
+            // SAFETY: GetStdHandle/GetConsoleMode operate on standard console handles; all pointers are valid locals.
             unsafe {
                 let in_handle = GetStdHandle(STD_INPUT_HANDLE);
                 let out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -74,6 +75,7 @@ mod imp {
 
     impl Drop for RawGuard {
         fn drop(&mut self) {
+            // SAFETY: handles and mode values came from a successful enable() and belong to this RawGuard.
             unsafe {
                 let _ = SetConsoleMode(self.in_handle, self.in_mode);
                 let _ = SetConsoleMode(self.out_handle, self.out_mode);
@@ -82,6 +84,7 @@ mod imp {
     }
 
     pub fn is_tty() -> bool {
+        // SAFETY: standard console handles are checked for null and mode pointers are valid locals.
         unsafe {
             let in_handle = GetStdHandle(STD_INPUT_HANDLE);
             let out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -106,6 +109,7 @@ mod imp {
 
     impl RawGuard {
         pub fn enable() -> io::Result<Self> {
+            // SAFETY: fd 0 and 1 are process standard descriptors; termios is a valid zeroed local.
             unsafe {
                 if libc::isatty(0) != 1 || libc::isatty(1) != 1 {
                     return Err(io::Error::new(
@@ -129,6 +133,7 @@ mod imp {
 
     impl Drop for RawGuard {
         fn drop(&mut self) {
+            // SAFETY: fd 0 and the saved termios originated from a successful enable() on this terminal.
             unsafe {
                 let _ = libc::tcsetattr(0, libc::TCSANOW, &self.orig);
             }
@@ -136,6 +141,7 @@ mod imp {
     }
 
     pub fn is_tty() -> bool {
+        // SAFETY: fd 0 and 1 are process standard descriptors; isatty has no pointer arguments.
         unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
     }
 }
@@ -147,6 +153,7 @@ pub fn size_cells() -> Option<(usize, usize)> {
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE,
     };
+    // SAFETY: standard output handle is checked for null and the console info struct is a valid local.
     unsafe {
         let out = GetStdHandle(STD_OUTPUT_HANDLE);
         if out.is_null() {
@@ -168,6 +175,7 @@ pub fn size_cells() -> Option<(usize, usize)> {
 
 #[cfg(unix)]
 pub fn size_cells() -> Option<(usize, usize)> {
+    // SAFETY: ioctl TIOCGWINSZ writes into the valid local winsize struct on file descriptor 1.
     unsafe {
         let mut ws: libc::winsize = std::mem::zeroed();
         if libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
@@ -181,6 +189,7 @@ pub fn size_cells() -> Option<(usize, usize)> {
 /// Blocking read of raw terminal bytes. Returns Ok(0) on EOF or terminal close.
 pub fn read_stdin(buf: &mut [u8]) -> io::Result<usize> {
     #[cfg(unix)]
+    // SAFETY: buf is a valid writable slice and fd 0 is the process standard input.
     unsafe {
         let n = libc::read(0, buf.as_mut_ptr() as *mut libc::c_void, buf.len());
         if n < 0 {
@@ -208,6 +217,7 @@ pub fn read_stdin_poll(buf: &mut [u8], timeout: Duration) -> io::Result<Option<u
         events: libc::POLLIN,
         revents: 0,
     };
+    // SAFETY: pfd is a valid pollfd for one element.
     let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
     if ready < 0 {
         let err = io::Error::last_os_error();
@@ -219,6 +229,7 @@ pub fn read_stdin_poll(buf: &mut [u8], timeout: Duration) -> io::Result<Option<u
     if ready == 0 || (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) == 0 {
         return Ok(None);
     }
+    // SAFETY: buf is a valid writable slice and fd 0 is the process standard input.
     let n = unsafe { libc::read(0, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
     if n < 0 {
         Err(io::Error::last_os_error())
@@ -233,6 +244,7 @@ pub fn read_stdin_poll(buf: &mut [u8], timeout: Duration) -> io::Result<Option<u
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    // SAFETY: standard input handle is checked for null and WaitForSingleObject is called with a valid timeout.
     unsafe {
         let handle = GetStdHandle(STD_INPUT_HANDLE);
         if handle.is_null() {

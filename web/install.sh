@@ -6,6 +6,7 @@ set -eu
 
 base="https://github.com/molf1/albero/releases/latest/download"
 tmp="$(mktemp "${TMPDIR:-/tmp}/albero-install.XXXXXX")"
+checksum_file="$tmp.sha256"
 trap 'rm -f "$tmp" "$tmp".*' 0 1 2 3 15
 
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
@@ -19,6 +20,51 @@ download() {
     else
         wget -qO "$2" "$1"
     fi
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print $NF}'
+    else
+        return 1
+    fi
+}
+
+verify_sha256() {
+    file="$1"
+    name="$2"
+    sums="$3"
+    expected="$(awk -v name="$name" '{f=$2; sub(/^\*/, "", f); if (f == name) {print $1; exit}}' "$sums")"
+    if [ -z "$expected" ]; then
+        echo "albero: no SHA-256 checksum for $name in linux-packages.sha256" >&2
+        return 1
+    fi
+    actual="$(sha256_of "$file")" || {
+        echo "albero: no SHA-256 tool available to verify $name" >&2
+        return 1
+    }
+    if [ "$actual" != "$expected" ]; then
+        echo "albero: SHA-256 mismatch for $name" >&2
+        echo "  expected: $expected" >&2
+        echo "  actual:   $actual" >&2
+        return 1
+    fi
+}
+
+fetch_package() {
+    url="$1"
+    dest="$2"
+    name="$3"
+    download "$url" "$dest" || return 1
+    if ! download "$base/linux-packages.sha256" "$checksum_file"; then
+        echo "albero: failed to download linux-packages.sha256" >&2
+        exit 1
+    fi
+    verify_sha256 "$dest" "$name" "$checksum_file" || exit 1
 }
 
 run_privileged() {
@@ -65,37 +111,37 @@ if [ "$#" -eq 0 ]; then
 
     if [ "$glibc_ok" -eq 1 ] && command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 && [ -n "$deb_arch" ]; then
         pkg="$tmp.deb"
-        if download "$base/albero_${deb_arch}.deb" "$pkg" && run_privileged apt-get install -y "$pkg"; then
+        if fetch_package "$base/albero_${deb_arch}.deb" "$pkg" "albero_${deb_arch}.deb" && run_privileged apt-get install -y "$pkg"; then
             echo "albero: installed via apt (remove with: sudo apt remove albero)"
             exit 0
         fi
     elif [ "$glibc_ok" -eq 1 ] && command -v dnf >/dev/null 2>&1 && [ -n "$rpm_arch" ]; then
         pkg="$tmp.rpm"
-        if download "$base/albero_${rpm_arch}.rpm" "$pkg" && run_privileged dnf install -y --nogpgcheck "$pkg"; then
+        if fetch_package "$base/albero_${rpm_arch}.rpm" "$pkg" "albero_${rpm_arch}.rpm" && run_privileged dnf install -y --nogpgcheck "$pkg"; then
             echo "albero: installed via dnf (remove with: sudo dnf remove albero)"
             exit 0
         fi
     elif [ "$glibc_ok" -eq 1 ] && command -v yum >/dev/null 2>&1 && [ -n "$rpm_arch" ]; then
         pkg="$tmp.rpm"
-        if download "$base/albero_${rpm_arch}.rpm" "$pkg" && run_privileged yum install -y --nogpgcheck "$pkg"; then
+        if fetch_package "$base/albero_${rpm_arch}.rpm" "$pkg" "albero_${rpm_arch}.rpm" && run_privileged yum install -y --nogpgcheck "$pkg"; then
             echo "albero: installed via yum (remove with: sudo yum remove albero)"
             exit 0
         fi
     elif [ "$glibc_ok" -eq 1 ] && command -v zypper >/dev/null 2>&1 && [ -n "$rpm_arch" ]; then
         pkg="$tmp.rpm"
-        if download "$base/albero_${rpm_arch}.rpm" "$pkg" && run_privileged zypper --non-interactive --no-gpg-checks install "$pkg"; then
+        if fetch_package "$base/albero_${rpm_arch}.rpm" "$pkg" "albero_${rpm_arch}.rpm" && run_privileged zypper --non-interactive --no-gpg-checks install "$pkg"; then
             echo "albero: installed via zypper (remove with: sudo zypper remove albero)"
             exit 0
         fi
     elif [ "$glibc_ok" -eq 1 ] && command -v pacman >/dev/null 2>&1 && [ -n "$pac_arch" ]; then
         pkg="$tmp.pkg.tar.zst"
-        if download "$base/albero_${pac_arch}.pkg.tar.zst" "$pkg" && run_privileged pacman -U --noconfirm "$pkg"; then
+        if fetch_package "$base/albero_${pac_arch}.pkg.tar.zst" "$pkg" "albero_${pac_arch}.pkg.tar.zst" && run_privileged pacman -U --noconfirm "$pkg"; then
             echo "albero: installed via pacman (remove with: sudo pacman -R albero)"
             exit 0
         fi
     elif command -v apk >/dev/null 2>&1 && [ -n "$apk_arch" ]; then
         pkg="$tmp.apk"
-        if download "$base/albero_${apk_arch}.apk" "$pkg" && run_privileged apk add --allow-untrusted --force-non-repository "$pkg"; then
+        if fetch_package "$base/albero_${apk_arch}.apk" "$pkg" "albero_${apk_arch}.apk" && run_privileged apk add --allow-untrusted --force-non-repository "$pkg"; then
             echo "albero: installed via apk (remove with: sudo apk del albero)"
             exit 0
         fi

@@ -110,7 +110,7 @@ fn preset_scene(name: &str) -> SceneConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: preset("default").expect("built-in default theme"),
+            theme: default_theme(),
             shape_seed: 0,
             scene: default_scene(),
             theme_name: "default".to_owned(),
@@ -139,25 +139,29 @@ fn c(value: u32) -> Color32 {
     rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
 
+fn default_theme() -> Theme {
+    Theme {
+        background: c(0x0b0f0c),
+        surface: c(0x0d110e),
+        border: c(0x242b26),
+        text: c(0xe8efe9),
+        muted: c(0x68736b),
+        accent: c(0xffb87a),
+        error: c(0xe28676),
+        addition: c(0x84be8a),
+        deletion: c(0xd48480),
+        wood_dark: c(0x707873),
+        wood_light: c(0xe8eee7),
+        leaf_dark: c(0x4a554f),
+        leaf_light: c(0xf6f9f6),
+        ground: c(0x8a968e),
+        branch_tints: true,
+    }
+}
+
 fn preset(name: &str) -> Option<Theme> {
     let theme = match name {
-        "default" => Theme {
-            background: c(0x0b0f0c),
-            surface: c(0x0d110e),
-            border: c(0x242b26),
-            text: c(0xe8efe9),
-            muted: c(0x68736b),
-            accent: c(0xffb87a),
-            error: c(0xe28676),
-            addition: c(0x84be8a),
-            deletion: c(0xd48480),
-            wood_dark: c(0x707873),
-            wood_light: c(0xe8eee7),
-            leaf_dark: c(0x4a554f),
-            leaf_light: c(0xf6f9f6),
-            ground: c(0x8a968e),
-            branch_tints: true,
-        },
+        "default" => default_theme(),
         "moonlit" => Theme {
             background: c(0x081120),
             surface: c(0x0d1729),
@@ -690,8 +694,10 @@ fn apply_raw(config: &mut Config, raw: &RawConfig) {
 
 fn build_config(raw: RawConfig) -> Config {
     let mut config = Config::default();
-    if let Some(name) = &raw.theme {
-        config.theme = preset(name).expect("validated theme");
+    if let Some(name) = &raw.theme
+        && let Some(theme) = preset(name)
+    {
+        config.theme = theme;
         config.theme_name = name.clone();
         config.scene = preset_scene(name);
     }
@@ -705,10 +711,12 @@ fn build_config(raw: RawConfig) -> Config {
         let want_light = color_luminance(config.theme.background) > 0.5;
         if want_light != base_light {
             let name = if want_light { "paper" } else { "default" };
-            config.theme = preset(name).expect("built-in baseline theme");
-            config.theme_name = name.to_owned();
-            config.scene = preset_scene(name);
-            apply_raw(&mut config, &raw);
+            if let Some(theme) = preset(name) {
+                config.theme = theme;
+                config.theme_name = name.to_owned();
+                config.scene = preset_scene(name);
+                apply_raw(&mut config, &raw);
+            }
         }
     }
     config

@@ -76,10 +76,6 @@ Prebuilt binaries: Linux x86_64 (glibc + musl/Alpine) / arm64 · Windows x86_64.
 
 <sub>◆</sub>
 
-*“Simplicity is the ultimate sophistication.”*
-
-<sub>— attributed to Leonardo da Vinci</sub>
-
 </div>
 
 ---
@@ -131,6 +127,21 @@ One universal layout pipeline — no per-repository presets. The same rules grow
 **Quiet and local**<br>
 <sub>Read-only, offline, SHA-1 repositories only. History loads in 100-commit pages with explicit <b>Load more</b>; zooming never reloads the tree.</sub>
 
+<br>
+
+**Terminal-first**<br>
+<sub>Detects Kitty graphics by querying the terminal, paints zlib-compressed partial updates with synchronized output, skips unchanged frames, and falls back cleanly to the native window. Sixel is opt-in with <code>--sixel</code>.</sub>
+
+<br>
+
+**Live configuration**<br>
+<sub>TOML config with <code>toml</code> + <code>serde</code>, watched with <code>notify</code>: valid edits apply live in Kitty, Sixel and the native window; broken files keep the last good config and show a line-numbered banner. Themes, scene effects, minimap corner, branch tint strength and commit size/brightness are all configurable.</sub>
+
+<br>
+
+**Alive at rest, smooth in motion**<br>
+<sub>Falling leaves, insects and theme effects keep moving at a configurable idle animation rate (30 fps by default); zoom, pan and hover run up to 60 fps. An <code>idle_animation = "stop"</code> option pauses background effects after inactivity.</sub>
+
 ## Themes
 
 Four built-in palettes, each with its own quiet scene. Switch with one line in <a href="albero.toml"><code>albero.toml</code></a>.
@@ -181,8 +192,9 @@ Config mistakes show a clear line-numbered banner; idle CPU/bytes measurements a
 <sub>
 Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
 Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
-Rendering: terminal glyphs · Kitty graphics via terminal capability probe (200 ms) / OpenGL native window fallback · Sixel only with <code>--sixel</code><br>
-Stack: Rust 1.95+ · eframe/glow · gix
+Rendering: terminal glyphs · Kitty graphics (probed, zlib, partial rectangles, <code>?2026</code>) · Sixel with <code>--sixel</code> · native OpenGL window fallback<br>
+Config: TOML with hot reload, four themes, scene effects, minimap, branch tints, commit markers and animation controls<br>
+Stack: Rust 1.95+ · eframe/egui · gix · flate2 (zlib-rs) · toml · serde · notify · png
 </sub>
 
 ## Controls

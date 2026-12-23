@@ -261,7 +261,9 @@ pub(super) fn build_foliage(
         let branch_leaf = explicit * (1.0 - late);
         if branch_leaf > 0.001 {
             for (cid, ch) in chains.iter().enumerate().skip(1) {
-                let tip_idx = *ch.nodes.last().unwrap();
+                let Some(&tip_idx) = ch.nodes.last() else {
+                    continue;
+                };
                 let base = commit_pos[tip_idx];
                 let dir = (ch.tip_dir + GP::new(0.0, -0.35)).norm();
                 let len = leaf_r * 0.95 * branch_leaf;
@@ -349,7 +351,9 @@ pub(super) fn build_foliage(
     // Branch pads at chain tips (last commit sits inside the foliage).
     for (cid, ch) in chains.iter().enumerate().skip(1) {
         let depth = ch.depth;
-        let tip = *ch.nodes.last().unwrap();
+        let Some(&tip) = ch.nodes.last() else {
+            continue;
+        };
         let tip_pos = commit_pos[tip];
         let subtree = ch.subtree.max(ch.nodes.len());
         let size = (0.45 + 0.12 * (subtree as f32).sqrt()).min(1.70)

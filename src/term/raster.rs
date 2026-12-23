@@ -373,11 +373,13 @@ impl Rasterizer {
                 let total_c = total;
                 handles.push(scope.spawn(move || {
                     if te > ts {
+                        // SAFETY: prep_addr points to self.prep of length total; chunks own disjoint ranges and the barrier precedes reads.
                         let prep_chunk = unsafe {
                             std::slice::from_raw_parts_mut(prep_addr as *mut PTri, total_c)
                         };
                         let (_, prep_chunk) = prep_chunk.split_at_mut(ts);
                         let prep_chunk = &mut prep_chunk[..te - ts];
+                        // SAFETY: uv_addr points to self.uvpool of length total; chunks own disjoint ranges and the barrier precedes reads.
                         let uv_full = unsafe {
                             std::slice::from_raw_parts_mut(uv_addr as *mut [f32; 6], total_c)
                         };
@@ -389,15 +391,18 @@ impl Rasterizer {
                     if r1 > r0 {
                         let byte_start = r0 * w * 3;
                         let byte_len = (r1 - r0) * w * 3;
+                        // SAFETY: rgb_addr points to self.rgb of w*h*3 bytes; rows partition the buffer within bounds.
                         let fb = unsafe {
                             std::slice::from_raw_parts_mut(
                                 (rgb_addr as *mut u8).add(byte_start),
                                 byte_len,
                             )
                         };
+                        // SAFETY: prep is fully prepared behind the barrier and only read here for total entries.
                         let all_prep: &[PTri] = unsafe {
                             std::slice::from_raw_parts(prep_addr as *const PTri, total_c)
                         };
+                        // SAFETY: uvpool is fully prepared behind the barrier and only read here for total entries.
                         let all_uv: &[[f32; 6]] = unsafe {
                             std::slice::from_raw_parts(uv_addr as *const [f32; 6], total_c)
                         };
