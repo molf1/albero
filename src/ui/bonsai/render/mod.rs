@@ -1,13 +1,18 @@
 mod commits;
 mod foliage;
 mod labels;
+mod mesh;
 mod scene_fx;
 mod wood;
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Vec2};
+use std::sync::Arc;
+
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2};
 
 use super::geom::GP;
-use super::lod::Lod;
+use super::glyph::GlyphGrid;
+use super::lod::{Lod, static_layer_alpha};
+use super::spatial::SpatialGrid;
 use crate::ui::canvas::CanvasCamera;
 use crate::ui::tree_layout::TreeLayout;
 
@@ -27,16 +32,8 @@ fn muted() -> Color32 {
     th().muted
 }
 
-fn accent() -> Color32 {
-    th().accent
-}
-
 fn accent_soft() -> Color32 {
     th().accent_soft()
-}
-
-fn pulse01(time: f32, phase: f32) -> f32 {
-    ((time * 1.6 + phase).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
 }
 
 fn age_color(age: f32, fresh: f32) -> Color32 {
@@ -57,14 +54,6 @@ fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a8(a))
 }
 
-fn anim_secs(ctx: &eframe::egui::Context, seconds: f32) -> f32 {
-    if ctx.global_style().animation_time <= 0.0 {
-        0.0
-    } else {
-        seconds
-    }
-}
-
 fn smooth01(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -76,10 +65,56 @@ fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TreeKey {
+    generation: u64,
+    center_x: u32,
+    center_y: u32,
+    zoom: u32,
+    viewport: [u32; 4],
+    reveal: u32,
+    rel_zoom: u32,
+    theme: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct RenderCache {
+    tree_key: Option<TreeKey>,
+    tree_mesh: Option<Arc<Mesh>>,
+    grid: GlyphGrid,
+    commit_key: Option<commits::CommitKey>,
+    commit_layer: Option<commits::CommitLayer>,
+    subjects: commits::SubjectStore,
+    label_hits: Vec<(Rect, String)>,
+    label_camera: Option<CanvasCamera>,
+    label_viewport: Option<Rect>,
+}
+
+impl RenderCache {
+    pub(crate) fn label_hit(
+        &self,
+        camera: &CanvasCamera,
+        viewport: Rect,
+        pos: Pos2,
+    ) -> Option<&str> {
+        if self.label_camera != Some(*camera) || self.label_viewport != Some(viewport) {
+            return None;
+        }
+        self.label_hits
+            .iter()
+            .find(|(rect, _)| rect.contains(pos))
+            .map(|(_, id)| id.as_str())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     painter: &Painter,
     layout: &TreeLayout,
+    spatial: &SpatialGrid,
+    cache: &mut RenderCache,
+    generation: u64,
+    repo_path: &str,
     camera: &CanvasCamera,
     viewport: Rect,
     selected_id: Option<&str>,
@@ -89,6 +124,7 @@ pub(crate) fn paint(
     time: f32,
     reduced: bool,
     debug_point_px: f32,
+    initial_zoom: f32,
 ) {
     let Some(scene) = layout.bonsai.as_ref() else {
         return;
@@ -106,6 +142,8 @@ pub(crate) fn paint(
         .max(1e-4);
     let zoom_rel = (camera.zoom / fit).clamp(0.15, 12.0);
     let lod = Lod::from_zoom(zoom_rel, 1.0);
+    let rel_zoom = camera.zoom / initial_zoom.max(1e-6);
+    let static_alpha = static_layer_alpha(rel_zoom);
     let to_screen = |p: GP| -> Pos2 {
         camera.world_to_screen(
             crate::ui::tree_layout::TreePoint { x: p.x, y: p.y },
@@ -119,9 +157,42 @@ pub(crate) fn paint(
     scene_fx::paint_comets(painter, viewport, scene, time, reveal, reduced);
     scene_fx::paint_rising_sun(painter, scene, &to_screen, viewport, time, reveal, reduced);
     scene_fx::paint_lake(painter, scene, &to_screen, viewport, time, reveal, reduced);
-    wood::paint_tree(
-        painter, scene, &to_screen, viewport, camera, time, &lod, reduced, reveal,
-    );
+
+    let tree_key = TreeKey {
+        generation,
+        center_x: camera.center.x.to_bits(),
+        center_y: camera.center.y.to_bits(),
+        zoom: camera.zoom.to_bits(),
+        viewport: [
+            viewport.min.x.to_bits(),
+            viewport.min.y.to_bits(),
+            viewport.max.x.to_bits(),
+            viewport.max.y.to_bits(),
+        ],
+        reveal: reveal.to_bits(),
+        rel_zoom: rel_zoom.to_bits(),
+        theme: th() as *const _ as usize,
+    };
+    if cache.tree_key != Some(tree_key) {
+        cache.tree_key = Some(tree_key);
+        cache.tree_mesh = (static_alpha > 0.001 && marker_reveal > 0.001).then(|| {
+            wood::build_tree_mesh(
+                scene,
+                camera,
+                viewport,
+                &lod,
+                reveal,
+                static_alpha,
+                &mut cache.grid,
+            )
+        });
+    }
+    if let Some(mesh) = &cache.tree_mesh
+        && !mesh.is_empty()
+    {
+        painter.add(Shape::mesh(mesh.clone()));
+    }
+
     foliage::paint_ambient(
         painter,
         scene,
@@ -133,22 +204,44 @@ pub(crate) fn paint(
         lod.decor_t,
         reduced,
     );
+
+    let commit_key = commits::CommitKey::new(generation, camera, viewport, marker_reveal, rel_zoom);
+    if cache.commit_key != Some(commit_key) {
+        cache.commit_key = Some(commit_key);
+        cache.commit_layer = Some(commits::build_layer(
+            layout,
+            scene,
+            spatial,
+            camera,
+            viewport,
+            rel_zoom,
+            marker_reveal,
+        ));
+        cache.label_hits.clear();
+        cache.label_camera = None;
+        cache.label_viewport = None;
+    }
+    if let Some(layer) = cache.commit_layer.as_ref()
+        && !layer.mesh.is_empty()
+    {
+        painter.add(Shape::mesh(layer.mesh.clone()));
+    }
+
     let mut reserved_rects: Vec<Rect> = Vec::new();
-    commits::paint_commits(
-        painter,
-        layout,
-        scene,
-        &to_screen,
-        viewport,
-        camera,
-        selected_id,
-        head_id,
-        hovered_id,
-        &lod,
-        marker_reveal,
-        time,
-        &mut reserved_rects,
-    );
+    if let Some(layer) = cache.commit_layer.as_ref() {
+        commits::paint_overlay(
+            painter,
+            layout,
+            scene,
+            layer,
+            selected_id,
+            head_id,
+            hovered_id,
+            marker_reveal,
+            time,
+            &mut reserved_rects,
+        );
+    }
     labels::paint_labels(
         painter,
         layout,
@@ -160,6 +253,26 @@ pub(crate) fn paint(
         marker_reveal,
         &mut reserved_rects,
     );
+    let mut label_hits = Vec::new();
+    if let Some(layer) = cache.commit_layer.as_ref() {
+        commits::paint_labels(
+            painter,
+            layout,
+            layer,
+            selected_id,
+            head_id,
+            hovered_id,
+            generation,
+            repo_path,
+            &mut cache.subjects,
+            &mut reserved_rects,
+            &mut label_hits,
+        );
+    }
+    cache.label_hits = label_hits;
+    cache.label_camera = Some(*camera);
+    cache.label_viewport = Some(viewport);
+
     if debug_point_px > 0.0 {
         let color = with_alpha(muted(), 0.94 * marker_reveal);
         for node in &layout.nodes {

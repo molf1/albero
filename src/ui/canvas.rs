@@ -1,6 +1,8 @@
 use eframe::egui::{Pos2, Rect, Vec2};
 
-use super::tree_layout::{NODE_RADIUS, TreeBounds, TreeLayout, TreeLayoutNode, TreePoint};
+#[cfg(test)]
+use super::tree_layout::{NODE_RADIUS, TreeLayout, TreeLayoutNode};
+use super::tree_layout::{TreeBounds, TreePoint};
 
 const DEFAULT_FOCUS_ZOOM: f32 = 0.9;
 const FIT_PADDING: f32 = 56.0;
@@ -8,6 +10,7 @@ pub(crate) const MIN_NEIGHBOR_PX: f32 = 24.0;
 pub(crate) const MAX_ZOOM_CAP: f32 = 12.0;
 pub(crate) const SMALL_TREE_COMMITS: usize = 30;
 pub(crate) const SMALL_TREE_MAX_FACTOR: f32 = 4.0;
+#[cfg(test)]
 const HIT_RADIUS_SCREEN: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,42 +80,69 @@ pub(crate) fn neighbor_distances(points: &[TreePoint]) -> Vec<f32> {
     }
     let diag = ((max_x - min_x).powi(2) + (max_y - min_y).powi(2)).sqrt();
     let cell = (diag / (n as f32).sqrt()).max(0.25);
-    let mut buckets: std::collections::HashMap<(i32, i32), Vec<usize>> =
-        std::collections::HashMap::new();
+    let cols = (((max_x - min_x) / cell).floor() as usize + 1).max(1);
+    let rows = (((max_y - min_y) / cell).floor() as usize + 1).max(1);
+    let cell_count = cols.saturating_mul(rows);
+    let mut counts = vec![0u32; cell_count];
+    let mut cell_of = vec![0u32; n];
     for (i, p) in points.iter().enumerate() {
-        buckets
-            .entry(((p.x / cell).floor() as i32, (p.y / cell).floor() as i32))
-            .or_default()
-            .push(i);
+        let col = (((p.x - min_x) / cell).floor() as i64).clamp(0, cols as i64 - 1) as usize;
+        let row = (((p.y - min_y) / cell).floor() as i64).clamp(0, rows as i64 - 1) as usize;
+        let cell_idx = row * cols + col;
+        cell_of[i] = cell_idx as u32;
+        counts[cell_idx] += 1;
+    }
+    let mut starts = vec![0u32; cell_count + 1];
+    for i in 0..cell_count {
+        starts[i + 1] = starts[i] + counts[i];
+    }
+    let mut cursor = starts[..cell_count].to_vec();
+    let mut order = vec![0u32; n];
+    for (i, &cell_idx) in cell_of.iter().enumerate() {
+        let c = cell_idx as usize;
+        order[cursor[c] as usize] = i as u32;
+        cursor[c] += 1;
     }
     let mut nearest = Vec::with_capacity(n);
+    let max_ring = cols.max(rows) as i32;
     for (i, p) in points.iter().enumerate() {
         if n < 2 {
             nearest.push(f32::INFINITY);
             continue;
         }
-        let cx = (p.x / cell).floor() as i32;
-        let cy = (p.y / cell).floor() as i32;
+        let cell_idx = cell_of[i] as usize;
+        let col = (cell_idx % cols) as i32;
+        let row = (cell_idx / cols) as i32;
         let mut best = f32::INFINITY;
-        let max_ring = ((diag / cell).ceil() as i32).max(1) + 1;
         for ring in 0..=max_ring {
-            if best.is_finite() && (ring as f32) * cell > best {
+            if best.is_finite() && ring as f32 * cell > best {
                 break;
             }
-            for dx in -ring..=ring {
-                for dy in -ring..=ring {
-                    if ring > 0 && dx.abs() != ring && dy.abs() != ring {
+            let r0 = (row - ring).max(0);
+            let r1 = (row + ring).min(rows as i32 - 1);
+            let c0 = (col - ring).max(0);
+            let c1 = (col + ring).min(cols as i32 - 1);
+            if r0 > r1 || c0 > c1 {
+                continue;
+            }
+            for r in r0..=r1 {
+                let edge_row = ring == 0 || r == r0 || r == r1;
+                for c in c0..=c1 {
+                    if ring > 0 && !edge_row && c != c0 && c != c1 {
                         continue;
                     }
-                    if let Some(v) = buckets.get(&(cx + dx, cy + dy)) {
-                        for &j in v {
-                            if j == i {
-                                continue;
-                            }
-                            let d = (p.x - points[j].x).powi(2) + (p.y - points[j].y).powi(2);
-                            if d < best {
-                                best = d;
-                            }
+                    let bucket = r as usize * cols + c as usize;
+                    let bucket_start = starts[bucket] as usize;
+                    let bucket_end = starts[bucket + 1] as usize;
+                    for &j in &order[bucket_start..bucket_end] {
+                        let j = j as usize;
+                        if j == i {
+                            continue;
+                        }
+                        let q = points[j];
+                        let d = (p.x - q.x).powi(2) + (p.y - q.y).powi(2);
+                        if d < best {
+                            best = d;
                         }
                     }
                 }
@@ -330,6 +360,10 @@ impl CanvasState {
         (self.min_zoom, self.max_zoom)
     }
 
+    pub(crate) fn initial_zoom(&self) -> f32 {
+        self.initial_camera.zoom
+    }
+
     pub(crate) fn focus_on(&mut self, world: TreePoint, zoom: f32, duration: f32) {
         self.zoom_goal = None;
         self.pan_target = None;
@@ -471,6 +505,7 @@ impl CanvasState {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn hit_test_node<'a>(
     layout: &'a TreeLayout,
     camera: &CanvasCamera,

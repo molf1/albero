@@ -15,7 +15,12 @@ use crate::git::{
 };
 use crate::history_state::{ErrorRecovery, HistoryState, LoadingState};
 
-use canvas::{CanvasState, hit_test_node};
+use bonsai::geom::GP;
+use bonsai::render::RenderCache;
+use bonsai::spatial::SpatialGrid;
+use canvas::CanvasState;
+#[cfg(test)]
+use canvas::hit_test_node;
 use tree_layout::TreeLayout;
 
 pub(crate) fn background() -> Color32 {
@@ -83,7 +88,7 @@ pub(crate) enum UiAction {
 #[derive(Default)]
 pub(crate) struct HistoryCache {
     layout_key: Option<(u64, usize, usize)>,
-    pub(crate) layout: Option<TreeLayout>,
+    pub(crate) layout: Option<std::sync::Arc<TreeLayout>>,
     median_neighbor: Option<f32>,
     inspector_revealed: bool,
     pending_clear_selection: bool,
@@ -93,6 +98,8 @@ pub(crate) struct HistoryCache {
     inspector_motion: InspectorMotion,
     diff_motion: InspectorMotion,
     pub(crate) canvas: CanvasState,
+    pub(crate) render: RenderCache,
+    spatial: Option<SpatialGrid>,
     #[cfg(test)]
     pub(crate) layout_builds: u64,
 }
@@ -101,14 +108,42 @@ impl HistoryCache {
     fn ensure_layout(&mut self, state: &HistoryState) {
         let key = (state.generation(), state.commit_count(), 0);
         if self.layout_key != Some(key) {
-            let layout = state.layout().cloned().or_else(|| {
+            let layout = state.layout_shared().cloned().or_else(|| {
                 let history = state.history()?;
                 let repository = state.repository()?;
-                Some(TreeLayout::build_from_repository(repository, history))
+                Some(std::sync::Arc::new(TreeLayout::build_from_repository(
+                    repository, history,
+                )))
             });
             self.median_neighbor = layout.as_ref().and_then(|layout| {
                 let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
                 canvas::median_neighbor_distance(&points)
+            });
+            self.spatial = layout.as_ref().map(|layout| {
+                let points: Vec<GP> = layout
+                    .nodes
+                    .iter()
+                    .map(|node| GP::new(node.position.x, node.position.y))
+                    .collect();
+                let times: Vec<i64> = state
+                    .history()
+                    .map(|history| {
+                        layout
+                            .nodes
+                            .iter()
+                            .enumerate()
+                            .map(|(index, _)| {
+                                history.commits.get(index).map(|c| c.time).unwrap_or(0)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let branches: Vec<u32> = layout
+                    .nodes
+                    .iter()
+                    .map(|node| node.branch_index as u32)
+                    .collect();
+                SpatialGrid::build_with_meta(&points, &times, &branches)
             });
             self.layout = layout;
             self.layout_key = self.layout.as_ref().map(|_| key);
@@ -368,6 +403,14 @@ fn canvas_screen(
         .layout
         .as_ref()
         .expect("layout built for non-empty history");
+    let spatial = cache
+        .spatial
+        .as_ref()
+        .expect("spatial grid built with layout");
+    let repo_path = state
+        .repository()
+        .map(|repo| repo.input_path.clone())
+        .unwrap_or_default();
     let generation = state.generation();
     if cache.revealed_generation != Some(generation) {
         cache.revealed_generation = Some(generation);
@@ -512,9 +555,16 @@ fn canvas_screen(
     let hovered_id = if pointer_in_overlay {
         None
     } else {
-        hover_pos
-            .and_then(|pos| hit_test_node(layout, &cache.canvas.camera, canvas_rect, pos))
-            .map(|node| node.commit_id.clone())
+        hover_pos.and_then(|pos| {
+            hit_test_commit(
+                layout,
+                spatial,
+                &cache.render,
+                &cache.canvas.camera,
+                canvas_rect,
+                pos,
+            )
+        })
     };
 
     if !pointer_in_overlay && !title_gesture {
@@ -554,23 +604,21 @@ fn canvas_screen(
         && (response.double_clicked() || response.clicked())
         && let Some(pointer) = response.interact_pointer_pos().or(pointer_pos)
     {
-        match canvas_click(
-            response.double_clicked(),
-            pointer,
-            &overlays,
-            layout,
-            &cache.canvas.camera,
-            canvas_rect,
-        ) {
-            CanvasClick::None => {}
-            CanvasClick::Select(commit_id) => {
-                cache.inspector_revealed = true;
-                cache.pending_clear_selection = false;
-                if state.select_commit(&commit_id) {
-                    ctx.request_repaint();
-                }
-            }
-            CanvasClick::Focus(commit_id) => {
+        let double_clicked = response.double_clicked();
+        let hit = if pointer_overlay(pointer, &overlays) {
+            None
+        } else {
+            hit_test_commit(
+                layout,
+                spatial,
+                &cache.render,
+                &cache.canvas.camera,
+                canvas_rect,
+                pointer,
+            )
+        };
+        match (double_clicked, hit) {
+            (_, Some(commit_id)) if double_clicked => {
                 cache.inspector_revealed = true;
                 cache.pending_clear_selection = false;
                 let target = layout.node(&commit_id).map(|node| node.position);
@@ -585,7 +633,15 @@ fn canvas_screen(
                     ctx.request_repaint();
                 }
             }
-            CanvasClick::Clear => {
+            (_, Some(commit_id)) => {
+                cache.inspector_revealed = true;
+                cache.pending_clear_selection = false;
+                if state.select_commit(&commit_id) {
+                    ctx.request_repaint();
+                }
+            }
+            (true, None) => {}
+            (false, None) => {
                 cache.inspector_revealed = false;
                 cache.pending_clear_selection = state.selected_commit_id().is_some();
                 ctx.request_repaint();
@@ -616,7 +672,12 @@ fn canvas_screen(
     tree_renderer::paint_scene(
         ui,
         layout,
+        spatial,
+        &mut cache.render,
+        generation,
+        repo_path.as_str(),
         &cache.canvas.camera,
+        cache.canvas.initial_zoom(),
         canvas_rect,
         current_selected.as_deref(),
         head_id.as_deref(),
@@ -636,6 +697,7 @@ pub(crate) fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CanvasClick {
     None,
@@ -648,6 +710,26 @@ fn pointer_overlay(pointer: Pos2, overlays: &[Rect]) -> bool {
     overlays.iter().any(|rect| rect.contains(pointer))
 }
 
+fn hit_test_commit(
+    layout: &TreeLayout,
+    spatial: &SpatialGrid,
+    render: &RenderCache,
+    camera: &canvas::CanvasCamera,
+    viewport: Rect,
+    pointer: Pos2,
+) -> Option<String> {
+    if let Some(id) = render.label_hit(camera, viewport, pointer) {
+        return Some(id.to_owned());
+    }
+    let world = camera.screen_to_world(pointer, viewport);
+    let radius = 12.0 / camera.zoom.max(1e-6);
+    spatial
+        .nearest(GP::new(world.x, world.y), radius)
+        .and_then(|index| layout.nodes.get(index))
+        .map(|node| node.commit_id.clone())
+}
+
+#[cfg(test)]
 fn canvas_click(
     double_clicked: bool,
     pointer: Pos2,
@@ -2084,7 +2166,7 @@ mod tests {
         let mut state = loaded_state();
         let mut cache = HistoryCache::default();
         cache.ensure_layout(&state);
-        let first = cache.layout.as_ref().unwrap() as *const TreeLayout;
+        let first = cache.layout.as_deref().unwrap() as *const TreeLayout;
         let bounds = cache.layout.as_ref().unwrap().bounds;
         cache.canvas.ensure_initialized(
             state.generation(),
@@ -2100,7 +2182,7 @@ mod tests {
 
         assert!(state.select_commit(&p1));
         cache.ensure_layout(&state);
-        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(first, cache.layout.as_deref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);
 
         assert!(state.select_commit(&m));
@@ -2120,12 +2202,12 @@ mod tests {
             })),
         });
         cache.ensure_layout(&state);
-        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(first, cache.layout.as_deref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);
 
         assert!(state.select_parent(1));
         cache.ensure_layout(&state);
-        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(first, cache.layout.as_deref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);
 
         assert!(state.select_parent(0));
@@ -2169,14 +2251,14 @@ mod tests {
             outcome: LoadOutcome::FileDiff(Ok(diff)),
         });
         cache.ensure_layout(&state);
-        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(first, cache.layout.as_deref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);
 
         cache
             .canvas
             .smooth_zoom_around(Pos2::new(650.0, 220.0), viewport(), 1.4);
         cache.ensure_layout(&state);
-        assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
+        assert_eq!(first, cache.layout.as_deref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);
     }
 
@@ -2289,6 +2371,27 @@ mod tests {
         let (rect, dock) = inspector_layout(narrow, Some(other));
         assert_eq!(dock, InspectorDock::Right);
         assert!(!rect.contains(other));
+    }
+
+    #[test]
+    fn spatial_hit_test_selects_visible_commit_and_rejects_empty_canvas() {
+        let p1 = hex_id(0xb1);
+        let state = loaded_state();
+        let mut cache = HistoryCache::default();
+        cache.ensure_layout(&state);
+        let layout = cache.layout.as_deref().unwrap();
+        let spatial = cache.spatial.as_ref().unwrap();
+        let viewport = viewport();
+        let camera = canvas::initial_camera(&layout.bounds, viewport, None, 1.0);
+        let on_p1 = camera.world_to_screen(layout.node(&p1).unwrap().position, viewport);
+        assert_eq!(
+            hit_test_commit(layout, spatial, &cache.render, &camera, viewport, on_p1).as_deref(),
+            Some(p1.as_str())
+        );
+        let empty = Pos2::new(viewport.left() + 2.0, viewport.top() + 2.0);
+        assert!(
+            hit_test_commit(layout, spatial, &cache.render, &camera, viewport, empty).is_none()
+        );
     }
 
     #[test]

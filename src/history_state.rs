@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::git::{
     Branch, Commit, CommitChanges, CompactCommit, DiffComparison, FileDiff, FullHistory, Head,
@@ -125,7 +126,7 @@ struct FirstLoadPlan {
 pub struct HistoryState {
     repository: Option<RepositoryInfo>,
     history: Option<FullHistory>,
-    layout: Option<TreeLayout>,
+    layout: Option<Arc<TreeLayout>>,
     selected_commit_id: Option<String>,
     selected_commit: Option<Commit>,
     selected_parent_count: usize,
@@ -195,7 +196,7 @@ impl HistoryState {
         self.history.as_ref()
     }
 
-    pub fn layout(&self) -> Option<&TreeLayout> {
+    pub(crate) fn layout_shared(&self) -> Option<&Arc<TreeLayout>> {
         self.layout.as_ref()
     }
 
@@ -630,7 +631,7 @@ impl HistoryState {
             .or(fallback);
         self.repository = Some(payload.repository);
         self.history = Some(payload.history);
-        self.layout = payload.layout;
+        self.layout = payload.layout.map(Arc::new);
         self.error = None;
         self.select_after_history_update(selected);
     }
@@ -669,7 +670,7 @@ impl HistoryState {
             .or(fallback);
         self.repository = Some(payload.repository);
         self.history = Some(payload.history);
-        self.layout = payload.layout;
+        self.layout = payload.layout.map(Arc::new);
         self.error = None;
         self.notice = notice;
         self.select_after_history_update(selected);

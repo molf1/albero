@@ -230,10 +230,6 @@ impl Theme {
     pub fn ground_dark(&self) -> Color32 {
         mix(self.background, self.ground, 0.36)
     }
-
-    pub fn marker_bg(&self) -> Color32 {
-        self.background
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

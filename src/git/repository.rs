@@ -89,6 +89,22 @@ impl Repository {
         })
     }
 
+    pub(crate) fn commit_subject(&self, commit_id: &str) -> Result<String, GitError> {
+        let commit_oid = parse_commit_id(commit_id)?;
+        let commit = self
+            .inner
+            .find_commit(commit_oid)
+            .map_err(|err| read_error("failed to read commit", err))?;
+        let message = commit
+            .message_raw()
+            .map_err(|err| read_error("failed to read commit message", err))?;
+        let first = message.split(|&b| b == b'\n').next().unwrap_or(&[]);
+        Ok(String::from_utf8_lossy(first)
+            .trim_end_matches('\r')
+            .trim()
+            .to_owned())
+    }
+
     pub fn commit_details(&self, commit_id: &str) -> Result<Commit, GitError> {
         let commit_oid = parse_commit_id(commit_id)?;
         let commit = self
@@ -1779,5 +1795,22 @@ mod tests {
         for name in ["main", "feature", "origin/main", "origin/feature"] {
             assert!(ref_names.contains(name));
         }
+    }
+
+    #[test]
+    fn commit_subject_reads_only_the_first_message_line() {
+        let dir = TempDir::new("subject");
+        let inner = init_worktree(&dir.path);
+        let id = commit(
+            &inner,
+            "first line\r\n\r\nbody line\nsecond body",
+            "Alice",
+            "alice@example.com",
+            123,
+            &[],
+        );
+        set_branch(&inner, "main", id);
+        let repo = Repository::open(&dir.path).unwrap();
+        assert_eq!(repo.commit_subject(&id.to_string()).unwrap(), "first line");
     }
 }

@@ -1,5 +1,7 @@
 use eframe::egui::{self, Rect};
 
+use super::bonsai::render::RenderCache;
+use super::bonsai::spatial::SpatialGrid;
 use super::canvas::CanvasCamera;
 use super::tree_layout::TreeLayout;
 
@@ -7,7 +9,12 @@ use super::tree_layout::TreeLayout;
 pub(crate) fn paint_scene(
     ui: &egui::Ui,
     layout: &TreeLayout,
+    spatial: &SpatialGrid,
+    cache: &mut RenderCache,
+    generation: u64,
+    repo_path: &str,
     camera: &CanvasCamera,
+    initial_zoom: f32,
     viewport: Rect,
     selected_commit_id: Option<&str>,
     head_commit_id: Option<&str>,
@@ -25,6 +32,10 @@ pub(crate) fn paint_scene(
     crate::ui::bonsai::render::paint(
         &painter,
         layout,
+        spatial,
+        cache,
+        generation,
+        repo_path,
         camera,
         viewport,
         selected_commit_id,
@@ -34,5 +45,6 @@ pub(crate) fn paint_scene(
         time,
         motion_time <= 0.001 || !crate::config::config().scene.motion,
         debug_point_px,
+        initial_zoom,
     );
 }

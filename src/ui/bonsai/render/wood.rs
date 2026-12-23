@@ -1,38 +1,56 @@
-use eframe::egui::{Painter, Pos2, Rect, Vec2};
+use std::sync::Arc;
+
+use eframe::egui::{Mesh, Pos2, Rect, Vec2};
 
 use super::super::geom::GP;
 use super::super::glyph::{
-    CELL_H, CELL_W, Glyph, GlyphGrid, GlyphRole, branch_tint, draw_glyph_role, draw_leaf_shape,
+    CELL_H, CELL_W, Glyph, GlyphGrid, GlyphRole, branch_tint, draw_glyph_role_to,
+    draw_leaf_shape_to,
 };
 use super::super::layout::Scene;
 use super::super::lod::Lod;
+use super::mesh::MeshBuilder;
 use crate::ui::canvas::CanvasCamera;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_tree<F: Fn(GP) -> Pos2>(
-    painter: &Painter,
+pub(super) fn build_tree_mesh(
     scene: &Scene,
-    to_screen: &F,
-    viewport: Rect,
     camera: &CanvasCamera,
-    time: f32,
+    viewport: Rect,
     lod: &Lod,
-    reduced: bool,
     reveal: f32,
-) {
+    static_alpha: f32,
+    grid: &mut GlyphGrid,
+) -> Arc<Mesh> {
+    let mut mesh = MeshBuilder::new();
+    if static_alpha <= 0.001 || reveal <= 0.001 {
+        return mesh.finish();
+    }
+    mesh.set_opacity(static_alpha);
     let cam_c = GP::new(camera.center.x, camera.center.y);
-    let mut grid = GlyphGrid::default();
-    grid.build(scene, cam_c, camera.zoom, viewport, time, lod);
-    grid.draw(painter, lod, time, reduced, reveal);
+    grid.build(scene, cam_c, camera.zoom, viewport, 0.0, lod);
+    grid.draw_to(&mut mesh, lod, 0.0, true, reveal);
 
     for leaf in &scene.leaves {
-        let base = to_screen(leaf.base);
-        let tip = to_screen(leaf.tip);
+        let base = camera.world_to_screen(
+            crate::ui::tree_layout::TreePoint {
+                x: leaf.base.x,
+                y: leaf.base.y,
+            },
+            viewport,
+        );
+        let tip = camera.world_to_screen(
+            crate::ui::tree_layout::TreePoint {
+                x: leaf.tip.x,
+                y: leaf.tip.y,
+            },
+            viewport,
+        );
         if !viewport.expand(80.0).contains(base) && !viewport.expand(80.0).contains(tip) {
             continue;
         }
-        draw_leaf_shape(
-            painter,
+        draw_leaf_shape_to(
+            &mut mesh,
             base,
             tip,
             leaf.width * camera.zoom,
@@ -42,7 +60,6 @@ pub(super) fn paint_tree<F: Fn(GP) -> Pos2>(
         );
     }
 
-    // Merge arcs (genuine Git parent edges, drawn after the tree).
     let close = lod.close_t;
     let merges = &scene.merge_edges;
     let stride = if merges.len() > 40 && lod.zoom_rel < 1.3 {
@@ -54,8 +71,20 @@ pub(super) fn paint_tree<F: Fn(GP) -> Pos2>(
         if stride > 1 && mi % stride != 0 {
             continue;
         }
-        let a = to_screen(scene.commit_pos[tip]);
-        let b = to_screen(scene.commit_pos[target]);
+        let a = camera.world_to_screen(
+            crate::ui::tree_layout::TreePoint {
+                x: scene.commit_pos[tip].x,
+                y: scene.commit_pos[tip].y,
+            },
+            viewport,
+        );
+        let b = camera.world_to_screen(
+            crate::ui::tree_layout::TreePoint {
+                x: scene.commit_pos[target].x,
+                y: scene.commit_pos[target].y,
+            },
+            viewport,
+        );
         if !viewport.expand(120.0).contains(a) && !viewport.expand(120.0).contains(b) {
             continue;
         }
@@ -89,8 +118,8 @@ pub(super) fn paint_tree<F: Fn(GP) -> Pos2>(
             let tan = (p - prev).normalized();
             prev = p;
             let glyph = if i % 5 == 0 { Glyph::Dot } else { Glyph::Dash };
-            draw_glyph_role(
-                painter,
+            draw_glyph_role_to(
+                &mut mesh,
                 GlyphRole::Wood,
                 glyph,
                 p,
@@ -104,4 +133,5 @@ pub(super) fn paint_tree<F: Fn(GP) -> Pos2>(
             );
         }
     }
+    mesh.finish()
 }

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::git::{BranchKind, FullHistory, GraphEdgeKind, GraphNodeKind, GraphPosition, Head};
 use crate::history_state::RepositoryInfo;
 
+#[cfg(test)]
 pub(crate) const NODE_RADIUS: f32 = 8.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -447,6 +448,7 @@ impl TreeLayout {
             .and_then(|&index| self.nodes.get(index))
     }
 
+    #[cfg(test)]
     pub(crate) fn nearest_node(
         &self,
         point: TreePoint,
