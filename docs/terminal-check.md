@@ -78,6 +78,17 @@ enabled, WezTerm, foot, mlterm). Sixel is never selected automatically.
 Unsupported terminals must fall back to the native window with the checklist
 above.
 
+Force full-frame Sixel updates (no partial dirty rectangles):
+
+```powershell
+$env:ALBERO_SIXEL_FULL = "1"
+& $exe --sixel
+Remove-Item Env:ALBERO_SIXEL_FULL
+```
+
+Check glyph edges, larger terminal font sizes, zoom, pan, hover highlight and
+the minimap corner; the sequence must stay pixel-aligned without torn strokes.
+
 ## WSL check
 
 ```powershell

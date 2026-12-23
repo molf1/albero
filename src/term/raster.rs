@@ -728,3 +728,127 @@ fn raster_band(
     let _ = bg_rgb;
     (px_total, text_total)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{self, FontId, Stroke, Vec2};
+
+    const W: usize = 96;
+    const H: usize = 64;
+    const BG: [u8; 3] = [10, 14, 12];
+
+    fn draw_frame(ui: &mut egui::Ui, frame: usize) {
+        let painter = ui.painter();
+        let w = W as f32;
+        let h = H as f32;
+        painter.rect_filled(
+            eframe::egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h)),
+            0.0,
+            Color32::from_rgb(BG[0], BG[1], BG[2]),
+        );
+        let (ox, oy, zoom) = match frame {
+            0 => (0.0, 0.0, 1.0),
+            1 => (-5.0, -2.0, 1.35),
+            2 => (-12.0, 1.0, 1.35),
+            _ => (-12.0, 1.0, 1.35),
+        };
+        let trunk = Color32::from_rgb(220, 225, 215);
+        let leaf = Color32::from_rgb(150, 175, 160);
+        painter.rect_filled(
+            eframe::egui::Rect::from_center_size(
+                Pos2::new(44.0 + ox, 38.0 + oy),
+                Vec2::new(7.0 * zoom, 28.0 * zoom),
+            ),
+            0.0,
+            trunk,
+        );
+        for (dx, dy, r, tone) in [
+            (-18.0f32, -18.0f32, 11.0f32, 170u8),
+            (0.0, -24.0, 13.0, 190),
+            (18.0, -18.0, 11.0, 160),
+            (-8.0, -8.0, 8.0, 140),
+        ] {
+            painter.circle_filled(
+                Pos2::new(44.0 + ox + dx * zoom, 30.0 + oy + dy * zoom),
+                r * zoom,
+                Color32::from_rgb(tone, tone + 12, tone),
+            );
+        }
+        painter.line_segment(
+            [Pos2::new(10.0 + ox, 52.0 + oy), Pos2::new(44.0, 30.0 + oy)],
+            Stroke::new(1.4, leaf),
+        );
+        painter.text(
+            Pos2::new(4.0 + ox, 4.0 + oy),
+            eframe::egui::Align2::LEFT_TOP,
+            "feature/01",
+            FontId::monospace(8.0),
+            Color32::from_rgb(235, 235, 225),
+        );
+        if frame == 3 {
+            painter.circle_filled(Pos2::new(34.0, 18.0), 4.5, Color32::from_rgb(255, 190, 120));
+            painter.line_segment(
+                [Pos2::new(34.0, 18.0), Pos2::new(45.0, 12.0)],
+                Stroke::new(1.0, Color32::from_rgb(255, 210, 150)),
+            );
+        }
+        if frame >= 4 {
+            let mini =
+                eframe::egui::Rect::from_min_size(Pos2::new(72.0, 5.0), Vec2::new(19.0, 15.0));
+            painter.rect_filled(mini, 2.0, Color32::from_rgb(22, 28, 24));
+            painter.rect_filled(
+                eframe::egui::Rect::from_min_size(Pos2::new(77.0, 9.0), Vec2::new(9.0, 7.0)),
+                0.0,
+                Color32::from_rgb(170, 175, 165),
+            );
+            painter.line_segment(
+                [Pos2::new(72.0, 5.0), Pos2::new(91.0, 5.0)],
+                Stroke::new(1.0, Color32::from_rgb(255, 190, 120)),
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_render_matches_clean_buffer_for_zoom_pan_hover_minimap() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut raster = Rasterizer::new(BG);
+        raster.resize(W, H);
+        for frame in 0..5 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(W as f32, H as f32),
+                )),
+                time: Some(frame as f64 / 60.0),
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| draw_frame(ui, frame));
+            raster.apply_textures(&output.textures_delta);
+            output.textures_delta.clear();
+            let primitives = ctx.tessellate(output.shapes, 1.0);
+            raster.render(&primitives, 1.0);
+
+            let mut clean = Rasterizer::new(BG);
+            clean.resize(W, H);
+            for (id, tex) in &raster.textures {
+                clean.textures.insert(
+                    *id,
+                    Texture {
+                        w: tex.w,
+                        h: tex.h,
+                        px: tex.px.clone(),
+                    },
+                );
+            }
+            clean.render(&primitives, 1.0);
+            assert_eq!(
+                raster.rgb, clean.rgb,
+                "incremental raster differs from clean buffer at frame {frame}"
+            );
+            assert!(raster.rgb.as_chunks::<3>().0.iter().any(|p| p != &BG));
+        }
+    }
+}

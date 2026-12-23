@@ -727,6 +727,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     raster.resize(metrics.content_w, metrics.content_h);
     let mut levels: usize = 12;
     let mut palette = SixelPalette::new(levels);
+    let sixel_full = std::env::var("ALBERO_SIXEL_FULL").ok().as_deref() == Some("1");
     let mut clear_needed = true;
     let mut reset_screen = false;
     let mut quit = false;
@@ -904,7 +905,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         match backend {
             Backend::Sixel => {
                 if let Some((bx0, by0, bx1, by1)) = raster.dirty_bbox() {
-                    let full = reset_screen || clear_needed || !raster.has_prev;
+                    let full = sixel_full || reset_screen || clear_needed || !raster.has_prev;
                     let mut partial = None;
                     if !full {
                         let c0 = bx0 * metrics.cols / w.max(1);
