@@ -192,7 +192,6 @@ pub(super) fn paint_rising_sun<F: Fn(GP) -> Pos2>(
     let theme = th();
     let (min_x, min_y, max_x, max_y) = scene.bounds;
     let cx = (min_x + max_x) * 0.5;
-    let bw = (max_x - min_x).max(1.0);
     let bh = (max_y - min_y).max(1.0);
     let ground_y = scene.ground.base.y;
     let rise_duration = 28.0;
@@ -203,7 +202,7 @@ pub(super) fn paint_rising_sun<F: Fn(GP) -> Pos2>(
     };
     let ease = 1.0 - (1.0 - q).powf(1.8);
     let radius_world = (bh * 0.055).clamp(32.0, 120.0);
-    let sun_x = cx + bw * 0.33;
+    let sun_x = max_x + radius_world * 1.08;
     let start_y = ground_y + radius_world * 1.2;
     let final_y = min_y + bh * 0.055;
     let center_world = GP::new(sun_x, start_y + (final_y - start_y) * ease);
