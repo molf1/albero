@@ -348,6 +348,14 @@ const SET_F: [Glyph; 6] = [
     Glyph::LowerO,
     Glyph::Caret,
 ];
+const SET_SPROUT: [Glyph; 6] = [
+    Glyph::LowerO,
+    Glyph::Comma,
+    Glyph::UpperO,
+    Glyph::Star,
+    Glyph::Tilde,
+    Glyph::Semi,
+];
 
 impl GlyphGrid {
     #[allow(clippy::too_many_arguments)]
@@ -797,9 +805,21 @@ impl GlyphGrid {
             }
             active.push(pi);
         }
+        let sprout_scene = scene.dag.commits.len() < 30;
         self.lobes.clear();
         for &pi in &active {
             let pad = &scene.pads[pi];
+            if sprout_scene {
+                for _ in 0..5 {
+                    self.lobes.push(Lobe {
+                        cx: pad.center.x,
+                        cy: pad.center.y,
+                        rx: pad.rx,
+                        ry: pad.ry,
+                    });
+                }
+                continue;
+            }
             for (li, &(bx, by, br)) in BASE_LOBES.iter().enumerate() {
                 let hx = hash_u(seed, 9000 + pi as u64 * 37 + li as u64);
                 let hy = hash_u(seed, 9500 + pi as u64 * 41 + li as u64);
@@ -868,11 +888,21 @@ impl GlyphGrid {
                     for l in ls {
                         let dx = (wx - l.cx) / l.rx;
                         let dy = (wy - l.cy) / l.ry;
-                        let d2 = dx * dx + dy * dy;
-                        if d2 < 1.0 {
-                            let v = 1.0 - d2.sqrt();
-                            if v > f {
-                                f = v;
+                        if sprout_scene && l.rx > l.ry * 1.25 {
+                            let d = dx.abs().powf(1.6) + dy.abs().powf(1.6);
+                            if d < 1.0 {
+                                let v = 1.0 - d.powf(1.0 / 1.6);
+                                if v > f {
+                                    f = v;
+                                }
+                            }
+                        } else {
+                            let d2 = dx * dx + dy * dy;
+                            if d2 < 1.0 {
+                                let v = 1.0 - d2.sqrt();
+                                if v > f {
+                                    f = v;
+                                }
                             }
                         }
                     }
@@ -939,7 +969,9 @@ impl GlyphGrid {
                     * leaf_bright;
                 let alpha = (0.82 + 0.16 * wnorm) - 0.06 * decor;
                 let tsel = ((t + 0.10 * (n3 - 0.5)).clamp(0.0, 1.0)) * (0.44 + 0.56 * decor);
-                let set: &[Glyph] = if tsel < 0.34 {
+                let set: &[Glyph] = if sprout_scene {
+                    &SET_SPROUT
+                } else if tsel < 0.34 {
                     &SET_A
                 } else if tsel < 0.46 {
                     &SET_B

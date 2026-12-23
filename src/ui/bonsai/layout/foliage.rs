@@ -18,6 +18,7 @@ pub(super) fn build_foliage(
     height: f32,
     maturity: f32,
     pad_radius: f32,
+    small: f32,
 ) -> (Vec<Pad>, Vec<WoodRibbon>) {
     let mut pads: Vec<Pad> = Vec::new();
     let mut foliage_ribbons: Vec<WoodRibbon> = Vec::new();
@@ -205,7 +206,8 @@ pub(super) fn build_foliage(
 
     // Sprout leaves and apex pad, driven by one maturity parameter.
     let sprout_phase = 1.0 - smoothstep(0.25, 0.65, maturity);
-    if sprout_phase > 0.02 {
+    let old_leaf_weight = 1.0 - small;
+    if sprout_phase > 0.02 && old_leaf_weight > 0.001 {
         let leaf_r = pad_radius * (2.8 + 0.4 * maturity);
         let starts = [0.0f32, 0.0, 0.03, 0.08, 0.15, 0.22];
         for (index, &start) in starts.iter().enumerate() {
@@ -214,7 +216,7 @@ pub(super) fn build_foliage(
             } else {
                 smoothstep(start, start + 0.12, maturity)
             };
-            let amount = active * sprout_phase;
+            let amount = active * sprout_phase * old_leaf_weight;
             if amount <= 0.02 {
                 continue;
             }
@@ -232,6 +234,53 @@ pub(super) fn build_foliage(
                 ry: leaf_r * 0.48 * amount,
                 level: 1,
                 weight: commits as f32 * amount,
+                branch: 0,
+            });
+        }
+    }
+    if small > 0.001 {
+        let leaf_r = pad_radius * (4.8 - 1.6 * smoothstep(0.0, 0.20, maturity));
+        let pair_t = 0.82;
+        for index in 0..6 {
+            let (side, tier, size_scale, start) = match index {
+                0 => (1.0, 0.0, 1.0, 0.0),
+                1 => (-1.0, 0.0, 1.0, 0.0),
+                2 => (1.0, 1.0, 0.75, 0.02),
+                3 => (-1.0, 2.0, 0.75, 0.05),
+                4 => (1.0, 3.0, 0.75, 0.12),
+                _ => (-1.0, 4.0, 0.75, 0.18),
+            };
+            let active = if index < 2 {
+                1.0
+            } else {
+                smoothstep(start, start + 0.10, maturity)
+            };
+            let amount = small * active;
+            if amount <= 0.02 {
+                continue;
+            }
+            let anchor = trunk(pair_t - 0.10 * tier);
+            let lr = leaf_r * size_scale;
+            let center = anchor + GP::new(side * lr * 0.95, -lr * 0.12 * amount);
+            pads.push(Pad {
+                center,
+                rx: lr * 0.68 * amount,
+                ry: lr * 0.48 * amount,
+                level: 1,
+                weight: commits as f32 * amount,
+                branch: 0,
+            });
+        }
+        let top_tuft = small * smoothstep(0.0, 0.10, maturity);
+        if top_tuft > 0.01 {
+            let top = trunk(0.92);
+            let r = pad_radius * (1.40 + 0.15 * maturity) * top_tuft;
+            pads.push(Pad {
+                center: GP::new(top.x, top.y - r * 0.05),
+                rx: r * 0.95,
+                ry: r * 1.0,
+                level: 1,
+                weight: commits as f32 * top_tuft,
                 branch: 0,
             });
         }
@@ -270,9 +319,10 @@ pub(super) fn build_foliage(
             * (1.0 - 0.07 * depth as f32).max(0.5)
             * pad_scale
             * (1.0 + 0.25 * old_t)
-            * if depth >= 4 { 0.70 } else { 1.0 };
+            * if depth >= 4 { 0.70 } else { 1.0 }
+            * (1.0 + 0.25 * small);
         let rx = 104.0 * size;
-        let ry = 70.0 * size;
+        let ry = 70.0 * size + (rx - 70.0 * size) * small;
         let center = tip_pos + ch.tip_dir * (rx * 0.55) + GP::new(0.0, -ry * 0.12);
         pads.push(Pad {
             center,

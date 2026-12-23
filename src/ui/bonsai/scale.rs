@@ -153,6 +153,13 @@ mod tests {
         );
         assert_eq!(scene.pads.len(), 2);
         assert_eq!(scene.ribbons.len(), 1);
+        assert_eq!(scene.roots.len(), 3);
+        let trunk_top = scene.ribbons[0]
+            .pts
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!((trunk_top - scene.commit_pos[0].y).abs() < 0.01);
     }
 
     #[test]

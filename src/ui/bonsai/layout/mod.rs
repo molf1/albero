@@ -143,19 +143,20 @@ pub fn layout_scene(scene: &mut Scene) {
         .unwrap_or(main_len);
     let skeleton_len = main_len.max(max_chain_len);
     let maturity = tree_maturity(commits);
+    let m30 = tree_maturity(30);
+    let small = 1.0 - smoothstep(0.40, m30, maturity);
     let real_branches = chains.len().saturating_sub(1);
     let scale = tree_scale(commits, real_branches);
     let height = scale.height;
-    let amp = 1.0 + 0.33 * maturity;
+    let sway = if maturity >= m30 {
+        0.75
+    } else {
+        let sway_t = (maturity / m30).clamp(0.0, 1.0);
+        0.75 * (0.03 + 0.97 * smoothstep(0.0, 1.0, sway_t))
+    };
     let old_t = maturity;
     let trunk_w0 = scale.trunk_width.max(1.5);
-    let sway_cap = (height * 0.75).clamp(240.0, 900.0);
-    let trunk = |t: f32| {
-        GP::new(
-            (height * amp).min(sway_cap) * trunk::trunk_shape(t, seed),
-            -height * t,
-        )
-    };
+    let trunk = |t: f32| GP::new(height * sway * trunk::trunk_shape(t, seed), -height * t);
     let mut commit_pos = vec![GP::default(); commits];
     let mut init = vec![GP::default(); commits];
     let mut fixed = vec![false; commits];
@@ -171,7 +172,9 @@ pub fn layout_scene(scene: &mut Scene) {
     }
     let main_total = *main_cum.last().unwrap_or(&1.0);
     for (i, &node) in chains[0].nodes.iter().enumerate() {
-        let frac = if m == 1 {
+        let frac = if commits == 1 {
+            1.0
+        } else if m == 1 {
             0.88
         } else {
             0.06 + 0.88 * i as f32 / (m - 1) as f32
@@ -249,6 +252,7 @@ pub fn layout_scene(scene: &mut Scene) {
         height,
         maturity,
         scale.pad_radius,
+        small,
     );
     ribbons.extend(foliage_ribbons);
 
@@ -262,6 +266,7 @@ pub fn layout_scene(scene: &mut Scene) {
         trunk_w0,
         ground_ry,
         scale.root_depth,
+        maturity,
     );
     let ground_rx = roots::ground_radius(&roots, trunk_w0);
 
@@ -411,4 +416,9 @@ impl PartialEq for Scene {
             && self.bounds == other.bounds
             && self.commit_pos.len() == other.commit_pos.len()
     }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
