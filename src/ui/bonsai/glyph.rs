@@ -246,7 +246,10 @@ pub fn draw_leaf_shape(
     let mut bottom: [Pos2; STEPS + 1] = [Pos2::ZERO; STEPS + 1];
     for i in 0..=STEPS {
         let t = i as f32 / STEPS as f32;
-        let profile = (std::f32::consts::PI * t.powf(0.85)).sin().powf(0.85);
+        let profile = (std::f32::consts::PI * t.powf(0.85))
+            .sin()
+            .max(0.0)
+            .powf(0.85);
         let center = blade_base + dir * (blade_len * t);
         let half = width * profile;
         top[i] = center + normal * half;
@@ -256,7 +259,7 @@ pub fn draw_leaf_shape(
         painter.line_segment([top[i], top[i + 1]], Stroke::new(outline_w, outline));
         painter.line_segment([bottom[i], bottom[i + 1]], Stroke::new(outline_w, outline));
     }
-    let vein_end = blade_base + dir * (blade_len * 0.90);
+    let vein_end = tip;
     painter.line_segment([blade_base, vein_end], Stroke::new(vein_w, vein));
     for i in 1..=3 {
         let t = i as f32 / 4.0;

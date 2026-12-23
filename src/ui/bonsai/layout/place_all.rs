@@ -1,7 +1,7 @@
 use crate::git::FullHistory;
 
 use super::super::geom::{GP, hash_key};
-use super::Scene;
+use super::{Scene, WoodRibbon, WoodRole};
 
 #[cfg(test)]
 #[path = "../../../../tests/fixtures.rs"]
@@ -97,6 +97,49 @@ struct Crown {
     center: GP,
     dir: GP,
     pads: Vec<PadEllipse>,
+}
+
+fn trunk_center_x(ribbon: &WoodRibbon, t: f32) -> f32 {
+    let pts = &ribbon.pts;
+    if pts.len() < 3 {
+        return pts.first().map(|p| p.x).unwrap_or(0.0);
+    }
+    let span = (pts.len() - 2) as f32;
+    let idx = (1.0 + t.clamp(0.0, 1.0) * span).clamp(1.0, pts.len() as f32 - 1.0);
+    let i0 = (idx.floor() as usize).min(pts.len() - 2);
+    let u = (idx - i0 as f32).clamp(0.0, 1.0);
+    pts[i0].x + (pts[i0 + 1].x - pts[i0].x) * u
+}
+
+fn trunk_half_width(ribbon: &WoodRibbon, t: f32) -> f32 {
+    let len = ribbon.pts.len().max(2);
+    let index = 1.0 + t.clamp(0.0, 1.0) * (len - 2) as f32;
+    let tr = (index / (len - 1) as f32).clamp(0.0, 1.0);
+    let world_w = ribbon.w1 + (ribbon.w0 - ribbon.w1) * (1.0 - tr).max(0.0).powf(ribbon.taper);
+    (world_w * 0.5 * 0.88).max(0.5)
+}
+
+fn trunk_point(ribbon: &WoodRibbon, t0: f32, frac: f32, height: f32) -> GP {
+    let mut t = t0.clamp(0.0, 1.0);
+    for _ in 0..5 {
+        let eps = 1e-3f32;
+        let xa = trunk_center_x(ribbon, t - eps);
+        let xb = trunk_center_x(ribbon, t + eps);
+        let dxdt = (xb - xa) / (2.0 * eps);
+        let normal = GP::new(dxdt, -height).norm().perp();
+        let half = trunk_half_width(ribbon, t);
+        let lat = frac.clamp(-1.0, 1.0) * half;
+        t = (t0 - normal.y * lat / height.max(1.0)).clamp(0.0, 1.0);
+    }
+    let x = trunk_center_x(ribbon, t);
+    let eps = 1e-3f32;
+    let dxdt = (trunk_center_x(ribbon, t + eps) - trunk_center_x(ribbon, t - eps)) / (2.0 * eps);
+    let normal = GP::new(dxdt, -height).norm().perp();
+    let half = trunk_half_width(ribbon, t);
+    let lat = frac.clamp(-1.0, 1.0) * half;
+    let mut p = GP::new(x, -height * t) + normal * lat;
+    p.y = -height * t0.clamp(0.0, 1.0);
+    p
 }
 
 fn crown_for(skeleton: &Scene, cid: usize, fallback_radius: f32) -> Crown {
@@ -354,7 +397,15 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
         }
     }
 
-    // Trunk (main) commits stay along the trunk wood.
+    // Trunk (main) commits stay inside the trunk wood, older lower / newer upper.
+    let trunk_ribbon = skeleton
+        .ribbons
+        .iter()
+        .find(|ribbon| ribbon.role == WoodRole::Trunk);
+    let trunk_height = trunk_ribbon
+        .and_then(|ribbon| ribbon.pts.last())
+        .map(|p| -p.y)
+        .unwrap_or(0.0);
     for ch in &full_chains {
         let skel_cid = ch.nodes.iter().find_map(|&node| {
             skeleton
@@ -376,6 +427,7 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let (lengths, total) = path_lengths(path);
+        let use_beam = trunk_ribbon.is_some() && trunk_height > 1.0;
         let mut samples: Vec<(usize, GP, f32)> = Vec::with_capacity(skel_nodes.len());
         for &node in skel_nodes {
             let k = chain_pos.get(node).copied().unwrap_or(usize::MAX);
@@ -383,7 +435,9 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
                 continue;
             }
             let p = skeleton.commit_pos.get(node).copied().unwrap_or_default();
-            let s = if path.len() >= 2 {
+            let s = if use_beam {
+                (-p.y / trunk_height).clamp(0.0, 1.0)
+            } else if path.len() >= 2 {
                 nearest_length(path, &lengths, p)
             } else {
                 k as f32
@@ -412,14 +466,20 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
             let (nk, _np, ns) = samples[next];
             let p = if pk == nk {
                 pp
-            } else if path.len() >= 2 {
-                let t = ((idx as f32 - pk as f32) / (nk as f32 - pk as f32)).clamp(0.0, 1.0);
-                sample_at_length(path, &lengths, total, ps + (ns - ps) * t)
             } else {
                 let t = ((idx as f32 - pk as f32) / (nk as f32 - pk as f32)).clamp(0.0, 1.0);
-                pp.lerp(samples[next].1, t)
+                if use_beam {
+                    let ribbon = trunk_ribbon.unwrap();
+                    let t0 = ps + (ns - ps) * t;
+                    let frac = ((idx as f32 + 0.5) * 0.618_034).fract() * 2.0 - 1.0;
+                    trunk_point(ribbon, t0, frac, trunk_height)
+                } else if path.len() >= 2 {
+                    sample_at_length(path, &lengths, total, ps + (ns - ps) * t)
+                } else {
+                    pp.lerp(samples[next].1, t)
+                }
             };
-            positions[node] = p;
+            positions[node] = clamp_point(p, bounds);
             placed[node] = true;
         }
     }

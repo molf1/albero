@@ -603,6 +603,16 @@ fn canvas_screen(
     );
     let current_selected = active_selected.clone();
     let time = ui.input(|input| input.time) as f32;
+    let (_, max_zoom) = cache.canvas.zoom_range();
+    let debug_point_px = if debug_positions {
+        if cache.canvas.camera.zoom >= max_zoom * 0.999 {
+            4.0
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    };
     tree_renderer::paint_scene(
         ui,
         layout,
@@ -614,7 +624,7 @@ fn canvas_screen(
         reveal,
         motion,
         time,
-        debug_positions,
+        debug_point_px,
     );
 }
 

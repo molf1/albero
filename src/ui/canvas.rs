@@ -5,7 +5,9 @@ use super::tree_layout::{NODE_RADIUS, TreeBounds, TreeLayout, TreeLayoutNode, Tr
 const DEFAULT_FOCUS_ZOOM: f32 = 0.9;
 const FIT_PADDING: f32 = 56.0;
 pub(crate) const MIN_NEIGHBOR_PX: f32 = 24.0;
-const FALLBACK_MAX_ZOOM_FACTOR: f32 = 8.0;
+pub(crate) const MAX_ZOOM_CAP: f32 = 12.0;
+pub(crate) const SMALL_TREE_COMMITS: usize = 30;
+pub(crate) const SMALL_TREE_MAX_FACTOR: f32 = 4.0;
 const HIT_RADIUS_SCREEN: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,10 +60,10 @@ impl CanvasCamera {
     }
 }
 
-pub(crate) fn median_neighbor_distance(points: &[TreePoint]) -> Option<f32> {
+pub(crate) fn neighbor_distances(points: &[TreePoint]) -> Vec<f32> {
     let n = points.len();
-    if n < 2 {
-        return None;
+    if n == 0 {
+        return Vec::new();
     }
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
@@ -85,6 +87,10 @@ pub(crate) fn median_neighbor_distance(points: &[TreePoint]) -> Option<f32> {
     }
     let mut nearest = Vec::with_capacity(n);
     for (i, p) in points.iter().enumerate() {
+        if n < 2 {
+            nearest.push(f32::INFINITY);
+            continue;
+        }
         let cx = (p.x / cell).floor() as i32;
         let cy = (p.y / cell).floor() as i32;
         let mut best = f32::INFINITY;
@@ -114,6 +120,15 @@ pub(crate) fn median_neighbor_distance(points: &[TreePoint]) -> Option<f32> {
         }
         nearest.push(best.sqrt());
     }
+    nearest
+}
+
+pub(crate) fn median_neighbor_distance(points: &[TreePoint]) -> Option<f32> {
+    let n = points.len();
+    if n < 2 {
+        return None;
+    }
+    let mut nearest = neighbor_distances(points);
     nearest.sort_by(f32::total_cmp);
     let mid = n / 2;
     let median = if n.is_multiple_of(2) {
@@ -157,15 +172,22 @@ pub(crate) fn zoom_limits(
     bounds: &TreeBounds,
     viewport: Rect,
     maturity: f32,
+    commits: usize,
     median_neighbor: Option<f32>,
 ) -> (CanvasCamera, f32, f32) {
     let initial = initial_camera(bounds, viewport, None, maturity);
     let min_zoom = initial.zoom * 0.5;
-    let max_zoom = match median_neighbor {
-        Some(d) if d.is_finite() && d > 1e-5 => (MIN_NEIGHBOR_PX / d).max(initial.zoom),
-        _ => initial.zoom * FALLBACK_MAX_ZOOM_FACTOR,
+    let raw_max = match median_neighbor {
+        Some(d) if d.is_finite() && d > 1e-5 => (MIN_NEIGHBOR_PX / d).min(MAX_ZOOM_CAP),
+        _ => MAX_ZOOM_CAP,
     };
-    (initial, min_zoom, max_zoom.max(min_zoom))
+    let mut max_zoom = raw_max.max(initial.zoom);
+    if commits < SMALL_TREE_COMMITS {
+        max_zoom = max_zoom
+            .min(initial.zoom * SMALL_TREE_MAX_FACTOR)
+            .max(initial.zoom);
+    }
+    (initial, min_zoom, max_zoom)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -239,7 +261,7 @@ impl CanvasState {
             return;
         }
         let (initial, min_zoom, max_zoom) =
-            zoom_limits(bounds, viewport, maturity, median_neighbor);
+            zoom_limits(bounds, viewport, maturity, commits, median_neighbor);
         self.bounds = Some(*bounds);
         self.maturity = maturity;
         self.median_neighbor = median_neighbor;
@@ -262,8 +284,13 @@ impl CanvasState {
 
     pub(crate) fn reset_to_initial(&mut self, viewport: Rect) {
         if let Some(bounds) = self.bounds {
-            let (initial, min_zoom, max_zoom) =
-                zoom_limits(&bounds, viewport, self.maturity, self.median_neighbor);
+            let (initial, min_zoom, max_zoom) = zoom_limits(
+                &bounds,
+                viewport,
+                self.maturity,
+                self.initialized_commits,
+                self.median_neighbor,
+            );
             self.initial_camera = initial;
             self.min_zoom = min_zoom;
             self.max_zoom = max_zoom;
@@ -299,7 +326,6 @@ impl CanvasState {
         self.user_adjusted = true;
     }
 
-    #[cfg(test)]
     pub(crate) fn zoom_range(&self) -> (f32, f32) {
         (self.min_zoom, self.max_zoom)
     }
@@ -593,17 +619,17 @@ mod tests {
             max_x: 100.0,
             max_y: 80.0,
         };
-        let (sprout, sprout_min, sprout_max) = zoom_limits(&bounds, viewport, 0.0, Some(2.0));
-        let (adult, adult_min, adult_max) = zoom_limits(&bounds, viewport, 1.0, Some(2.0));
+        let (sprout, sprout_min, sprout_max) = zoom_limits(&bounds, viewport, 0.0, 10, Some(2.0));
+        let (adult, adult_min, adult_max) = zoom_limits(&bounds, viewport, 1.0, 300, Some(2.0));
         assert!((sprout_min - sprout.zoom * 0.5).abs() < 1e-6);
         assert!((adult_min - adult.zoom * 0.5).abs() < 1e-6);
-        assert!((sprout_max - 12.0).abs() < 1e-6);
-        assert!((adult_max - 12.0).abs() < 1e-6);
-        let (_, _, fallback_max) = zoom_limits(&bounds, viewport, 1.0, None);
-        assert!((fallback_max - adult.zoom * FALLBACK_MAX_ZOOM_FACTOR).abs() < 1e-5);
+        assert!((sprout_max - sprout.zoom * SMALL_TREE_MAX_FACTOR).abs() < 1e-6);
+        assert!((adult_max - MAX_ZOOM_CAP).abs() < 1e-6);
+        let (_, _, fallback_max) = zoom_limits(&bounds, viewport, 1.0, 300, None);
+        assert!((fallback_max - MAX_ZOOM_CAP).abs() < 1e-5);
 
         let mut state = CanvasState::default();
-        state.ensure_initialized(1, 10, &bounds, viewport, None, 1.0, Some(2.0));
+        state.ensure_initialized(1, 300, &bounds, viewport, None, 1.0, Some(2.0));
         let (min_zoom, max_zoom) = state.zoom_range();
         assert!((min_zoom - adult.zoom * 0.5).abs() < 1e-6);
         assert!((max_zoom - 12.0).abs() < 1e-6);
