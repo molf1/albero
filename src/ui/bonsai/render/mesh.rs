@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use eframe::egui::epaint::Vertex;
-use eframe::egui::{Color32, Mesh, Pos2, Stroke, TextureId, Vec2};
+use eframe::egui::epaint::{CircleShape, ClippedShape, Primitive, Vertex};
+use eframe::egui::{Color32, Context, Mesh, Pos2, Rect, Shape, Stroke, TextureId, Vec2};
 
 use super::super::glyph::GlyphSink;
 
@@ -16,10 +16,6 @@ impl MeshBuilder {
             mesh: Mesh::with_texture(TextureId::default()),
             opacity: 1.0,
         }
-    }
-
-    pub fn set_opacity(&mut self, opacity: f32) {
-        self.opacity = opacity.clamp(0.0, 1.0);
     }
 
     fn vertex(&mut self, pos: Pos2, color: Color32) -> u32 {
@@ -145,5 +141,81 @@ impl GlyphSink for MeshBuilder {
 
     fn circle_filled(&mut self, center: Pos2, radius: f32, color: Color32) {
         MeshBuilder::circle_filled(self, center, radius, color);
+    }
+}
+
+pub(super) struct ShapeCollector {
+    shapes: Vec<Shape>,
+    alpha: f32,
+}
+
+impl ShapeCollector {
+    pub fn new(alpha: f32) -> Self {
+        Self {
+            shapes: Vec::new(),
+            alpha: alpha.clamp(0.0, 1.0),
+        }
+    }
+
+    fn color(&self, color: Color32) -> Color32 {
+        if self.alpha >= 0.999 {
+            color
+        } else {
+            color.gamma_multiply(self.alpha)
+        }
+    }
+
+    fn stroke(&self, stroke: Stroke) -> Stroke {
+        Stroke::new(stroke.width, self.color(stroke.color))
+    }
+
+    pub fn line_segment(&mut self, points: [Pos2; 2], stroke: Stroke) {
+        self.shapes.push(Shape::LineSegment {
+            points,
+            stroke: self.stroke(stroke),
+        });
+    }
+
+    pub fn circle_filled(&mut self, center: Pos2, radius: f32, color: Color32) {
+        self.shapes.push(Shape::Circle(CircleShape {
+            center,
+            radius,
+            fill: self.color(color),
+            stroke: Stroke::default(),
+        }));
+    }
+
+    pub fn tessellate(self, ctx: &Context, viewport: Rect, ppp: f32) -> Arc<Mesh> {
+        let clipped: Vec<ClippedShape> = self
+            .shapes
+            .into_iter()
+            .map(|shape| ClippedShape::new(viewport, shape))
+            .collect();
+        let primitives = ctx.tessellate(clipped, ppp);
+        let mut mesh = Mesh::with_texture(TextureId::default());
+        for primitive in primitives {
+            if let Primitive::Mesh(part) = primitive.primitive {
+                if part.is_empty() {
+                    continue;
+                }
+                if mesh.is_empty() {
+                    mesh.texture_id = part.texture_id;
+                }
+                if mesh.texture_id == part.texture_id {
+                    mesh.append_ref(&part);
+                }
+            }
+        }
+        Arc::new(mesh)
+    }
+}
+
+impl GlyphSink for ShapeCollector {
+    fn line_segment(&mut self, points: [Pos2; 2], stroke: Stroke) {
+        ShapeCollector::line_segment(self, points, stroke);
+    }
+
+    fn circle_filled(&mut self, center: Pos2, radius: f32, color: Color32) {
+        ShapeCollector::circle_filled(self, center, radius, color);
     }
 }

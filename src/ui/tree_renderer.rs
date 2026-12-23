@@ -9,7 +9,8 @@ use super::tree_layout::TreeLayout;
 pub(crate) fn paint_scene(
     ui: &egui::Ui,
     layout: &TreeLayout,
-    spatial: &SpatialGrid,
+    normal_spatial: &SpatialGrid,
+    normal_indices: &[usize],
     cache: &mut RenderCache,
     generation: u64,
     repo_path: &str,
@@ -32,7 +33,8 @@ pub(crate) fn paint_scene(
     crate::ui::bonsai::render::paint(
         &painter,
         layout,
-        spatial,
+        normal_spatial,
+        normal_indices,
         cache,
         generation,
         repo_path,

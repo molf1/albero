@@ -11,10 +11,13 @@ use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2};
 
 use super::geom::GP;
 use super::glyph::GlyphGrid;
-use super::lod::{Lod, static_layer_alpha};
+use super::lod::{Lod, silhouette_alpha, static_layer_alpha};
 use super::spatial::SpatialGrid;
 use crate::ui::canvas::CanvasCamera;
 use crate::ui::tree_layout::TreeLayout;
+
+// Frozen sway/pulse phase of the cached Task-7 glyph layer at the start frame.
+const LEGACY_TREE_PHASE: f32 = 1.822;
 
 fn th() -> &'static crate::config::Theme {
     crate::config::theme()
@@ -36,6 +39,14 @@ fn accent_soft() -> Color32 {
     th().accent_soft()
 }
 
+fn accent() -> Color32 {
+    th().accent
+}
+
+fn pulse01(time: f32, phase: f32) -> f32 {
+    ((time * 1.6 + phase).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
+}
+
 fn age_color(age: f32, fresh: f32) -> Color32 {
     let theme = th();
     let base = mix_color(
@@ -52,6 +63,14 @@ fn a8(v: f32) -> u8 {
 
 fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a8(a))
+}
+
+fn anim_secs(ctx: &eframe::egui::Context, seconds: f32) -> f32 {
+    if ctx.global_style().animation_time <= 0.0 {
+        0.0
+    } else {
+        seconds
+    }
 }
 
 fn smooth01(a: f32, b: f32, x: f32) -> f32 {
@@ -74,6 +93,7 @@ struct TreeKey {
     viewport: [u32; 4],
     reveal: u32,
     rel_zoom: u32,
+    ppp: u32,
     theme: usize,
 }
 
@@ -81,6 +101,7 @@ struct TreeKey {
 pub(crate) struct RenderCache {
     tree_key: Option<TreeKey>,
     tree_mesh: Option<Arc<Mesh>>,
+    silhouette_mesh: Option<Arc<Mesh>>,
     grid: GlyphGrid,
     commit_key: Option<commits::CommitKey>,
     commit_layer: Option<commits::CommitLayer>,
@@ -111,7 +132,8 @@ impl RenderCache {
 pub(crate) fn paint(
     painter: &Painter,
     layout: &TreeLayout,
-    spatial: &SpatialGrid,
+    normal_spatial: &SpatialGrid,
+    normal_indices: &[usize],
     cache: &mut RenderCache,
     generation: u64,
     repo_path: &str,
@@ -144,6 +166,8 @@ pub(crate) fn paint(
     let lod = Lod::from_zoom(zoom_rel, 1.0);
     let rel_zoom = camera.zoom / initial_zoom.max(1e-6);
     let static_alpha = static_layer_alpha(rel_zoom);
+    let silhouette_alpha = silhouette_alpha(rel_zoom);
+    let ppp = painter.pixels_per_point().max(0.1);
     let to_screen = |p: GP| -> Pos2 {
         camera.world_to_screen(
             crate::ui::tree_layout::TreePoint { x: p.x, y: p.y },
@@ -171,21 +195,33 @@ pub(crate) fn paint(
         ],
         reveal: reveal.to_bits(),
         rel_zoom: rel_zoom.to_bits(),
+        ppp: ppp.to_bits(),
         theme: th() as *const _ as usize,
     };
     if cache.tree_key != Some(tree_key) {
         cache.tree_key = Some(tree_key);
         cache.tree_mesh = (static_alpha > 0.001 && marker_reveal > 0.001).then(|| {
-            wood::build_tree_mesh(
+            wood::build_legacy_tree_mesh(
                 scene,
                 camera,
                 viewport,
                 &lod,
                 reveal,
+                LEGACY_TREE_PHASE,
+                reduced,
                 static_alpha,
                 &mut cache.grid,
+                painter.ctx(),
+                ppp,
             )
         });
+        cache.silhouette_mesh = (silhouette_alpha > 0.001)
+            .then(|| wood::build_silhouette_mesh(scene, camera, viewport, silhouette_alpha));
+    }
+    if let Some(mesh) = &cache.silhouette_mesh
+        && !mesh.is_empty()
+    {
+        painter.add(Shape::mesh(mesh.clone()));
     }
     if let Some(mesh) = &cache.tree_mesh
         && !mesh.is_empty()
@@ -211,7 +247,8 @@ pub(crate) fn paint(
         cache.commit_layer = Some(commits::build_layer(
             layout,
             scene,
-            spatial,
+            normal_spatial,
+            normal_indices,
             camera,
             viewport,
             rel_zoom,
@@ -227,7 +264,6 @@ pub(crate) fn paint(
         painter.add(Shape::mesh(layer.mesh.clone()));
     }
 
-    let mut reserved_rects: Vec<Rect> = Vec::new();
     if let Some(layer) = cache.commit_layer.as_ref() {
         commits::paint_overlay(
             painter,
@@ -235,13 +271,27 @@ pub(crate) fn paint(
             scene,
             layer,
             selected_id,
-            head_id,
             hovered_id,
             marker_reveal,
             time,
-            &mut reserved_rects,
         );
     }
+    let mut reserved_rects: Vec<Rect> = Vec::new();
+    commits::paint_skeleton_commits(
+        painter,
+        layout,
+        scene,
+        &to_screen,
+        viewport,
+        camera,
+        selected_id,
+        head_id,
+        hovered_id,
+        &lod,
+        marker_reveal,
+        time,
+        &mut reserved_rects,
+    );
     labels::paint_labels(
         painter,
         layout,

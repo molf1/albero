@@ -78,6 +78,7 @@ const NARROW_LAYOUT_MIN_WIDTH: f32 = 700.0;
 const INSPECTOR_MIN_WIDTH: f32 = 280.0;
 const INSPECTOR_MAX_WIDTH: f32 = 380.0;
 const INSPECTOR_MAX_HEIGHT: f32 = 620.0;
+const COMMIT_HIT_RADIUS_SCREEN: f32 = 16.0;
 
 pub(crate) enum UiAction {
     Retry,
@@ -100,6 +101,8 @@ pub(crate) struct HistoryCache {
     pub(crate) canvas: CanvasState,
     pub(crate) render: RenderCache,
     spatial: Option<SpatialGrid>,
+    normal_spatial: Option<SpatialGrid>,
+    normal_indices: Vec<usize>,
     #[cfg(test)]
     pub(crate) layout_builds: u64,
 }
@@ -145,6 +148,39 @@ impl HistoryCache {
                     .collect();
                 SpatialGrid::build_with_meta(&points, &times, &branches)
             });
+            let (normal_spatial, normal_indices) = layout
+                .as_deref()
+                .map(|layout| {
+                    let mut points = Vec::new();
+                    let mut times = Vec::new();
+                    let mut branches = Vec::new();
+                    let mut indices = Vec::new();
+                    let history = state.history();
+                    let skeleton = layout.bonsai.as_ref().map(|scene| &scene.chain_of);
+                    for (index, node) in layout.nodes.iter().enumerate() {
+                        if skeleton.and_then(|chain_of| chain_of.get(index)).copied()
+                            != Some(usize::MAX)
+                        {
+                            continue;
+                        }
+                        points.push(GP::new(node.position.x, node.position.y));
+                        times.push(
+                            history
+                                .and_then(|history| history.commits.get(index))
+                                .map(|commit| commit.time)
+                                .unwrap_or(0),
+                        );
+                        branches.push(node.branch_index as u32);
+                        indices.push(index);
+                    }
+                    (
+                        Some(SpatialGrid::build_with_meta(&points, &times, &branches)),
+                        indices,
+                    )
+                })
+                .unwrap_or((None, Vec::new()));
+            self.normal_spatial = normal_spatial;
+            self.normal_indices = normal_indices;
             self.layout = layout;
             self.layout_key = self.layout.as_ref().map(|_| key);
             if self.layout.is_some() {
@@ -407,6 +443,11 @@ fn canvas_screen(
         .spatial
         .as_ref()
         .expect("spatial grid built with layout");
+    let normal_spatial = cache
+        .normal_spatial
+        .as_ref()
+        .expect("normal commit grid built with layout");
+    let normal_indices = cache.normal_indices.as_slice();
     let repo_path = state
         .repository()
         .map(|repo| repo.input_path.clone())
@@ -672,7 +713,8 @@ fn canvas_screen(
     tree_renderer::paint_scene(
         ui,
         layout,
-        spatial,
+        normal_spatial,
+        normal_indices,
         &mut cache.render,
         generation,
         repo_path.as_str(),
@@ -722,7 +764,7 @@ fn hit_test_commit(
         return Some(id.to_owned());
     }
     let world = camera.screen_to_world(pointer, viewport);
-    let radius = 12.0 / camera.zoom.max(1e-6);
+    let radius = COMMIT_HIT_RADIUS_SCREEN / camera.zoom.max(1e-6);
     spatial
         .nearest(GP::new(world.x, world.y), radius)
         .and_then(|index| layout.nodes.get(index))
@@ -2391,6 +2433,14 @@ mod tests {
         let empty = Pos2::new(viewport.left() + 2.0, viewport.top() + 2.0);
         assert!(
             hit_test_commit(layout, spatial, &cache.render, &camera, viewport, empty).is_none()
+        );
+
+        let focused = canvas::CanvasCamera::new(layout.node(&p1).unwrap().position, 12.0);
+        let center = focused.world_to_screen(layout.node(&p1).unwrap().position, viewport);
+        let near = Pos2::new(center.x + 15.0, center.y);
+        assert_eq!(
+            hit_test_commit(layout, spatial, &cache.render, &focused, viewport, near).as_deref(),
+            Some(p1.as_str())
         );
     }
 

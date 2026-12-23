@@ -128,3 +128,61 @@ the test machine: median-neighbor estimate ~34 ms, spatial grid ~15 ms,
 commit mesh ~13 ms, tree mesh ~3 ms. After that, cached steady frames
 are the numbers above. Commit messages are read lazily from Git only
 for visible cells once the short-hash/subject LOD stage is active.
+
+## Task 8b frame re-measurement (release)
+
+- Date: 2026-12-23
+- CPU: AMD Ryzen 7 5700X 8-Core Processor (16 logical processors)
+- Profile: `release`
+- Fixtures: same demo 20k and 100k repositories as above.
+- View: initial camera at start, after reveal settles; ordinary commits are
+  hidden through 2× initial zoom, so the cached start frame contains the
+  Task-7 legacy glyph tree and skeleton markers only.
+
+### Window
+
+Method: same temporary eframe `IntegrationInfo::cpu_usage` logging as the
+Task 8 run; 3 runs per fixture, 91 steady frames per run after the first
+cache build.
+
+| Fixture | App frame call (median) | eframe CPU frame (median) | p90 | Max steady | Target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 20k | 0.14 ms | 1.64 ms | 1.88 ms | 3.96 ms | < 16 ms |
+| 100k | 0.22 ms | 1.43 ms | 1.59 ms | 2.09 ms | < 16 ms |
+
+(Per-run medians: 20k 1.74 / 1.59 / 1.61 ms; 100k 1.43 / 1.42 / 1.44 ms.)
+
+### Terminal CPU rasterizer (headless, into buffer)
+
+Method: same headless egui → tessellate → `Rasterizer::render` → Kitty
+buffer encode loop, 1280×800, UI scale 1.2, 60 measured frames after
+300 warm-up frames; median of 60 frames, 3 runs.
+
+| Fixture | UI | Tessellate | CPU raster | UI+tess+raster (3 runs) | Kitty encode | Triangles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20k | 0.14 ms | 0.50 ms | 2.59 ms | 3.27–3.33 ms | 3.39 ms | 59,084 |
+| 100k | 0.23 ms | 0.48 ms | 2.65 ms | 3.34–3.79 ms | 3.22 ms | 56,116 |
+
+Both targets remain met at 100k: window steady CPU frame 1.43 ms < 16 ms;
+terminal CPU rasterizer 3.34–3.79 ms (with Kitty buffer encode ~6.6–7.1 ms)
+< 33 ms. Triangles are lower than Task 8 because ordinary commits are not
+drawn at the start zoom; high-zoom commit/silhouette layers are cached as
+meshes and rebuilt only on camera/theme/data changes.
+
+### Task 8b start-frame pixel comparison
+
+Compared `screenshots/task8b/01-demo-20k-start.png` against
+`screenshots/task7/01-demo-20k-initial.png` and
+`screenshots/task8b/06-sprout-1-start.png` against
+`screenshots/task7/05-sprout-1-initial.png` (full 1280×800 RGBA → RGB,
+max channel difference):
+
+| Fixture | Differing pixels (>0) | >10 | >20 | Max delta | UI/HUD pixels differing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 20k | 2,841 (0.2774%) | 81 (0.0079%) | 64 | 181 | 0 |
+| sprout | 231 (0.0226%) | 63 (0.0062%) | 55 | 162 | 0 |
+
+The residual differences are confined to the Task-7 animated layer
+(head glow/pulse, ambient insects/falling leaves, grass sway and canopy
+pulse); the cached static glyph tree, branch labels, UI and camera are
+pixel-identical.
