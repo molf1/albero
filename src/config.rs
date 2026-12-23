@@ -1174,6 +1174,7 @@ mod tests {
         assert_ne!(light.error_bg(), light.surface);
     }
 
+    #[cfg(test)]
     mod legacy {
         use super::*;
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
