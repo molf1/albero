@@ -62,8 +62,8 @@ Loaded data verified in the same run: 20,000 commits, 24 branches,
 
 | Metric | Range (3 runs) | Median |
 | --- | ---: | ---: |
-| `place_all` time | 8.36–9.44 ms | 8.39 ms |
-| Peak working set | 56.52–56.79 MiB | 56.69 MiB |
+| `place_all` time | 6.72–6.81 ms | 6.80 ms |
+| Peak working set | 56.55–56.80 MiB | 56.71 MiB |
 
 `place_all` is well under the 1 s release budget for 200,000 commits.
 Peak working set includes the test harness, synthetic fixture, full history,

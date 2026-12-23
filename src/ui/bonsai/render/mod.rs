@@ -4,7 +4,7 @@ mod labels;
 mod scene_fx;
 mod wood;
 
-use eframe::egui::{Color32, Painter, Pos2, Rect};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 use super::geom::GP;
 use super::lod::Lod;
@@ -161,11 +161,11 @@ pub(crate) fn paint(
         &mut reserved_rects,
     );
     if debug_positions {
-        let color = with_alpha(accent(), 0.92 * marker_reveal);
+        let color = with_alpha(muted(), 0.88 * marker_reveal);
         for node in &layout.nodes {
             let p = to_screen(GP::new(node.position.x, node.position.y));
-            if viewport.expand(4.0).contains(p) {
-                painter.circle_filled(p, 1.7, color);
+            if viewport.expand(2.0).contains(p) {
+                painter.rect_filled(Rect::from_center_size(p, Vec2::splat(1.0)), 0.0, color);
             }
         }
     }
