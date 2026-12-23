@@ -68,3 +68,63 @@ Loaded data verified in the same run: 20,000 commits, 24 branches,
 `place_all` is well under the 1 s release budget for 200,000 commits.
 Peak working set includes the test harness, synthetic fixture, full history,
 and skeleton scene built before the timed `place_all` call.
+
+## Task 8 frame performance (release)
+
+- Date: 2026-12-23
+- CPU: AMD Ryzen 7 5700X 8-Core Processor (16 logical processors)
+- OS: Windows 11 (10.0.26300)
+- Toolchain: rustc 1.100.1 / cargo 1.100.1
+- Profile: `release`
+- Fixtures:
+  - 20k: `E:\TEMP\opencode\albero-demo-repo` (20,000 commits, 24 branches)
+  - 100k: `E:\TEMP\opencode\albero-demo-100k`
+    (`scripts/make_demo_repo.py --commits 100000 --branches 24`)
+- View: initial camera after tree reveal completes, static tree/commit
+  layers cached as `Mesh`, commits aggregated into 3×3 px screen cells
+  through the spatial grid and only cells in the viewport are drawn.
+
+### Window
+
+Method: `albero.exe --window --screenshot <file.png>` from the fixture
+repository; temporary instrumentation logged eframe
+`IntegrationInfo::cpu_usage` (previous frame CPU: app UI + egui
+tessellation + GL submission, excluding vsync) and the app frame call
+duration; 3 runs per fixture, 90–91 steady frames per run after the
+first cache build.
+
+| Fixture | App frame call (median) | eframe CPU frame (median) | p90 | Max steady | Target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 20k | 0.09 ms | 1.50 ms | 1.88 ms | 2.14 ms | < 16 ms |
+| 100k | 0.10 ms | 2.74 ms | 2.87 ms | 4.68 ms | < 16 ms |
+
+(Per-run medians: 20k 1.56 / 1.45 / 1.51 ms; 100k 2.75 / 2.75 / 2.74 ms.)
+At max zoom with cached labels the steady CPU frame was 0.88 ms (20k)
+and 2.26 ms (100k).
+
+### Terminal CPU rasterizer (headless, into buffer)
+
+Method: temporary headless loop around the terminal renderer: egui
+`run_ui` → `tessellate` → `term::raster::Rasterizer::render` → Kitty
+frame encode into a `Vec<u8>` buffer (no TTY, no terminal session, no
+stdout writes), 1280×800 content, UI scale 1.2. 60 measured frames
+after 300 warm-up frames; median of 60 frames.
+
+| Fixture | UI | Tessellate | CPU raster | UI+tess+raster | Kitty encode | Triangles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20k | 0.12 ms | 0.91 ms | 2.27 ms | 3.24 ms | 2.32 ms | 54,654 |
+| 100k | 0.20 ms | 2.36 ms | 5.62 ms | 8.15 ms | 6.51 ms | 102,844 |
+
+A second 20k run gave 3.43 ms UI+tess+raster and 2.33 ms encode. Both
+targets are met: window steady frame 2.74 ms < 16 ms and terminal CPU
+rasterizer 8.15 ms (14.66 ms including Kitty buffer encode) < 33 ms at
+100k.
+
+### Cache rebuild profile (not steady frame)
+
+The first frame after history load (and after camera changes) rebuilds
+the cached meshes. At 100k the initial full cache build took ~65 ms on
+the test machine: median-neighbor estimate ~34 ms, spatial grid ~15 ms,
+commit mesh ~13 ms, tree mesh ~3 ms. After that, cached steady frames
+are the numbers above. Commit messages are read lazily from Git only
+for visible cells once the short-hash/subject LOD stage is active.
