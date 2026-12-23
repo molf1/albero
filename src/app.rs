@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::git::Branch;
 use crate::git::Head;
 use crate::history_state::{HistoryState, LoadingState, WorkerRequest, WorkerResponse};
 use crate::loader::HistoryLoader;
@@ -30,9 +31,25 @@ pub(crate) enum ScreenshotZoom {
 struct ScreenshotState {
     path: PathBuf,
     zoom: Option<ScreenshotZoom>,
+    focus: Option<String>,
     zoom_applied: bool,
     loaded_at: Option<Instant>,
     requested: bool,
+}
+
+fn focus_commit_id(branches: &[Branch], focus: &str) -> Option<String> {
+    let focus = focus.trim();
+    if focus.is_empty() {
+        return None;
+    }
+    let exact = branches.iter().find(|branch| branch.name == focus);
+    let suffix = branches.iter().find(|branch| {
+        branch
+            .name
+            .strip_suffix(focus)
+            .is_some_and(|prefix| prefix.ends_with('/'))
+    });
+    exact.or(suffix).map(|branch| branch.commit.clone())
 }
 
 fn save_screenshot(
@@ -90,10 +107,16 @@ impl AlberoApp {
         }
     }
 
-    pub fn with_screenshot(mut self, path: PathBuf, zoom: Option<ScreenshotZoom>) -> Self {
+    pub fn with_screenshot(
+        mut self,
+        path: PathBuf,
+        zoom: Option<ScreenshotZoom>,
+        focus: Option<String>,
+    ) -> Self {
         self.screenshot = Some(ScreenshotState {
             path,
             zoom,
+            focus,
             zoom_applied: false,
             loaded_at: None,
             requested: false,
@@ -152,28 +175,43 @@ impl AlberoApp {
         }
         if !shot.zoom_applied {
             let zoom = shot.zoom;
-            if let Some(zoom) = zoom {
+            let focus = shot.focus.clone();
+            if zoom.is_some() || focus.is_some() {
                 let head_id = self.state.repository().and_then(|repo| match &repo.head {
                     Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit.clone()),
                     Head::Unborn { .. } => None,
                 });
-                let head_pos = head_id.and_then(|id| {
+                let focus_id = focus.as_deref().and_then(|name| {
+                    let found = self
+                        .state
+                        .repository()
+                        .and_then(|repo| focus_commit_id(&repo.branches, name));
+                    if found.is_none() {
+                        eprintln!("albero: focus branch '{name}' not found; using HEAD");
+                    }
+                    found
+                });
+                let target_id = focus_id.or(head_id);
+                let target_pos = target_id.and_then(|id| {
                     self.cache
                         .layout
                         .as_ref()
                         .and_then(|layout| layout.node(&id))
                         .map(|node| node.position)
                 });
-                if let Some(head) = head_pos {
+                if let Some(target) = target_pos {
                     match zoom {
-                        ScreenshotZoom::Factor(factor) => {
-                            self.cache
-                                .canvas
-                                .apply_screenshot_zoom(head, Some(factor), false)
+                        Some(ScreenshotZoom::Factor(factor)) => self
+                            .cache
+                            .canvas
+                            .apply_screenshot_zoom(target, Some(factor), false),
+                        Some(ScreenshotZoom::Max) => {
+                            self.cache.canvas.apply_screenshot_zoom(target, None, true)
                         }
-                        ScreenshotZoom::Max => {
-                            self.cache.canvas.apply_screenshot_zoom(head, None, true)
-                        }
+                        None => self
+                            .cache
+                            .canvas
+                            .apply_screenshot_zoom(target, Some(1.0), false),
                     }
                     self.ctx.request_repaint();
                 }
@@ -536,5 +574,30 @@ mod tests {
         assert_eq!(state.loading(), LoadingState::Idle);
         assert!(state.error().is_none());
         assert_eq!(state.generation(), 0);
+    }
+
+    #[test]
+    fn screenshot_focus_resolves_local_and_remote_branch_names() {
+        let branch = |name: &str, commit: &str| Branch {
+            name: name.to_owned(),
+            kind: crate::git::BranchKind::Local,
+            commit: commit.to_owned(),
+        };
+        let branches = vec![
+            branch("main", "aaa"),
+            branch("feature/01", "bbb"),
+            branch("origin/feature/02", "ccc"),
+        ];
+        assert_eq!(
+            focus_commit_id(&branches, "feature/01").as_deref(),
+            Some("bbb")
+        );
+        assert_eq!(
+            focus_commit_id(&branches, "feature/02").as_deref(),
+            Some("ccc")
+        );
+        assert_eq!(focus_commit_id(&branches, "main").as_deref(), Some("aaa"));
+        assert_eq!(focus_commit_id(&branches, ""), None);
+        assert_eq!(focus_commit_id(&branches, "missing"), None);
     }
 }

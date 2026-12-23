@@ -31,6 +31,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let mut config_path: Option<std::path::PathBuf> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
     let mut zoom: Option<ScreenshotZoom> = None;
+    let mut focus: Option<String> = None;
     let mut debug_positions = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -53,6 +54,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     zoom = parse_screenshot_zoom(&value);
                 }
             }
+            "--focus" => {
+                if let Some(value) = args.next() {
+                    focus = Some(value);
+                }
+            }
             "--debug-positions" => debug_positions = true,
             _ => {
                 if let Some(path) = arg.strip_prefix("--config=") {
@@ -61,6 +67,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     screenshot = Some(path.into());
                 } else if let Some(value) = arg.strip_prefix("--zoom=") {
                     zoom = parse_screenshot_zoom(value);
+                } else if let Some(value) = arg.strip_prefix("--focus=") {
+                    focus = Some(value.to_owned());
                 }
             }
         }
@@ -89,7 +97,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    run_window(screenshot, debug_positions, zoom)
+    run_window(screenshot, debug_positions, zoom, focus)
         .map_err(|err| io::Error::other(err.to_string()).into())
 }
 
@@ -111,6 +119,7 @@ fn run_window(
     screenshot: Option<std::path::PathBuf>,
     debug_positions: bool,
     zoom: Option<ScreenshotZoom>,
+    focus: Option<String>,
 ) -> eframe::Result {
     let cfg = config::config();
     let (width, height) = if screenshot.is_some() {
@@ -141,7 +150,7 @@ fn run_window(
         Box::new(move |cc| {
             let app = AlberoApp::new(cc);
             let app = match screenshot {
-                Some(path) => app.with_screenshot(path, zoom),
+                Some(path) => app.with_screenshot(path, zoom, focus),
                 None => app,
             };
             Ok(Box::new(app.with_debug_positions(debug_positions)))
