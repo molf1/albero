@@ -203,7 +203,8 @@ Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</co
 Terminal backend is chosen by querying the terminal (Kitty <code>a=q</code> + DA1, max 200 ms), not by terminal name; unsupported terminals, pipes and redirected output fall back to the native window cleanly. Sixel is enabled only by <code>--sixel</code>.<br>
 <code>--raster &lt;png&gt;</code> saves a 1280×800 CPU-rasterizer frame with no terminal or window (use <code>--zoom</code>/<code>--focus</code> as with screenshots).<br>
 Set <code>ALBERO_SIXEL_FULL=1</code> to send every Sixel frame as a full opaque frame (no partial updates).<br>
-Verified manually on Windows 11 native window, pipes/redirection, and the CPU rasterizer PNG. Kitty/Ghostty were not installed in the test environment (WSL Ubuntu present without either), so inline Kitty rendering was not manually verified; see <code>docs/terminal-check.md</code> for the manual checklist.<br>
+Kitty output uses zlib compression, one reused image id with partial root-frame updates, and synchronized output (<code>?2026</code>); unchanged frames are skipped, background animation is capped at 20 fps, and idle animation pauses after 2 s without input.<br>
+Verified manually in Kitty 0.41.1 (Debian 13 VM) using <code>docs/terminal-check.md</code>, plus the Windows 11 native window, pipes/redirection, and the CPU rasterizer PNG. Ghostty was not installed in the test environment.<br>
 Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
 Needs Rust 1.95+, Git CLI for tests, and Kitty or an OpenGL desktop.
 </sub>

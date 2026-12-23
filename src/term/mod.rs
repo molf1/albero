@@ -6,7 +6,7 @@ mod sys;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2};
@@ -364,7 +364,7 @@ impl Drop for Session {
     }
 }
 
-fn spawn_reader() -> (Receiver<Vec<u8>>, bool) {
+fn spawn_reader(wake: Sender<()>) -> (Receiver<Vec<u8>>, bool) {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let spawned = std::thread::Builder::new()
         .name("albero-tty-in".to_owned())
@@ -377,11 +377,13 @@ fn spawn_reader() -> (Receiver<Vec<u8>>, bool) {
                         if tx.send(buf[..n].to_vec()).is_err() {
                             break;
                         }
+                        let _ = wake.send(());
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
+            let _ = wake.send(());
         })
         .is_ok();
     (rx, spawned)
@@ -449,11 +451,15 @@ impl Metrics {
     }
 }
 
-fn drain_rx(rx: &Receiver<Vec<u8>>, parser: &mut Parser) -> bool {
+fn drain_rx(rx: &Receiver<Vec<u8>>, parser: &mut Parser) -> (bool, bool) {
     let mut alive = true;
+    let mut got_input = false;
     loop {
         match rx.try_recv() {
-            Ok(chunk) => parser.feed(&chunk),
+            Ok(chunk) => {
+                got_input = true;
+                parser.feed(&chunk);
+            }
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
                 alive = false;
@@ -461,7 +467,7 @@ fn drain_rx(rx: &Receiver<Vec<u8>>, parser: &mut Parser) -> bool {
             }
         }
     }
-    alive
+    (alive, got_input)
 }
 
 fn da1_has_sixel(params: &str) -> bool {
@@ -569,7 +575,8 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         }
         Err(err) => return Err(err),
     };
-    let (rx, spawned) = spawn_reader();
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    let (rx, spawned) = spawn_reader(wake_tx.clone());
     if !spawned {
         return Ok(Outcome::Unsupported(
             "could not start terminal reader".to_owned(),
@@ -585,7 +592,7 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let mut area_reply: Option<(usize, usize)> = None;
     let deadline = Instant::now() + Duration::from_millis(500);
     while Instant::now() < deadline && (cell_reply.is_none() || area_reply.is_none()) {
-        drain_rx(&rx, &mut parser);
+        let _ = drain_rx(&rx, &mut parser);
         let mut i = 0;
         while i < parser.events.len() {
             match parser.events[i] {
@@ -618,6 +625,8 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let clock_start = Instant::now();
     let result = frame_loop(
         &rx,
+        &wake_rx,
+        wake_tx,
         &mut parser,
         &mut out,
         backend,
@@ -707,9 +716,35 @@ impl Stats {
     }
 }
 
+const KITTY_IMAGE_ID: u32 = 1;
+const ANIMATION_INTERVAL: Duration = Duration::from_millis(50);
+const ANIMATION_IDLE_GRACE: Duration = Duration::from_secs(2);
+const SIZE_POLL: Duration = Duration::from_millis(100);
+
+fn send_size_query(out: &mut io::StdoutLock<'_>) {
+    let _ = out.write_all(b"\x1b[16t\x1b[14t");
+    let _ = out.flush();
+}
+
+fn schedule_next_repaint(delay: Duration, had_input: bool, now: Instant) -> Option<Instant> {
+    if delay == Duration::MAX {
+        None
+    } else if delay == Duration::ZERO {
+        if had_input {
+            Some(now)
+        } else {
+            Some(now + ANIMATION_INTERVAL)
+        }
+    } else {
+        Some(now + delay.max(ANIMATION_INTERVAL))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     rx: &Receiver<Vec<u8>>,
+    wake_rx: &Receiver<()>,
+    wake_tx: Sender<()>,
     parser: &mut Parser,
     out: &mut io::StdoutLock<'_>,
     backend: Backend,
@@ -721,6 +756,15 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
 ) -> io::Result<()> {
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(UI_SCALE);
+    let main_thread = std::thread::current().id();
+    let wake = std::sync::Mutex::new(wake_tx);
+    ctx.set_request_repaint_callback(move |_| {
+        if std::thread::current().id() != main_thread
+            && let Ok(tx) = wake.lock()
+        {
+            let _ = tx.send(());
+        }
+    });
     let mut app = make_app(ctx.clone());
     let bg = app.background();
     let mut raster = Rasterizer::new(bg);
@@ -732,59 +776,87 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let mut reset_screen = false;
     let mut quit = false;
     let mut button_down = false;
-    let mut prev_image_id: Option<u32> = None;
-    let mut next_image_id: u32 = 1;
+    let mut kitty_image = false;
     let mut out_buf: Vec<u8> = Vec::with_capacity(2_000_000);
-    let frame_dur = Duration::from_secs_f64(1.0 / 60.0);
-    let mut next_frame = Instant::now();
-    let mut last_query = Instant::now();
+    let mut last_size_poll = Instant::now();
     let mut last_cells = (metrics.cols, metrics.rows);
+    let mut last_frame_at = Instant::now();
+    let mut next_repaint: Option<Instant> = Some(Instant::now());
+    let mut animate_until = Instant::now() + ANIMATION_IDLE_GRACE;
     let mut avg_work_ms = 16.0f64;
+    let env_deadline = env_seconds.map(|secs| *start + Duration::from_secs_f64(secs));
 
     stats.min_levels = levels;
     stats.max_levels = levels;
+    while wake_rx.try_recv().is_ok() {}
 
     loop {
-        // Wait for the next frame tick while collecting input.
-        loop {
-            if !drain_rx(rx, parser) {
-                quit = true;
+        let now = Instant::now();
+        let due = next_repaint.is_some_and(|t| t <= now);
+        let mut woke = false;
+        if !quit && !due {
+            let mut timeout = SIZE_POLL;
+            if let Some(t) = next_repaint {
+                timeout = timeout.min(t.saturating_duration_since(now));
             }
-            parser.tick_esc(Instant::now());
-            let deadline_hit =
-                env_seconds.is_some_and(|secs| start.elapsed().as_secs_f64() >= secs);
-            if quit || deadline_hit || Instant::now() >= next_frame {
-                break;
+            if let Some(deadline) = env_deadline {
+                timeout = timeout.min(deadline.saturating_duration_since(now));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            if let Some(since) = parser.esc_since {
+                let esc_deadline = since + Duration::from_millis(35);
+                timeout = timeout.min(esc_deadline.saturating_duration_since(now));
+            }
+            if !timeout.is_zero() {
+                match wake_rx.recv_timeout(timeout) {
+                    Ok(()) => {
+                        woke = true;
+                        while wake_rx.try_recv().is_ok() {}
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => {}
+                }
+            }
         }
+        let (alive, got_input) = drain_rx(rx, parser);
+        if !alive {
+            quit = true;
+        }
+        let now = Instant::now();
+        parser.tick_esc(now);
         if quit {
             break;
         }
-        let elapsed = start.elapsed();
-        if env_seconds.is_some_and(|secs| elapsed.as_secs_f64() >= secs) {
+        if let Some(deadline) = env_deadline
+            && now >= deadline
+        {
             break;
+        }
+        let mut size_changed = false;
+        if now.duration_since(last_size_poll) >= SIZE_POLL {
+            last_size_poll = now;
+            if let Some(cells) = sys::size_cells()
+                && cells != last_cells
+            {
+                last_cells = cells;
+                let old = (metrics.content_w, metrics.content_h);
+                metrics.set_cells(cells.0, cells.1);
+                if (metrics.content_w, metrics.content_h) != old {
+                    raster.resize(metrics.content_w, metrics.content_h);
+                    clear_needed = true;
+                    reset_screen = true;
+                    size_changed = true;
+                }
+                send_size_query(out);
+            }
+        }
+        let now = Instant::now();
+        let due = next_repaint.is_some_and(|t| t <= now);
+        let has_events = !parser.events.is_empty();
+        if !(due || woke || got_input || has_events || size_changed) {
+            continue;
         }
         stats.ticks += 1;
         let frame_start = Instant::now();
-
-        if let Some(cells) = sys::size_cells()
-            && cells != last_cells
-        {
-            last_cells = cells;
-            let old = (metrics.content_w, metrics.content_h);
-            metrics.set_cells(cells.0, cells.1);
-            if (metrics.content_w, metrics.content_h) != old {
-                raster.resize(metrics.content_w, metrics.content_h);
-                clear_needed = true;
-                reset_screen = true;
-            }
-        }
-        if last_query.elapsed() >= Duration::from_millis(450) {
-            last_query = Instant::now();
-            let _ = out.write_all(b"\x1b[16t\x1b[14t");
-            let _ = out.flush();
-        }
 
         let mut raw_events: Vec<Event> = Vec::new();
         let mut metric_dirty = false;
@@ -866,8 +938,14 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
             clear_needed = true;
             reset_screen = true;
         }
-
+        let had_input = got_input || metric_dirty || size_changed || !raw_events.is_empty();
         let t_phase0 = Instant::now();
+        let pass_now = Instant::now();
+        let predicted_dt = pass_now
+            .duration_since(last_frame_at)
+            .as_secs_f32()
+            .clamp(1.0 / 240.0, 1.0 / 20.0);
+        last_frame_at = pass_now;
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
@@ -876,13 +954,18 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                     metrics.content_h as f32 / UI_SCALE,
                 ),
             )),
-            time: Some(elapsed.as_secs_f64()),
-            predicted_dt: 1.0 / 60.0,
+            time: Some(pass_now.saturating_duration_since(*start).as_secs_f64()),
+            predicted_dt,
             focused: true,
             events: raw_events,
             ..Default::default()
         };
         let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
+        let repaint_delay = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+            .unwrap_or(Duration::MAX);
         raster.apply_textures(&output.textures_delta);
         output.textures_delta.clear();
         let t_run_end = Instant::now();
@@ -949,7 +1032,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                             x1,
                             y1,
                             w,
-                            y1,
+                            h,
                             &palette,
                         );
                     } else {
@@ -968,29 +1051,46 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                 raster.mark_clean();
             }
             Backend::Kitty => {
-                if reset_screen {
-                    if let Some(old) = prev_image_id.take() {
-                        kitty::delete_image(&mut out_buf, old);
+                let bbox = raster.dirty_bbox();
+                if reset_screen || bbox.is_some() {
+                    out_buf.extend_from_slice(b"\x1b[H\x1b[?2026h");
+                    if reset_screen {
+                        if kitty_image {
+                            kitty::delete_image(&mut out_buf, KITTY_IMAGE_ID);
+                        }
+                        out_buf.extend_from_slice(b"\x1b[2J\x1b[H");
+                        reset_screen = false;
+                        clear_needed = false;
+                        kitty_image = false;
                     }
-                    out_buf.extend_from_slice(b"\x1b[2J\x1b[H");
-                    reset_screen = false;
+                    if let Some((x0, y0, x1, y1)) = bbox {
+                        out_buf.extend_from_slice(b"\x1b[H");
+                        if kitty_image {
+                            kitty::encode_rect(
+                                &mut out_buf,
+                                &raster.rgb,
+                                w,
+                                x0,
+                                y0,
+                                x1 - x0,
+                                y1 - y0,
+                                KITTY_IMAGE_ID,
+                            )?;
+                        } else {
+                            kitty::encode_frame(&mut out_buf, &raster.rgb, w, h, KITTY_IMAGE_ID)?;
+                            kitty_image = true;
+                        }
+                        sent_frame = true;
+                        raster.mark_clean();
+                    }
+                    out_buf.extend_from_slice(b"\x1b[?2026l");
+                    let t_phase3 = Instant::now();
+                    out.write_all(&out_buf)?;
+                    out.flush()?;
+                    let t_phase4 = Instant::now();
+                    stats.t_encode += t_phase3 - t_phase2;
+                    stats.t_write += t_phase4 - t_phase3;
                 }
-                let id = next_image_id;
-                next_image_id = if next_image_id == 1 { 2 } else { 1 };
-                out_buf.extend_from_slice(b"\x1b[H\x1b[?2026h");
-                kitty::encode_frame(&mut out_buf, &raster.rgb, w, h, id)?;
-                if let Some(old) = prev_image_id {
-                    kitty::delete_image(&mut out_buf, old);
-                }
-                out_buf.extend_from_slice(b"\x1b[?2026l");
-                let t_phase3 = Instant::now();
-                out.write_all(&out_buf)?;
-                out.flush()?;
-                let t_phase4 = Instant::now();
-                stats.t_encode += t_phase3 - t_phase2;
-                stats.t_write += t_phase4 - t_phase3;
-                prev_image_id = Some(id);
-                sent_frame = true;
             }
         }
 
@@ -1015,12 +1115,18 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                 stats.max_levels = stats.max_levels.max(levels);
             }
         }
-
-        let now = Instant::now();
-        next_frame += frame_dur;
-        if now > next_frame + Duration::from_millis(40) {
-            next_frame = now;
+        if quit {
+            break;
         }
+        let now = Instant::now();
+        if had_input || woke {
+            animate_until = now + ANIMATION_IDLE_GRACE;
+        }
+        next_repaint = if !had_input && !woke && now >= animate_until {
+            None
+        } else {
+            schedule_next_repaint(repaint_delay, had_input, now)
+        };
     }
     Ok(())
 }

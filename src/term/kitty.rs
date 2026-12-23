@@ -37,6 +37,48 @@ pub fn delete_image(out: &mut Vec<u8>, id: u32) {
     out.extend_from_slice(b"\x1b\\");
 }
 
+fn write_compressed_chunks(
+    out: &mut Vec<u8>,
+    header: &[u8],
+    continuation: &[u8],
+    compressed: &[u8],
+) {
+    const RAW_PER_CHUNK: usize = 3072;
+    let chunks: Vec<&[u8]> = compressed.chunks(RAW_PER_CHUNK).collect();
+    let count = chunks.len().max(1);
+    for (i, chunk) in chunks.iter().enumerate() {
+        let more = if i + 1 < count { 1 } else { 0 };
+        out.extend_from_slice(b"\x1b_G");
+        if i == 0 {
+            out.extend_from_slice(header);
+        } else {
+            out.extend_from_slice(continuation);
+        }
+        out.extend_from_slice(b"m=");
+        out.push(b'0' + more as u8);
+        out.push(b';');
+        base64_chunk(chunk, out);
+        out.extend_from_slice(b"\x1b\\");
+    }
+}
+
+fn compress_rect(
+    rgb: &[u8],
+    stride: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    let row_bytes = w * 3;
+    for row in y..y + h {
+        let start = (row * stride + x) * 3;
+        enc.write_all(&rgb[start..start + row_bytes])?;
+    }
+    enc.finish()
+}
+
 /// Transmits and displays an RGB frame at the current cursor cell using the
 /// kitty graphics protocol (zlib-compressed, chunked base64). Cursor is not
 /// moved after placement.
@@ -50,31 +92,48 @@ pub fn encode_frame(
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(1));
     enc.write_all(rgb)?;
     let compressed = enc.finish()?;
-    let raw_per_chunk = 3072usize;
-    let chunks: Vec<&[u8]> = compressed.chunks(raw_per_chunk).collect();
-    let count = chunks.len().max(1);
-    for (i, chunk) in chunks.iter().enumerate() {
-        let more = if i + 1 < count { 1 } else { 0 };
-        out.extend_from_slice(b"\x1b_G");
-        if i == 0 {
-            out.extend_from_slice(b"a=T,f=24,o=z,q=2,C=1,i=");
-            write_u32(out, id);
-            out.push(b',');
-            out.extend_from_slice(b"s=");
-            write_u32(out, w as u32);
-            out.extend_from_slice(b",v=");
-            write_u32(out, h as u32);
-            out.extend_from_slice(b",m=");
-            out.push(b'0' + more as u8);
-            out.push(b';');
-        } else {
-            out.extend_from_slice(b"m=");
-            out.push(b'0' + more as u8);
-            out.push(b';');
-        }
-        base64_chunk(chunk, out);
-        out.extend_from_slice(b"\x1b\\");
-    }
+    let mut header = Vec::new();
+    header.extend_from_slice(b"a=T,f=24,o=z,q=2,C=1,i=");
+    write_u32(&mut header, id);
+    header.extend_from_slice(b",s=");
+    write_u32(&mut header, w as u32);
+    header.extend_from_slice(b",v=");
+    write_u32(&mut header, h as u32);
+    header.push(b',');
+    write_compressed_chunks(out, &header, b"", &compressed);
+    Ok(())
+}
+
+/// Updates a rectangle of the displayed root frame under the same image id.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_rect(
+    out: &mut Vec<u8>,
+    rgb: &[u8],
+    stride: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    id: u32,
+) -> std::io::Result<()> {
+    let compressed = compress_rect(rgb, stride, x, y, w, h)?;
+    let mut header = Vec::new();
+    header.extend_from_slice(b"a=f,i=");
+    write_u32(&mut header, id);
+    header.extend_from_slice(b",r=1,f=24,o=z,q=2,X=1,x=");
+    write_u32(&mut header, x as u32);
+    header.extend_from_slice(b",y=");
+    write_u32(&mut header, y as u32);
+    header.extend_from_slice(b",s=");
+    write_u32(&mut header, w as u32);
+    header.extend_from_slice(b",v=");
+    write_u32(&mut header, h as u32);
+    header.push(b',');
+    let mut continuation = Vec::new();
+    continuation.extend_from_slice(b"a=f,i=");
+    write_u32(&mut continuation, id);
+    continuation.extend_from_slice(b",r=1,q=2,");
+    write_compressed_chunks(out, &header, &continuation, &compressed);
     Ok(())
 }
 
@@ -172,5 +231,77 @@ mod tests {
         let mut del = Vec::new();
         delete_image(&mut del, 7);
         assert_eq!(del, b"\x1b_Ga=d,d=I,q=2,i=7\x1b\\");
+    }
+
+    fn decode_stream(out: &[u8]) -> (Vec<String>, Vec<u8>) {
+        let mut controls = Vec::new();
+        let mut payload = Vec::new();
+        let mut rest = out;
+        while let Some(pos) = rest.windows(3).position(|x| x == b"\x1b_G") {
+            let start = pos + 3;
+            let end = rest[start..]
+                .windows(2)
+                .position(|x| x == b"\x1b\\")
+                .expect("ST terminator")
+                + start;
+            let body = &rest[start..end];
+            let semi = body
+                .iter()
+                .position(|&c| c == b';')
+                .expect("control separator");
+            controls.push(std::str::from_utf8(&body[..semi]).unwrap().to_owned());
+            payload.extend_from_slice(&body[semi + 1..]);
+            rest = &rest[end + 2..];
+        }
+        (controls, b64_decode(&payload))
+    }
+
+    #[test]
+    fn rect_update_edits_root_frame_and_composes_pixel_exact() {
+        let (w, h) = (60usize, 40usize);
+        let mut seed = 987654321u32;
+        let mut rgb: Vec<u8> = (0..w * h * 3)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let mut full = Vec::new();
+        encode_frame(&mut full, &rgb, w, h, 9).unwrap();
+        let (_, compressed) = decode_stream(&full);
+        let mut decoder = flate2::read::ZlibDecoder::new(&compressed[..]);
+        let mut screen = Vec::new();
+        decoder.read_to_end(&mut screen).unwrap();
+        assert_eq!(screen, rgb);
+
+        let (x, y, rw, rh) = (7usize, 4usize, 45usize, 28usize);
+        for row in y..y + rh {
+            for col in x..x + rw {
+                let i = (row * w + col) * 3;
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                rgb[i] = (seed >> 24) as u8;
+                rgb[i + 1] = (seed >> 16) as u8;
+                rgb[i + 2] = (seed >> 8) as u8;
+            }
+        }
+        let mut update = Vec::new();
+        encode_rect(&mut update, &rgb, w, x, y, rw, rh, 9).unwrap();
+        let (controls, compressed) = decode_stream(&update);
+        assert!(controls[0].starts_with("a=f,i=9,r=1,f=24,o=z,q=2,X=1,x=7,y=4,s=45,v=28,m="));
+        assert!(controls.len() > 1);
+        assert!(
+            controls[1..]
+                .iter()
+                .all(|c| c.starts_with("a=f,i=9,r=1,q=2,m="))
+        );
+        let mut decoder = flate2::read::ZlibDecoder::new(&compressed[..]);
+        let mut rect = Vec::new();
+        decoder.read_to_end(&mut rect).unwrap();
+        assert_eq!(rect.len(), rw * rh * 3);
+        for row in 0..rh {
+            let dst = ((y + row) * w + x) * 3;
+            screen[dst..dst + rw * 3].copy_from_slice(&rect[row * rw * 3..(row + 1) * rw * 3]);
+        }
+        assert_eq!(screen, rgb);
     }
 }
