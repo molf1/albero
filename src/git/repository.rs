@@ -54,7 +54,7 @@ struct DecodedCursor {
 }
 
 pub struct Repository {
-    inner: gix::Repository,
+    pub(super) inner: gix::Repository,
 }
 
 impl Repository {

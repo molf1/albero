@@ -1,5 +1,7 @@
 mod diff;
 mod graph;
+#[cfg(test)]
+mod history;
 mod model;
 mod repository;
 
