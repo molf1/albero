@@ -750,7 +750,10 @@ mod tests {
     use gix::ObjectId;
 
     use super::*;
-    use crate::git::{Branch, BranchKind, CompactCommit, FullHistory};
+    use crate::git::{
+        Branch, BranchKind, ChangedFile, CommitChanges, CompactCommit, DiffComparison, DiffContent,
+        FileChangeKind, FileDiff, FullHistory, TextDiff,
+    };
 
     fn oid(byte: u8) -> ObjectId {
         ObjectId::from_hex(format!("{:040x}", byte).as_bytes()).unwrap()
@@ -966,5 +969,330 @@ mod tests {
         assert_eq!(state.loading(), LoadingState::Idle);
         assert_eq!(state.commit_count(), 0);
         assert!(state.selected_commit_id().is_none());
+    }
+
+    fn changes_payload(commit_id: &str, parent_index: Option<usize>) -> CommitChanges {
+        CommitChanges {
+            commit_id: commit_id.to_owned(),
+            comparison: match parent_index {
+                Some(index) => DiffComparison::Parent {
+                    index,
+                    parent_id: format!("parent-{index}"),
+                },
+                None => DiffComparison::RootAgainstEmptyTree,
+            },
+            files: vec![ChangedFile {
+                path: b"file.txt".to_vec(),
+                change_kind: FileChangeKind::Modified,
+                old_mode: Some(0o100644),
+                new_mode: Some(0o100644),
+                old_oid: Some("old".to_owned()),
+                new_oid: Some("new".to_owned()),
+                old_size: Some(1),
+                new_size: Some(2),
+            }],
+            total_files: 1,
+            truncated: false,
+        }
+    }
+
+    fn diff_payload(commit_id: &str, parent_index: Option<usize>) -> FileDiff {
+        FileDiff {
+            commit_id: commit_id.to_owned(),
+            parent_index,
+            path: b"file.txt".to_vec(),
+            change_kind: FileChangeKind::Modified,
+            old_mode: Some(0o100644),
+            new_mode: Some(0o100644),
+            old_oid: Some("old".to_owned()),
+            new_oid: Some("new".to_owned()),
+            old_size: Some(1),
+            new_size: Some(2),
+            content: DiffContent::Text(TextDiff {
+                hunks: Vec::new(),
+                old_missing_final_newline: false,
+                new_missing_final_newline: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn empty_path_is_rejected_without_starting_a_request() {
+        let mut state = HistoryState::new();
+        assert!(state.start_open("   ").is_none());
+        let error = state.error().unwrap();
+        assert_eq!(error.message, "enter a repository path");
+        assert_eq!(error.recovery, ErrorRecovery::None);
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert!(state.repository().is_none());
+    }
+
+    #[test]
+    fn selection_changes_by_commit_id_and_ignores_unknown_ids() {
+        let mut state = loaded_state();
+        assert_eq!(
+            state.selected_commit_id(),
+            Some(oid(1).to_string().as_str())
+        );
+        assert!(state.select_commit(&oid(2).to_string()));
+        assert_eq!(
+            state.selected_commit_id(),
+            Some(oid(2).to_string().as_str())
+        );
+        assert!(!state.select_commit("missing"));
+        assert_eq!(
+            state.selected_commit_id(),
+            Some(oid(2).to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn repository_switch_resets_session_and_ignores_stale_responses() {
+        let mut state = HistoryState::new();
+        let request_a = state.start_open("repo-a").unwrap();
+        let head_a = oid(1).to_string();
+        let response_a = first_response(
+            &request_a,
+            HistoryPayload {
+                repository: repository_info(&head_a),
+                history: history(vec![commit(1, 0, 0)], vec![]),
+            },
+        );
+        state.apply_response(response_a.clone());
+        assert_eq!(state.repository().unwrap().input_path, "repo");
+        assert_eq!(state.selected_commit_id(), Some(head_a.as_str()));
+
+        let request_b = state.start_open("repo-b").unwrap();
+        assert_eq!(state.loading(), LoadingState::Initial);
+        assert!(state.repository().is_none());
+        assert!(state.history().is_none());
+        assert!(state.selected_commit_id().is_none());
+        assert!(state.apply_response(response_a).is_none());
+        assert_eq!(state.loading(), LoadingState::Initial);
+
+        let head_b = oid(2).to_string();
+        let mut info_b = repository_info(&head_b);
+        info_b.input_path = "repo-b".to_owned();
+        state.apply_response(first_response(
+            &request_b,
+            HistoryPayload {
+                repository: info_b,
+                history: history(vec![commit(2, 0, 0)], vec![]),
+            },
+        ));
+        assert_eq!(state.repository().unwrap().input_path, "repo-b");
+        assert_eq!(state.selected_commit_id(), Some(head_b.as_str()));
+    }
+
+    #[test]
+    fn inspector_tracks_selection_merge_parent_and_file() {
+        let mut state = loaded_state();
+        assert_eq!(state.selected_parent_index(), Some(0));
+        let changes_request = state.request_selected_changes().unwrap();
+        match &changes_request.kind {
+            WorkerRequestKind::CommitChanges {
+                commit_id,
+                parent_index,
+                ..
+            } => {
+                assert_eq!(commit_id, &oid(1).to_string());
+                assert_eq!(*parent_index, Some(0));
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+        state.apply_response(WorkerResponse {
+            generation: changes_request.generation,
+            request_id: changes_request.request_id,
+            outcome: LoadOutcome::CommitChanges(Ok(changes_payload(&oid(1).to_string(), Some(0)))),
+        });
+        assert!(state.select_file(b"file.txt"));
+        assert!(!state.select_file(b"missing.txt"));
+        let diff_request = state.request_selected_file_diff().unwrap();
+        match &diff_request.kind {
+            WorkerRequestKind::FileDiff {
+                parent_index,
+                file_path,
+                ..
+            } => {
+                assert_eq!(*parent_index, Some(0));
+                assert_eq!(file_path, b"file.txt");
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+        state.apply_response(WorkerResponse {
+            generation: diff_request.generation,
+            request_id: diff_request.request_id,
+            outcome: LoadOutcome::FileDiff(Ok(diff_payload(&oid(1).to_string(), Some(0)))),
+        });
+        assert_eq!(state.diff().unwrap().path, b"file.txt");
+
+        assert!(state.select_parent(1));
+        assert!(!state.select_parent(2));
+        assert_eq!(state.selected_parent_index(), Some(1));
+        assert!(state.changes().is_none());
+        assert!(state.diff().is_none());
+        let changes_request = state.request_selected_changes().unwrap();
+        match &changes_request.kind {
+            WorkerRequestKind::CommitChanges { parent_index, .. } => {
+                assert_eq!(*parent_index, Some(1));
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+
+        assert!(state.select_commit(&oid(2).to_string()));
+        assert_eq!(state.selected_parent_index(), None);
+        let changes_request = state.request_selected_changes().unwrap();
+        match &changes_request.kind {
+            WorkerRequestKind::CommitChanges { parent_index, .. } => {
+                assert_eq!(*parent_index, None);
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inspector_errors_retry_and_release_old_data() {
+        let mut state = loaded_state();
+        let failed_changes = state.request_selected_changes().unwrap();
+        state.apply_response(WorkerResponse {
+            generation: failed_changes.generation,
+            request_id: failed_changes.request_id,
+            outcome: LoadOutcome::CommitChanges(Err(LoadFailure {
+                kind: ErrorKind::Failed,
+                message: "changes failed".to_owned(),
+            })),
+        });
+        assert!(state.changes().is_none());
+        assert_eq!(
+            state.changes_error().unwrap().recovery,
+            ErrorRecovery::Retry
+        );
+        assert!(state.request_selected_changes().is_none());
+
+        let retry_changes = state.retry_changes().unwrap();
+        assert!(state.changes_error().is_none());
+        assert!(state.is_changes_loading());
+        state.apply_response(WorkerResponse {
+            generation: retry_changes.generation,
+            request_id: retry_changes.request_id,
+            outcome: LoadOutcome::CommitChanges(Ok(changes_payload(&oid(1).to_string(), Some(0)))),
+        });
+        assert_eq!(state.changes().unwrap().files.len(), 1);
+
+        assert!(state.select_file(b"file.txt"));
+        let failed_diff = state.request_selected_file_diff().unwrap();
+        state.apply_response(WorkerResponse {
+            generation: failed_diff.generation,
+            request_id: failed_diff.request_id,
+            outcome: LoadOutcome::FileDiff(Err(LoadFailure {
+                kind: ErrorKind::Failed,
+                message: "diff failed".to_owned(),
+            })),
+        });
+        assert!(state.diff().is_none());
+        assert_eq!(state.diff_error().unwrap().recovery, ErrorRecovery::Retry);
+        assert!(state.request_selected_file_diff().is_none());
+        let retry_diff = state.retry_diff().unwrap();
+        assert!(state.diff_error().is_none());
+        assert!(state.is_diff_loading());
+        state.apply_response(WorkerResponse {
+            generation: retry_diff.generation,
+            request_id: retry_diff.request_id,
+            outcome: LoadOutcome::FileDiff(Ok(diff_payload(&oid(1).to_string(), Some(0)))),
+        });
+        assert_eq!(state.diff().unwrap().path, b"file.txt");
+
+        assert!(state.select_commit(&oid(2).to_string()));
+        assert!(state.changes().is_none());
+        assert!(state.diff().is_none());
+        assert!(state.selected_file_path().is_none());
+    }
+
+    #[test]
+    fn stale_inspector_responses_are_ignored() {
+        let mut state = loaded_state();
+        let old_changes = state.request_selected_changes().unwrap();
+        assert!(state.select_commit(&oid(2).to_string()));
+        assert!(!state.is_changes_loading());
+        state.apply_response(WorkerResponse {
+            generation: old_changes.generation,
+            request_id: old_changes.request_id,
+            outcome: LoadOutcome::CommitChanges(Ok(changes_payload(&oid(1).to_string(), Some(0)))),
+        });
+        assert!(state.changes().is_none());
+
+        let changes = state.request_selected_changes().unwrap();
+        let generation = state.generation();
+        state.apply_response(WorkerResponse {
+            generation: generation - 1,
+            request_id: changes.request_id,
+            outcome: LoadOutcome::CommitChanges(Ok(changes_payload(&oid(2).to_string(), None))),
+        });
+        assert!(state.changes().is_none());
+        assert!(state.is_changes_loading());
+    }
+
+    #[test]
+    fn empty_repository_and_first_load_errors_are_recoverable() {
+        let mut state = HistoryState::new();
+        let request = state.start_open("empty").unwrap();
+        let payload = HistoryPayload {
+            repository: RepositoryInfo {
+                input_path: "empty".to_owned(),
+                worktree: Some(PathBuf::from("empty")),
+                git_dir: PathBuf::from("empty/.git"),
+                is_bare: false,
+                head: Head::Unborn {
+                    branch: "main".to_owned(),
+                },
+                branches: Vec::new(),
+            },
+            history: history(Vec::new(), Vec::new()),
+        };
+        state.apply_response(first_response(&request, payload));
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert!(state.repository().is_some());
+        assert_eq!(state.commit_count(), 0);
+        assert!(state.selected_commit_id().is_none());
+        assert!(state.error().is_none());
+
+        let failed = state.start_open("missing").unwrap();
+        state.apply_response(WorkerResponse {
+            generation: failed.generation,
+            request_id: failed.request_id,
+            outcome: LoadOutcome::First(Err(LoadFailure {
+                kind: ErrorKind::Failed,
+                message: "history read failed".to_owned(),
+            })),
+        });
+        assert!(state.repository().is_none());
+        assert_eq!(state.error().unwrap().recovery, ErrorRecovery::Retry);
+        assert!(state.retry().is_some());
+        assert_eq!(state.loading(), LoadingState::Initial);
+        assert!(state.error().is_none());
+    }
+
+    #[test]
+    fn initial_loading_selects_head_and_reports_loading_state() {
+        let mut state = HistoryState::new();
+        let request = state.start_open("repo").unwrap();
+        assert_eq!(state.loading(), LoadingState::Initial);
+        assert!(state.repository().is_none());
+        assert!(matches!(
+            request.kind,
+            WorkerRequestKind::First { ref path } if path == "repo"
+        ));
+        let head = oid(1).to_string();
+        state.apply_response(first_response(
+            &request,
+            HistoryPayload {
+                repository: repository_info(&head),
+                history: history(vec![commit(1, 0, 1), commit(2, 1, 0)], vec![1]),
+            },
+        ));
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert_eq!(state.commit_count(), 2);
+        assert_eq!(state.selected_commit_id(), Some(head.as_str()));
+        assert!(state.error().is_none());
     }
 }

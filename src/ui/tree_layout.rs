@@ -444,4 +444,37 @@ mod tests {
             root.to_string()
         );
     }
+
+    #[test]
+    fn full_history_layout_compacts_large_linear_history() {
+        let count = 320usize;
+        let commits: Vec<CompactCommit> = (0..count)
+            .map(|index| CompactCommit {
+                id: gix::ObjectId::from_hex(format!("{:040x}", index + 1).as_bytes()).unwrap(),
+                time: (count - index) as i64,
+                author: 0,
+                first_parent: index as u32,
+                parent_count: u16::from(index + 1 < count),
+            })
+            .collect();
+        let parents: Vec<u32> = (0..count)
+            .filter(|index| index + 1 < count)
+            .map(|index| (index + 1) as u32)
+            .collect();
+        let head = commits[0].id.to_string();
+        let history = FullHistory {
+            commits,
+            parents,
+            authors: vec!["Author <author@example.com>".to_owned()],
+            refs: vec![("main".to_owned(), 0)],
+        };
+        let layout =
+            TreeLayout::build_from_history(&history, &head, &[("main".to_owned(), head.clone())]);
+        let scene = layout.bonsai.as_ref().unwrap();
+        assert_eq!(layout.nodes.len(), count);
+        assert_eq!(scene.chain_nodes.len(), 1);
+        assert!(scene.chain_nodes[0].len() <= 40);
+        let (_, min_y, _, max_y) = scene.bounds;
+        assert!(max_y - min_y < 3000.0);
+    }
 }

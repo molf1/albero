@@ -8,6 +8,8 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
+#[cfg(test)]
+pub(crate) use diff::build_text_diff_cancellable;
 pub use diff::{
     ChangedFile, CommitChanges, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineKind,
     FileChangeKind, FileDiff, TextDiff,

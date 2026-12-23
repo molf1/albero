@@ -660,4 +660,185 @@ mod tests {
         assert_send::<WorkerResponse>();
         assert_send::<HistoryPayload>();
     }
+
+    fn missing_path(id: u64) -> String {
+        std::env::temp_dir()
+            .join(format!("albero-missing-{}-{id}", std::process::id()))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn background_worker_returns_missing_path_error() {
+        let (sender, receiver) = mpsc::channel();
+        let loader = HistoryLoader::new(sender, egui::Context::default());
+        loader.submit(WorkerRequest {
+            generation: 3,
+            request_id: 9,
+            kind: WorkerRequestKind::First {
+                path: missing_path(1),
+            },
+        });
+        let response = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(response.generation, 3);
+        assert_eq!(response.request_id, 9);
+        match response.outcome {
+            LoadOutcome::First(Err(failure)) => {
+                assert_eq!(failure.kind, ErrorKind::NotARepository);
+                assert!(failure.message.contains("does not exist"));
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rapid_submissions_complete_the_latest_request() {
+        let (sender, receiver) = mpsc::channel();
+        let loader = HistoryLoader::new(sender, egui::Context::default());
+        for id in 1..=64u64 {
+            loader.submit(WorkerRequest {
+                generation: id,
+                request_id: id,
+                kind: WorkerRequestKind::First {
+                    path: missing_path(id),
+                },
+            });
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_latest = false;
+        while Instant::now() < deadline {
+            match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok(response) => {
+                    if response.request_id == 64 {
+                        assert_eq!(response.generation, 64);
+                        saw_latest = true;
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_latest, "latest request did not complete");
+    }
+
+    #[test]
+    fn obsolete_expensive_diff_cancels_and_newer_file_request_is_ready() {
+        use std::cell::Cell;
+
+        let shared = SharedState::default();
+        shared.submit_request(WorkerRequest {
+            generation: 1,
+            request_id: 1,
+            kind: WorkerRequestKind::First {
+                path: "repo".to_owned(),
+            },
+        });
+        let mut fair = FairCursor::default();
+        {
+            let mut pending = shared.pending.lock().unwrap();
+            assert_eq!(pending.take_next(&mut fair).unwrap().request_id, 1);
+        }
+        shared.submit_request(WorkerRequest {
+            generation: 1,
+            request_id: 2,
+            kind: WorkerRequestKind::FileDiff {
+                path: "repo".to_owned(),
+                commit_id: "commit".to_owned(),
+                parent_index: None,
+                file_path: b"expensive.txt".to_vec(),
+            },
+        });
+        {
+            let mut pending = shared.pending.lock().unwrap();
+            assert_eq!(pending.take_next(&mut fair).unwrap().request_id, 2);
+        }
+
+        let old: String = (0..1500).map(|index| format!("old-{index}\n")).collect();
+        let new: String = (0..1500).map(|index| format!("new-{index}\n")).collect();
+        let checks = Cell::new(0usize);
+        let cancel = || {
+            let next = checks.get() + 1;
+            checks.set(next);
+            if next == 12 {
+                shared.submit_request(WorkerRequest {
+                    generation: 1,
+                    request_id: 3,
+                    kind: WorkerRequestKind::FileDiff {
+                        path: "repo".to_owned(),
+                        commit_id: "commit".to_owned(),
+                        parent_index: None,
+                        file_path: b"newer.txt".to_vec(),
+                    },
+                });
+            }
+            !shared.is_current(1, 2, RequestCategory::FileDiff)
+        };
+        let result =
+            crate::git::build_text_diff_cancellable(old.as_bytes(), new.as_bytes(), &cancel);
+        assert!(
+            result.is_err(),
+            "canceled diff must not return a complete result"
+        );
+        assert_eq!(checks.get(), 12);
+        assert!(!shared.is_current(1, 2, RequestCategory::FileDiff));
+        assert!(shared.is_current(1, 3, RequestCategory::FileDiff));
+        let mut pending = shared.pending.lock().unwrap();
+        let next = pending.take_next(&mut fair).unwrap();
+        assert_eq!(next.request_id, 3);
+        assert!(matches!(next.kind, WorkerRequestKind::FileDiff { .. }));
+    }
+
+    #[test]
+    fn selection_changes_supersede_older_changes_and_diff_work() {
+        let shared = SharedState::default();
+        shared.submit_request(WorkerRequest {
+            generation: 1,
+            request_id: 1,
+            kind: WorkerRequestKind::First {
+                path: "repo".to_owned(),
+            },
+        });
+        {
+            let mut pending = shared.pending.lock().unwrap();
+            let mut fair = FairCursor::default();
+            pending.take_next(&mut fair).unwrap();
+        }
+        shared.submit_request(WorkerRequest {
+            generation: 1,
+            request_id: 2,
+            kind: WorkerRequestKind::CommitChanges {
+                path: "repo".to_owned(),
+                commit_id: "first".to_owned(),
+                parent_index: None,
+            },
+        });
+        assert!(shared.is_current(1, 2, RequestCategory::CommitChanges));
+        shared.submit_request(WorkerRequest {
+            generation: 1,
+            request_id: 3,
+            kind: WorkerRequestKind::FileDiff {
+                path: "repo".to_owned(),
+                commit_id: "first".to_owned(),
+                parent_index: None,
+                file_path: b"a.txt".to_vec(),
+            },
+        });
+        assert!(shared.is_current(1, 3, RequestCategory::FileDiff));
+        shared.submit_request(WorkerRequest {
+            generation: 1,
+            request_id: 4,
+            kind: WorkerRequestKind::CommitChanges {
+                path: "repo".to_owned(),
+                commit_id: "second".to_owned(),
+                parent_index: None,
+            },
+        });
+        assert!(!shared.is_current(1, 2, RequestCategory::CommitChanges));
+        assert!(!shared.is_current(1, 3, RequestCategory::FileDiff));
+        assert!(shared.is_current(1, 4, RequestCategory::CommitChanges));
+        let pending = shared.pending.lock().unwrap();
+        assert!(pending.file_diff.is_none());
+        assert_eq!(pending.commit_changes.as_ref().unwrap().request_id, 4);
+    }
 }

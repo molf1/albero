@@ -569,9 +569,10 @@ fn read_error(context: &'static str, err: gix::Error) -> GitError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use gix::bstr::BStr;
     use gix::hash::ObjectId;
@@ -579,7 +580,7 @@ mod tests {
     use gix::refs::transaction::{PreviousValue, RefEdit};
 
     use super::*;
-    use crate::git::DiffLineKind;
+    use crate::git::{DiffLineKind, FullHistory};
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -613,6 +614,16 @@ mod tests {
         let repo = gix::init(path).unwrap();
         fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
         repo
+    }
+
+    fn init_bare(path: &Path) -> gix::Repository {
+        let repo = gix::init_bare(path).unwrap();
+        fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        repo
+    }
+
+    fn walk_all(repo: &Repository) -> FullHistory {
+        repo.walk_all(&AtomicBool::new(false), &mut |_| {}).unwrap()
     }
 
     fn commit(
@@ -1400,5 +1411,373 @@ mod tests {
             repo.commit_changes(&commit_id, None),
             Err(GitError::Read { .. })
         ));
+    }
+
+    #[test]
+    fn opens_unborn_repository() {
+        let dir = TempDir::new("unborn");
+        let _repo = init_worktree(&dir.path);
+        let repo = Repository::open(&dir.path).unwrap();
+        let overview = repo.overview().unwrap();
+
+        assert_eq!(overview.worktree.as_deref(), Some(dir.path.as_path()));
+        assert_eq!(overview.git_dir, dir.path.join(".git"));
+        assert!(!overview.is_bare);
+        assert_eq!(
+            overview.head,
+            Head::Unborn {
+                branch: "main".to_owned()
+            }
+        );
+        assert!(overview.branches.is_empty());
+        assert!(overview.latest_commit.is_none());
+        assert!(walk_all(&repo).commits.is_empty());
+    }
+
+    #[test]
+    fn opens_bare_repository() {
+        let dir = TempDir::new("bare");
+        let git_repo = init_bare(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        set_branch(&git_repo, "main", root);
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let overview = repo.overview().unwrap();
+        assert!(overview.worktree.is_none());
+        assert!(overview.is_bare);
+        assert_eq!(overview.git_dir, dir.path);
+        assert_eq!(
+            overview.head,
+            Head::Branch {
+                name: "main".to_owned(),
+                commit: root.to_string(),
+            }
+        );
+        assert_eq!(overview.latest_commit.unwrap().id, root.to_string());
+        let history = walk_all(&repo);
+        assert_eq!(history.commits.len(), 1);
+        assert_eq!(history.commits[0].id, root);
+    }
+
+    #[test]
+    fn opens_linked_worktree_with_separate_git_dir() {
+        let root_dir = TempDir::new("linked");
+        let main_path = root_dir.path.join("main");
+        fs::create_dir_all(&main_path).unwrap();
+        let main_repo = init_worktree(&main_path);
+        let root = commit(&main_repo, "root", "A", "a@example.com", 100, &[]);
+        set_branch(&main_repo, "main", root);
+
+        let linked_path = root_dir.path.join("linked");
+        fs::create_dir_all(&linked_path).unwrap();
+        let private_git_dir = main_repo.git_dir().join("worktrees").join("linked");
+        fs::create_dir_all(&private_git_dir).unwrap();
+        fs::write(private_git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(private_git_dir.join("commondir"), "../..\n").unwrap();
+        let linked_dot_git = linked_path.join(".git");
+        fs::write(
+            &linked_dot_git,
+            format!("gitdir: {}\n", private_git_dir.display()),
+        )
+        .unwrap();
+        fs::write(
+            private_git_dir.join("gitdir"),
+            format!("{}\n", linked_dot_git.display()),
+        )
+        .unwrap();
+
+        let repo = Repository::open(&linked_path).unwrap();
+        let overview = repo.overview().unwrap();
+        assert_eq!(overview.worktree, Some(linked_path));
+        assert_eq!(overview.git_dir, private_git_dir);
+        assert!(!overview.is_bare);
+        assert_eq!(
+            overview.head,
+            Head::Branch {
+                name: "main".to_owned(),
+                commit: root.to_string(),
+            }
+        );
+        assert_eq!(overview.latest_commit.unwrap().id, root.to_string());
+        let history = walk_all(&repo);
+        assert_eq!(history.commits.len(), 1);
+        assert_eq!(history.commits[0].id, root);
+    }
+
+    #[test]
+    fn reads_commit_metadata_and_parents() {
+        let dir = TempDir::new("metadata");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(
+            &git_repo,
+            "root subject\n\nbody line",
+            "Alice",
+            "alice@example.com",
+            100,
+            &[],
+        );
+        let child = commit(
+            &git_repo,
+            "child subject",
+            "Bob",
+            "bob@example.com",
+            200,
+            &[root],
+        );
+        set_branch(&git_repo, "main", child);
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let overview = repo.overview().unwrap();
+        let latest = overview.latest_commit.unwrap();
+        assert_eq!(latest.id, child.to_string());
+        assert_eq!(latest.author_name, "Bob");
+        assert_eq!(latest.author_email, "bob@example.com");
+        assert_eq!(latest.author_timestamp, 200);
+        assert_eq!(latest.committer_name, "Committer");
+        assert_eq!(latest.committer_email, "committer@example.com");
+        assert_eq!(latest.timestamp, 200);
+
+        let history = walk_all(&repo);
+        assert_eq!(history.commits.len(), 2);
+        let child_details = repo.commit_details(&child.to_string()).unwrap();
+        assert_eq!(child_details.message, "child subject");
+        assert_eq!(child_details.parent_ids, vec![root.to_string()]);
+        let root_details = repo.commit_details(&root.to_string()).unwrap();
+        assert_eq!(root_details.author_name, "Alice");
+        assert_eq!(root_details.author_email, "alice@example.com");
+        assert_eq!(root_details.author_timestamp, 100);
+        assert_eq!(root_details.committer_name, "Committer");
+        assert_eq!(root_details.message, "root subject\n\nbody line");
+        assert_eq!(root_details.timestamp, 100);
+        assert!(root_details.parent_ids.is_empty());
+        assert_eq!(history.authors.len(), 2);
+    }
+
+    #[test]
+    fn handles_detached_head() {
+        let dir = TempDir::new("detached");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        let child = commit(&git_repo, "child", "A", "a@example.com", 200, &[root]);
+        set_branch(&git_repo, "main", child);
+        set_ref(&git_repo, "HEAD", root);
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let overview = repo.overview().unwrap();
+        assert_eq!(
+            overview.head,
+            Head::Detached {
+                commit: root.to_string()
+            }
+        );
+        assert_eq!(
+            overview.branches,
+            vec![Branch {
+                name: "main".to_owned(),
+                kind: BranchKind::Local,
+                commit: child.to_string(),
+            }]
+        );
+        assert_eq!(overview.latest_commit.unwrap().id, root.to_string());
+
+        let history = walk_all(&repo);
+        assert_eq!(history.commits.len(), 2);
+        let ids: BTreeSet<String> = history
+            .commits
+            .iter()
+            .map(|commit| commit.id.to_string())
+            .collect();
+        assert!(ids.contains(&root.to_string()));
+        assert!(ids.contains(&child.to_string()));
+    }
+
+    #[test]
+    fn orders_history_with_head_first_and_parents_after_children() {
+        let dir = TempDir::new("order");
+        let (_git_repo, ids) = merge_fixture(&dir.path);
+        let repo = Repository::open(&dir.path).unwrap();
+        let history = walk_all(&repo);
+        assert_eq!(history.commits.len(), 4);
+        assert_eq!(history.commits[0].id, ids.merge);
+        let merge = repo.commit_details(&ids.merge.to_string()).unwrap();
+        assert_eq!(merge.timestamp, 400);
+        assert_eq!(merge.message, "merge feature");
+        assert_eq!(merge.parent_ids.len(), 2);
+        for (index, commit) in history.commits.iter().enumerate() {
+            let start = commit.first_parent as usize;
+            let end = start + commit.parent_count as usize;
+            for &parent in &history.parents[start..end] {
+                assert!(parent as usize > index);
+            }
+        }
+        let feature_index = history
+            .commits
+            .iter()
+            .position(|commit| commit.id == ids.feature)
+            .unwrap();
+        assert!(feature_index > 0);
+    }
+
+    #[test]
+    fn equal_timestamps_have_deterministic_order() {
+        let dir = TempDir::new("ties");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        let a = commit(&git_repo, "a", "A", "a@example.com", 200, &[root]);
+        let b = commit(&git_repo, "b", "A", "a@example.com", 200, &[root]);
+        set_branch(&git_repo, "branch-a", a);
+        set_branch(&git_repo, "branch-b", b);
+        set_ref(&git_repo, "HEAD", root);
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let first = walk_all(&repo);
+        let second = walk_all(&repo);
+        assert_eq!(first, second);
+        assert_eq!(first.commits.len(), 3);
+        let a_index = first
+            .commits
+            .iter()
+            .position(|commit| commit.id == a)
+            .unwrap();
+        let b_index = first
+            .commits
+            .iter()
+            .position(|commit| commit.id == b)
+            .unwrap();
+        let (expected_first, expected_second) = if a.as_slice() < b.as_slice() {
+            (a_index, b_index)
+        } else {
+            (b_index, a_index)
+        };
+        assert_eq!((expected_first, expected_second), (0, 1));
+    }
+
+    #[test]
+    fn history_includes_branch_tips_beyond_head() {
+        let dir = TempDir::new("all-branches");
+        let git_repo = init_worktree(&dir.path);
+        let root = commit(&git_repo, "root", "A", "a@example.com", 100, &[]);
+        let main = commit(&git_repo, "main", "A", "a@example.com", 200, &[root]);
+        let other = commit(&git_repo, "other", "B", "b@example.com", 150, &[root]);
+        let remote = commit(&git_repo, "remote", "C", "c@example.com", 120, &[root]);
+        set_branch(&git_repo, "main", main);
+        set_branch(&git_repo, "feature", other);
+        set_ref(&git_repo, "refs/remotes/origin/topic", remote);
+        let repo = Repository::open(&dir.path).unwrap();
+        let history = walk_all(&repo);
+        let ids: BTreeSet<String> = history
+            .commits
+            .iter()
+            .map(|commit| commit.id.to_string())
+            .collect();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.contains(&main.to_string()));
+        assert!(ids.contains(&other.to_string()));
+        assert!(ids.contains(&remote.to_string()));
+        assert!(ids.contains(&root.to_string()));
+    }
+
+    #[test]
+    fn reads_repository_created_by_git_cli() {
+        use std::process::Command;
+
+        let dir = TempDir::new("git-cli");
+        let git = |args: &[&str], timestamp: Option<i64>| -> String {
+            let mut command = Command::new("git");
+            command.current_dir(&dir.path).args(args);
+            if let Some(timestamp) = timestamp {
+                let date = format!("@{timestamp} +0000");
+                command
+                    .env("GIT_AUTHOR_DATE", &date)
+                    .env("GIT_COMMITTER_DATE", &date);
+            }
+            let output = command
+                .output()
+                .unwrap_or_else(|err| panic!("failed to run git {args:?}: {err}"));
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let commit_all = |message: &str, timestamp: i64| {
+            git(&["add", "-A"], None);
+            git(&["commit", "--no-gpg-sign", "-m", message], Some(timestamp));
+        };
+
+        git(&["init", "-b", "main"], None);
+        git(&["config", "user.name", "Real Git"], None);
+        git(&["config", "user.email", "real@example.com"], None);
+        git(&["config", "commit.gpgsign", "false"], None);
+        git(&["config", "core.autocrlf", "false"], None);
+
+        fs::write(dir.path.join("root.txt"), "root").unwrap();
+        commit_all("root commit", 100);
+        let root_id = git(&["rev-parse", "HEAD"], None).trim().to_owned();
+
+        git(&["checkout", "-b", "feature"], None);
+        fs::write(dir.path.join("feature.txt"), "feature").unwrap();
+        commit_all("feature work", 250);
+        let feature_id = git(&["rev-parse", "HEAD"], None).trim().to_owned();
+
+        git(&["checkout", "main"], None);
+        fs::write(dir.path.join("main.txt"), "main").unwrap();
+        commit_all("main work", 150);
+        let main_id = git(&["rev-parse", "HEAD"], None).trim().to_owned();
+
+        git(
+            &["merge", "--no-ff", "-m", "merge feature", "feature"],
+            Some(400),
+        );
+        let merge_id = git(&["rev-parse", "HEAD"], None).trim().to_owned();
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"], None);
+        git(
+            &["update-ref", "refs/remotes/origin/feature", "feature"],
+            None,
+        );
+        git(
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+            None,
+        );
+
+        let repo = Repository::open(&dir.path).unwrap();
+        let overview = repo.overview().unwrap();
+        assert_eq!(overview.worktree, Some(dir.path.clone()));
+        assert_eq!(overview.git_dir, dir.path.join(".git"));
+        assert!(!overview.is_bare);
+        assert_eq!(
+            overview.head,
+            Head::Branch {
+                name: "main".to_owned(),
+                commit: merge_id.clone(),
+            }
+        );
+        let latest = overview.latest_commit.unwrap();
+        assert_eq!(latest.id, merge_id);
+        assert_eq!(latest.author_name, "Real Git");
+        assert_eq!(latest.message.trim(), "merge feature");
+        assert_eq!(latest.parent_ids, vec![main_id.clone(), feature_id.clone()]);
+
+        let history = walk_all(&repo);
+        let ids: BTreeSet<String> = history
+            .commits
+            .iter()
+            .map(|commit| commit.id.to_string())
+            .collect();
+        assert_eq!(ids.len(), 4);
+        for id in [&merge_id, &feature_id, &main_id, &root_id] {
+            assert!(ids.contains(id));
+        }
+        let ref_names: BTreeSet<&str> =
+            history.refs.iter().map(|(name, _)| name.as_str()).collect();
+        for name in ["main", "feature", "origin/main", "origin/feature"] {
+            assert!(ref_names.contains(name));
+        }
     }
 }
