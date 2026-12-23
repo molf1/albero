@@ -29,3 +29,22 @@ is a single monolithic function and its internal phases (chain decomposition,
 trunk and branch placement, collision resolution, ribbons, foliage, roots,
 ground, labels) are not separately callable or instrumented. Only the total
 `build_bonsai` time is measured here.
+
+## Full history load — demo repository (20k commits)
+
+- Date: 2026-12-23
+- Demo repository: `E:\TEMP\opencode\albero-demo-repo` — 20,000 commits,
+  24 local branches, 6 annotated tags (30 refs total).
+- Command: `albero.exe --window --screenshot <file.png>` from the demo
+  repository, release build, 3 runs with temporary timing logs
+  (`ALBERO_PERF_LOG=1`; instrumentation not kept in the tree).
+- Peak memory: Windows peak working set of the process, polled externally.
+
+| Metric | Range (3 runs) | Median |
+| --- | ---: | ---: |
+| Time to first frame | 145.00–152.07 ms | 147.94 ms |
+| Full history load (open + overview + `walk_all`) | 179.25–187.19 ms | 182.24 ms |
+| Peak working set | 125.89–128.15 MiB | 127.43 MiB |
+
+Loaded data verified in the same run: 20,000 commits, 24 branches,
+30 refs (24 branches + 6 tags).

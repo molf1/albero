@@ -58,6 +58,27 @@ impl Repository {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(usize),
     ) -> Result<FullHistory, GitError> {
+        self.walk_all_internal(cancel, progress, None)
+    }
+
+    pub(crate) fn walk_all_with_updates(
+        &self,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(usize),
+        update: Option<&mut dyn FnMut(&FullHistory)>,
+    ) -> Result<FullHistory, GitError> {
+        if update.is_none() {
+            return self.walk_all(cancel, progress);
+        }
+        self.walk_all_internal(cancel, progress, update)
+    }
+
+    fn walk_all_internal(
+        &self,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(usize),
+        mut update: Option<&mut dyn FnMut(&FullHistory)>,
+    ) -> Result<FullHistory, GitError> {
         if cancel.load(AtomicOrdering::Relaxed) {
             return Err(GitError::Canceled);
         }
@@ -142,6 +163,8 @@ impl Repository {
 
         let mut raw: HashMap<ObjectId, RawCommit> = HashMap::new();
         let mut stack = seeds;
+        stack.reverse();
+        let mut next_update = 256usize;
         while let Some(id) = stack.pop() {
             if cancel.load(AtomicOrdering::Relaxed) {
                 return Err(GitError::Canceled);
@@ -177,133 +200,150 @@ impl Repository {
                 },
             );
             progress(raw.len());
-        }
-
-        let present: HashSet<ObjectId> = raw.keys().copied().collect();
-        for commit in raw.values_mut() {
-            commit.parents.retain(|parent| present.contains(parent));
-        }
-
-        let mut ids: Vec<ObjectId> = raw.keys().copied().collect();
-        ids.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
-        let n = ids.len();
-        let id_to_raw: HashMap<ObjectId, usize> = ids
-            .iter()
-            .enumerate()
-            .map(|(index, &id)| (id, index))
-            .collect();
-
-        let mut parents_raw: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut child_counts = vec![0usize; n];
-        let mut priorities = vec![0u8; n];
-        for (raw_idx, id) in ids.iter().enumerate() {
-            priorities[raw_idx] = seed_priority.get(id).copied().unwrap_or(0);
-            let parents: Vec<usize> = raw[id]
-                .parents
-                .iter()
-                .map(|parent| id_to_raw[parent])
-                .collect();
-            for &parent in &parents {
-                child_counts[parent] += 1;
+            if let Some(callback) = update.as_deref_mut()
+                && raw.len() >= next_update
+            {
+                let snapshot = build_history(&raw, &refs_raw, &seed_priority, cancel)?;
+                callback(&snapshot);
+                next_update = (raw.len() * 5 / 4).max(raw.len() + 256);
             }
-            parents_raw[raw_idx] = parents;
         }
 
-        let mut ready = BinaryHeap::new();
-        for raw_idx in 0..n {
-            if child_counts[raw_idx] == 0 {
-                let id = ids[raw_idx];
+        let history = build_history(&raw, &refs_raw, &seed_priority, cancel)?;
+        progress(history.commits.len());
+        Ok(history)
+    }
+}
+
+fn build_history(
+    raw: &HashMap<ObjectId, RawCommit>,
+    refs_raw: &[(String, ObjectId)],
+    seed_priority: &HashMap<ObjectId, u8>,
+    cancel: &AtomicBool,
+) -> Result<FullHistory, GitError> {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return Err(GitError::Canceled);
+    }
+    let present: HashSet<ObjectId> = raw.keys().copied().collect();
+    let mut ids: Vec<ObjectId> = raw.keys().copied().collect();
+    ids.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+    let n = ids.len();
+    let id_to_raw: HashMap<ObjectId, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, &id)| (id, index))
+        .collect();
+
+    let mut parents_raw: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut child_counts = vec![0usize; n];
+    let mut priorities = vec![0u8; n];
+    for (raw_idx, id) in ids.iter().enumerate() {
+        priorities[raw_idx] = seed_priority.get(id).copied().unwrap_or(0);
+        let parents: Vec<usize> = raw[id]
+            .parents
+            .iter()
+            .filter(|parent| present.contains(*parent))
+            .map(|parent| id_to_raw[parent])
+            .collect();
+        for &parent in &parents {
+            child_counts[parent] += 1;
+        }
+        parents_raw[raw_idx] = parents;
+    }
+
+    let mut ready = BinaryHeap::new();
+    for raw_idx in 0..n {
+        if child_counts[raw_idx] == 0 {
+            let id = ids[raw_idx];
+            ready.push(Ready {
+                priority: priorities[raw_idx],
+                time: raw[&id].time,
+                id,
+                raw_idx,
+            });
+        }
+    }
+
+    let mut order = Vec::with_capacity(n);
+    while let Some(next) = ready.pop() {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            return Err(GitError::Canceled);
+        }
+        let raw_idx = next.raw_idx;
+        order.push(raw_idx);
+        let node_priority = priorities[raw_idx];
+        for (parent_pos, &parent) in parents_raw[raw_idx].iter().enumerate() {
+            if parent_pos == 0 && (node_priority == 3 || node_priority == 1) {
+                priorities[parent] = priorities[parent].max(1);
+            }
+            child_counts[parent] -= 1;
+            if child_counts[parent] == 0 {
+                let id = ids[parent];
                 ready.push(Ready {
-                    priority: priorities[raw_idx],
+                    priority: priorities[parent],
                     time: raw[&id].time,
                     id,
-                    raw_idx,
+                    raw_idx: parent,
                 });
             }
         }
-
-        let mut order = Vec::with_capacity(n);
-        while let Some(next) = ready.pop() {
-            if cancel.load(AtomicOrdering::Relaxed) {
-                return Err(GitError::Canceled);
-            }
-            let raw_idx = next.raw_idx;
-            order.push(raw_idx);
-            let node_priority = priorities[raw_idx];
-            for (parent_pos, &parent) in parents_raw[raw_idx].iter().enumerate() {
-                if parent_pos == 0 && (node_priority == 3 || node_priority == 1) {
-                    priorities[parent] = priorities[parent].max(1);
-                }
-                child_counts[parent] -= 1;
-                if child_counts[parent] == 0 {
-                    let id = ids[parent];
-                    ready.push(Ready {
-                        priority: priorities[parent],
-                        time: raw[&id].time,
-                        id,
-                        raw_idx: parent,
-                    });
-                }
-            }
-        }
-
-        if order.len() != n {
-            return Err(GitError::Read {
-                context: "failed to order commit history",
-                source: Box::new(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "commit graph contains a cycle",
-                )),
-            });
-        }
-
-        let mut index_of_raw = vec![0u32; n];
-        for (new_idx, &raw_idx) in order.iter().enumerate() {
-            index_of_raw[raw_idx] = new_idx as u32;
-        }
-
-        let mut commits = Vec::with_capacity(n);
-        let mut parents = Vec::new();
-        let mut author_index: HashMap<String, u32> = HashMap::new();
-        let mut authors: Vec<String> = Vec::new();
-        for &raw_idx in &order {
-            let id = ids[raw_idx];
-            let commit = &raw[&id];
-            let author = *author_index
-                .entry(commit.author.clone())
-                .or_insert_with(|| {
-                    authors.push(commit.author.clone());
-                    (authors.len() - 1) as u32
-                });
-            let first_parent = parents.len() as u32;
-            let commit_parents = &parents_raw[raw_idx];
-            for &parent in commit_parents {
-                parents.push(index_of_raw[parent]);
-            }
-            commits.push(CompactCommit {
-                id,
-                time: commit.time,
-                author,
-                first_parent,
-                parent_count: commit_parents.len() as u16,
-            });
-        }
-
-        let mut refs = Vec::with_capacity(refs_raw.len());
-        for (name, id) in refs_raw {
-            if let Some(&raw_idx) = id_to_raw.get(&id) {
-                refs.push((name, index_of_raw[raw_idx]));
-            }
-        }
-
-        progress(commits.len());
-        Ok(FullHistory {
-            commits,
-            parents,
-            authors,
-            refs,
-        })
     }
+
+    if order.len() != n {
+        return Err(GitError::Read {
+            context: "failed to order commit history",
+            source: Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "commit graph contains a cycle",
+            )),
+        });
+    }
+
+    let mut index_of_raw = vec![0u32; n];
+    for (new_idx, &raw_idx) in order.iter().enumerate() {
+        index_of_raw[raw_idx] = new_idx as u32;
+    }
+
+    let mut commits = Vec::with_capacity(n);
+    let mut parents = Vec::new();
+    let mut author_index: HashMap<String, u32> = HashMap::new();
+    let mut authors: Vec<String> = Vec::new();
+    for &raw_idx in &order {
+        let id = ids[raw_idx];
+        let commit = &raw[&id];
+        let author = *author_index
+            .entry(commit.author.clone())
+            .or_insert_with(|| {
+                authors.push(commit.author.clone());
+                (authors.len() - 1) as u32
+            });
+        let first_parent = parents.len() as u32;
+        let commit_parents = &parents_raw[raw_idx];
+        for &parent in commit_parents {
+            parents.push(index_of_raw[parent]);
+        }
+        commits.push(CompactCommit {
+            id,
+            time: commit.time,
+            author,
+            first_parent,
+            parent_count: commit_parents.len() as u16,
+        });
+    }
+
+    let mut refs = Vec::with_capacity(refs_raw.len());
+    for (name, id) in refs_raw {
+        if let Some(&raw_idx) = id_to_raw.get(id) {
+            refs.push((name.clone(), index_of_raw[raw_idx]));
+        }
+    }
+
+    Ok(FullHistory {
+        commits,
+        parents,
+        authors,
+        refs,
+    })
 }
 
 fn read_error(context: &'static str, err: gix::Error) -> GitError {

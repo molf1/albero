@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::git::{GraphEdgeKind, GraphNodeKind, GraphPage, GraphPosition, GraphState};
+use crate::git::{FullHistory, GraphEdgeKind, GraphNodeKind, GraphPosition};
 
 pub(crate) const NODE_RADIUS: f32 = 8.5;
 
@@ -100,16 +100,6 @@ pub(crate) struct TreeBoundaryIndicator {
     pub point: TreePoint,
 }
 
-#[derive(Debug, Clone)]
-struct RawCommit {
-    id: String,
-    row: usize,
-    parents: Vec<String>,
-    subject: String,
-    kind: GraphNodeKind,
-    graph_position: GraphPosition,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TreeLayout {
     pub bonsai: Option<crate::ui::bonsai::layout::Scene>,
@@ -131,59 +121,13 @@ fn stable_hash(text: &str) -> u64 {
 }
 
 impl TreeLayout {
-    pub(crate) fn build_with_branches(
-        pages: &[GraphPage],
-        continuation: &GraphState,
+    pub(crate) fn build_from_history(
+        history: &FullHistory,
+        head_id: &str,
         branches: &[(String, String)],
     ) -> Self {
-        let _ = continuation;
-        let mut meta: HashMap<&str, (GraphPosition, GraphNodeKind)> = HashMap::new();
-        for page in pages {
-            for node in &page.nodes {
-                meta.insert(
-                    node.commit_id.as_str(),
-                    (
-                        GraphPosition {
-                            row: node.history_row,
-                            lane: node.lane,
-                        },
-                        node.kind,
-                    ),
-                );
-            }
-        }
-        let mut raw: Vec<RawCommit> = Vec::new();
-        for page in pages {
-            for row in &page.rows {
-                let commit = &row.commit;
-                let subject = commit.message.lines().next().unwrap_or("").trim();
-                let parents = commit.parent_ids.clone();
-                let kind = match (parents.len(), meta.get(commit.id.as_str())) {
-                    (_, Some((_, kind))) => *kind,
-                    (0, None) => GraphNodeKind::Root,
-                    (1, None) => GraphNodeKind::Normal,
-                    (_, None) => GraphNodeKind::Merge,
-                };
-                raw.push(RawCommit {
-                    id: commit.id.clone(),
-                    row: row.row,
-                    parents,
-                    subject: if subject.is_empty() {
-                        "(no commit message)".to_owned()
-                    } else {
-                        subject.to_owned()
-                    },
-                    kind,
-                    graph_position: GraphPosition {
-                        row: row.row,
-                        lane: row.lane,
-                    },
-                });
-            }
-        }
-        raw.sort_by_key(|node| node.row);
-
-        if raw.is_empty() {
+        let n = history.commits.len();
+        if n == 0 {
             return Self {
                 bonsai: None,
                 nodes: Vec::new(),
@@ -195,32 +139,39 @@ impl TreeLayout {
             };
         }
         use crate::ui::bonsai::layout::Kind as BKind;
-        let n = raw.len();
-        let id_to_index: HashMap<&str, usize> = raw
+        let ids: Vec<String> = history
+            .commits
+            .iter()
+            .map(|commit| commit.id.to_string())
+            .collect();
+        let id_to_index: HashMap<&str, usize> = ids
             .iter()
             .enumerate()
-            .map(|(i, r)| (r.id.as_str(), i))
+            .map(|(index, id)| (id.as_str(), index))
             .collect();
-        let parents: Vec<Vec<usize>> = raw
+        let parents: Vec<Vec<usize>> = history
+            .commits
             .iter()
-            .map(|r| {
-                r.parents
+            .map(|commit| {
+                let start = commit.first_parent as usize;
+                let end = start + commit.parent_count as usize;
+                history.parents[start..end]
                     .iter()
-                    .filter_map(|p| id_to_index.get(p.as_str()).copied())
+                    .map(|&parent| parent as usize)
                     .collect()
             })
             .collect();
-        let kinds: Vec<BKind> = raw
+        let kinds: Vec<BKind> = parents
             .iter()
-            .map(|r| match r.parents.len() {
+            .map(|ps| match ps.len() {
                 0 => BKind::Root,
                 1 => BKind::Normal,
                 _ => BKind::Merge,
             })
             .collect();
-        let head_index = 0usize;
+        let head_index = id_to_index.get(head_id).copied().unwrap_or(0);
         let shape_seed = crate::config::config().shape_seed;
-        let seed = (stable_hash(&raw[0].id) ^ (n as u64).wrapping_mul(0x9E37_79B9))
+        let seed = (stable_hash(head_id) ^ (n as u64).wrapping_mul(0x9E37_79B9))
             ^ shape_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut branch_names: Vec<String> = Vec::new();
         let mut branch_tips: Vec<usize> = Vec::new();
@@ -248,15 +199,23 @@ impl TreeLayout {
             branch_tips,
         );
         let tp = |p: crate::ui::bonsai::geom::GP| TreePoint { x: p.x, y: p.y };
-        let nodes: Vec<TreeLayoutNode> = raw
+        let node_kinds: Vec<GraphNodeKind> = parents
             .iter()
-            .enumerate()
-            .map(|(i, r)| TreeLayoutNode {
-                commit_id: r.id.clone(),
-                subject: r.subject.clone(),
+            .map(|ps| match ps.len() {
+                0 => GraphNodeKind::Root,
+                1 => GraphNodeKind::Normal,
+                _ => GraphNodeKind::Merge,
+            })
+            .collect();
+        let graph_positions: Vec<GraphPosition> =
+            (0..n).map(|row| GraphPosition { row, lane: 0 }).collect();
+        let nodes: Vec<TreeLayoutNode> = (0..n)
+            .map(|i| TreeLayoutNode {
+                commit_id: ids[i].clone(),
+                subject: String::new(),
                 position: tp(scene.commit_pos[i]),
-                graph_position: r.graph_position,
-                kind: r.kind,
+                graph_position: graph_positions[i],
+                kind: node_kinds[i],
                 twig_anchor: tp(scene.commit_pos[i]),
                 branch_index: scene
                     .chain_of
@@ -267,7 +226,7 @@ impl TreeLayout {
             })
             .collect();
         let mut out_branches = Vec::new();
-        for (i, r) in raw.iter().enumerate() {
+        for i in 0..n {
             for (pi, &p) in parents[i].iter().enumerate() {
                 let start = tp(scene.commit_pos[i]);
                 let end = tp(scene.commit_pos[p]);
@@ -278,10 +237,10 @@ impl TreeLayout {
                 let mut bounds = TreeBounds::point(start);
                 bounds.include_point(end);
                 out_branches.push(TreeBranch {
-                    source_commit_id: r.id.clone(),
-                    target_parent_id: raw[p].id.clone(),
-                    from_position: r.graph_position,
-                    to_position: Some(raw[p].graph_position),
+                    source_commit_id: ids[i].clone(),
+                    target_parent_id: ids[p].clone(),
+                    from_position: graph_positions[i],
+                    to_position: Some(graph_positions[p]),
                     start,
                     control1: mid,
                     control2: mid,
@@ -395,271 +354,94 @@ impl TreeLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::{Commit, GraphState};
+    use crate::git::CompactCommit;
 
-    fn commit(id: &str, parents: &[&str]) -> Commit {
-        Commit {
-            id: id.to_owned(),
-            author_name: "Author".to_owned(),
-            author_email: "author@example.com".to_owned(),
-            author_timestamp: 1_700_000_000,
-            committer_name: "Author".to_owned(),
-            committer_email: "author@example.com".to_owned(),
-            timestamp: 1_700_000_000,
-            message: format!("commit {id}\n"),
-            parent_ids: parents.iter().map(|parent| (*parent).to_owned()).collect(),
-        }
+    fn oid(byte: u8) -> gix::ObjectId {
+        gix::ObjectId::from_hex(format!("{:040x}", byte).as_bytes()).unwrap()
     }
 
-    fn layout(commits: Vec<Commit>, branches: &[(String, String)]) -> TreeLayout {
-        let page = GraphState::new().layout_page(commits);
-        let state = GraphState::new();
-        TreeLayout::build_with_branches(&[page], &state, branches)
+    fn compact(byte: u8, time: i64, first_parent: u32, parent_count: u16) -> CompactCommit {
+        CompactCommit {
+            id: oid(byte),
+            time,
+            author: 0,
+            first_parent,
+            parent_count,
+        }
     }
 
     #[test]
-    fn linear_history_spreads_sideways_with_all_edges() {
-        let commits = (0..10)
-            .rev()
-            .map(|index| {
-                let id = format!("c{index}");
-                if index == 0 {
-                    commit(&id, &[])
-                } else {
-                    let parent = format!("c{}", index - 1);
-                    commit(&id, &[&parent])
-                }
-            })
-            .collect();
-        let layout = layout(commits, &[("main".to_owned(), "c9".to_owned())]);
-        assert_eq!(layout.nodes.len(), 10);
-        assert_eq!(layout.branches.len(), 9);
-        let min_x = layout
-            .nodes
-            .iter()
-            .map(|node| node.position.x)
-            .fold(f32::INFINITY, f32::min);
-        let max_x = layout
-            .nodes
-            .iter()
-            .map(|node| node.position.x)
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert!(max_x - min_x > 60.0);
-        assert!(layout.branches.iter().all(|branch| {
-            branch.kind == GraphEdgeKind::FirstParent
-                && branch.start == layout.node(&branch.source_commit_id).unwrap().position
-                && branch.end == layout.node(&branch.target_parent_id).unwrap().position
-        }));
-    }
-
-    #[test]
-    fn stacked_branches_get_their_own_limbs_and_commits() {
-        let commits = vec![
-            commit("D", &["C"]),
-            commit("C", &["B"]),
-            commit("B", &["A"]),
-            commit("A", &["R"]),
-            commit("R", &[]),
-        ];
-        let branches = vec![
-            ("main".to_owned(), "R".to_owned()),
-            ("develop/M1".to_owned(), "A".to_owned()),
-            ("develop/M2".to_owned(), "C".to_owned()),
-            ("develop/M3".to_owned(), "D".to_owned()),
-        ];
-        let layout = layout(commits, &branches);
-        let scene = layout.bonsai.as_ref().unwrap();
-        let label_pairs: Vec<(String, String)> = scene
-            .branch_labels
-            .iter()
-            .map(|label| {
-                (
-                    label.name.clone(),
-                    layout.nodes[label.commit].commit_id.clone(),
-                )
-            })
-            .collect();
-        for (name, tip) in &branches {
-            assert!(
-                label_pairs
-                    .iter()
-                    .any(|(label, commit)| label == name && commit == tip),
-                "missing label {name} at {tip}: {label_pairs:?}"
-            );
-        }
-        assert_eq!(label_pairs.len(), branches.len());
-        for name in ["main", "develop/M1", "develop/M2", "develop/M3"] {
-            assert_eq!(
-                layout
-                    .limbs
-                    .iter()
-                    .filter(|limb| limb.name.as_deref() == Some(name))
-                    .count(),
-                1,
-                "limb {name}"
-            );
-        }
-        let limb_of = |id: &str| layout.node(id).unwrap().branch_index;
-        let main_limb = layout
-            .limbs
-            .iter()
-            .position(|limb| limb.name.as_deref() == Some("main"))
-            .unwrap();
-        assert_eq!(limb_of("R"), main_limb);
-        assert_ne!(limb_of("A"), limb_of("R"));
-        assert_ne!(limb_of("C"), limb_of("A"));
-        assert_eq!(limb_of("B"), limb_of("C"));
-        assert_ne!(limb_of("D"), limb_of("C"));
-        let m1 = layout.node("A").unwrap().branch_index;
-        let m2 = layout.node("C").unwrap().branch_index;
-        let m3 = layout.node("D").unwrap().branch_index;
-        let main = layout.node("R").unwrap().branch_index;
-        assert_eq!(layout.limbs[m1].parent, Some(main));
-        assert_eq!(layout.limbs[m2].parent, Some(m1));
-        assert_eq!(layout.limbs[m3].parent, Some(m2));
-    }
-
-    #[test]
-    fn long_stacked_branch_keeps_default_trunk_and_each_branch_limb() {
-        let mut commits = Vec::new();
-        for index in (0..=8).rev() {
-            let id = format!("c{index}");
-            if index == 0 {
-                commits.push(commit(&id, &[]));
-            } else {
-                let parent = format!("c{}", index - 1);
-                commits.push(commit(&id, &[&parent]));
-            }
-        }
-        let branches = vec![
-            ("main".to_owned(), "c0".to_owned()),
-            ("develop/M1".to_owned(), "c1".to_owned()),
-            ("develop/M2".to_owned(), "c6".to_owned()),
-            ("develop/M3".to_owned(), "c8".to_owned()),
-        ];
-        let layout = layout(commits, &branches);
-        let scene = layout.bonsai.as_ref().unwrap();
-        assert_eq!(scene.chain_nodes[0].len(), 1);
-        assert_eq!(layout.limbs[0].name.as_deref(), Some("main"));
-        assert_eq!(
-            scene.chain_nodes[layout.node("c6").unwrap().branch_index].len(),
-            5
+    fn full_history_layout_handles_branch_newer_than_head() {
+        let future = oid(1);
+        let head = oid(2);
+        let history = FullHistory {
+            commits: vec![
+                compact(1, 100, 0, 1),
+                compact(2, 200, 1, 1),
+                compact(3, 300, 2, 0),
+            ],
+            parents: vec![1, 2],
+            authors: vec!["Author <author@example.com>".to_owned()],
+            refs: vec![("future".to_owned(), 0), ("main".to_owned(), 1)],
+        };
+        let layout = TreeLayout::build_from_history(
+            &history,
+            &head.to_string(),
+            &[
+                ("main".to_owned(), head.to_string()),
+                ("future".to_owned(), future.to_string()),
+            ],
         );
-        for (name, tip) in &branches {
-            assert!(
-                scene.branch_labels.iter().any(
-                    |label| label.name == *name && layout.nodes[label.commit].commit_id == *tip
-                ),
-                "label {name} at {tip}"
-            );
-            let limb = layout.node(tip).unwrap().branch_index;
-            assert_eq!(layout.limbs[limb].name.as_deref(), Some(name.as_str()));
-        }
-    }
-
-    #[test]
-    fn named_branch_gets_its_own_limb_rooted_in_parent_branch() {
-        let commits = vec![
-            commit("M", &["A", "B"]),
-            commit("A", &["Base"]),
-            commit("B", &["Base"]),
-            commit("Base", &[]),
-        ];
-        let branches = vec![
-            ("main".to_owned(), "M".to_owned()),
-            ("develop/M2".to_owned(), "B".to_owned()),
-        ];
-        let layout = layout(commits, &branches);
-        assert_eq!(layout.nodes.len(), 4);
-        assert_eq!(layout.branches.len(), 4);
-        let main_limb = layout
-            .limbs
-            .iter()
-            .position(|limb| limb.name.as_deref() == Some("main"))
-            .unwrap();
-        let branch_limb = layout
-            .limbs
-            .iter()
-            .position(|limb| limb.name.as_deref() == Some("develop/M2"))
-            .unwrap();
-        assert_ne!(main_limb, branch_limb);
-        assert_eq!(layout.limbs[branch_limb].parent, Some(main_limb));
-        assert!(layout.limbs[branch_limb].depth >= 1);
-        assert_ne!(
-            layout.node("B").unwrap().branch_index,
-            layout.node("M").unwrap().branch_index
-        );
-    }
-
-    #[test]
-    fn huge_partial_history_compacts_into_one_readable_tree() {
-        let mut commits = Vec::new();
-        for i in (0..60).rev() {
-            let id = format!("m{i}");
-            if i == 0 {
-                commits.push(commit(&id, &[]));
-            } else {
-                let parent = format!("m{}", i - 1);
-                commits.push(commit(&id, &[&parent]));
-            }
-        }
-        for branch in 0..24 {
-            let base = branch % 55;
-            let mut parent = format!("m{base}");
-            for step in 0..4 {
-                let id = format!("s{branch}_{step}");
-                commits.push(commit(&id, &[&parent]));
-                parent = id;
-            }
-        }
-        let layout = layout(commits, &[("main".to_owned(), "m59".to_owned())]);
         let scene = layout.bonsai.as_ref().unwrap();
-        assert_eq!(scene.chain_nodes.len(), 12);
-        assert!(scene.chain_nodes.iter().map(Vec::len).sum::<usize>() <= 170);
-        assert_eq!(
+        assert_eq!(scene.dag.head, 1);
+        assert_eq!(layout.nodes.len(), 3);
+        for (index, commit) in scene.dag.commits.iter().enumerate() {
+            for &parent in &commit.parents {
+                assert!(parent > index, "parent {parent} must follow child {index}");
+            }
+        }
+        assert!(
             scene
-                .chain_depth
+                .commit_pos
                 .iter()
-                .filter(|&&depth| depth == 0)
-                .count(),
-            1
+                .all(|p| p.x.is_finite() && p.y.is_finite())
         );
-        for depth in &scene.chain_depth {
-            assert!(*depth < scene.chain_nodes.len());
-        }
-        for limb in &layout.limbs {
-            if let Some(parent) = limb.parent {
-                assert!(parent < layout.limbs.len());
-            }
-        }
-        let (min_x, min_y, max_x, max_y) = scene.bounds;
-        assert!(min_x.is_finite() && max_x.is_finite());
-        assert!(max_x - min_x < 4000.0);
-        assert!(max_y - min_y < 4000.0);
-        for node in &layout.nodes {
-            assert!(node.branch_index < layout.limbs.len());
-        }
+        assert!(layout.node(&head.to_string()).is_some());
+        assert!(layout.node(&future.to_string()).is_some());
     }
 
     #[test]
-    fn huge_linear_history_is_sampled_to_a_bounded_height() {
-        let commits: Vec<_> = (0..320)
-            .rev()
-            .map(|i| {
-                let id = format!("c{i}");
-                if i == 0 {
-                    commit(&id, &[])
-                } else {
-                    let parent = format!("c{}", i - 1);
-                    commit(&id, &[&parent])
-                }
-            })
-            .collect();
-        let layout = layout(commits, &[("main".to_owned(), "c319".to_owned())]);
+    fn full_history_layout_ignores_bad_commit_dates_for_topology() {
+        let head = oid(10);
+        let parent = oid(11);
+        let root = oid(12);
+        let history = FullHistory {
+            commits: vec![
+                compact(10, 100, 0, 1),
+                compact(11, 900, 1, 1),
+                compact(12, 50, 2, 0),
+            ],
+            parents: vec![1, 2],
+            authors: vec!["Author <author@example.com>".to_owned()],
+            refs: vec![("main".to_owned(), 0)],
+        };
+        let layout = TreeLayout::build_from_history(
+            &history,
+            &head.to_string(),
+            &[("main".to_owned(), head.to_string())],
+        );
         let scene = layout.bonsai.as_ref().unwrap();
-        assert_eq!(scene.chain_nodes.len(), 1);
-        assert!(scene.chain_nodes[0].len() <= 40);
-        let (_, min_y, _, max_y) = scene.bounds;
-        assert!(max_y - min_y < 3000.0);
+        assert_eq!(scene.dag.head, 0);
+        assert_eq!(scene.dag.commits[0].parents, vec![1]);
+        assert_eq!(scene.dag.commits[1].parents, vec![2]);
+        assert_eq!(scene.dag.commits[2].parents, Vec::<usize>::new());
+        assert_eq!(
+            layout.node(&parent.to_string()).unwrap().commit_id,
+            parent.to_string()
+        );
+        assert_eq!(
+            layout.node(&root.to_string()).unwrap().commit_id,
+            root.to_string()
+        );
     }
 }

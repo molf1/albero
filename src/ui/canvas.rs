@@ -270,7 +270,7 @@ pub(crate) fn hit_test_node<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::{Commit, GraphState};
+    use crate::git::{CompactCommit, FullHistory};
 
     fn viewport() -> Rect {
         Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(900.0, 560.0))
@@ -345,38 +345,36 @@ mod tests {
 
     #[test]
     fn hit_testing_selects_nodes_and_reports_empty_canvas() {
-        let mut graph_state = GraphState::new();
-        let page = graph_state.layout_page(vec![
-            Commit {
-                id: "A".to_owned(),
-                author_name: String::new(),
-                author_email: String::new(),
-                author_timestamp: 0,
-                committer_name: String::new(),
-                committer_email: String::new(),
-                timestamp: 0,
-                message: String::new(),
-                parent_ids: vec!["B".to_owned()],
-            },
-            Commit {
-                id: "B".to_owned(),
-                author_name: String::new(),
-                author_email: String::new(),
-                author_timestamp: 0,
-                committer_name: String::new(),
-                committer_email: String::new(),
-                timestamp: 0,
-                message: String::new(),
-                parent_ids: Vec::new(),
-            },
-        ]);
-        let layout = TreeLayout::build_with_branches(&[page], &graph_state, &[]);
+        let a = format!("{:040x}", 0xaau8);
+        let b = format!("{:040x}", 0xbbu8);
+        let history = FullHistory {
+            commits: vec![
+                CompactCommit {
+                    id: gix::ObjectId::from_hex(a.as_bytes()).unwrap(),
+                    time: 100,
+                    author: 0,
+                    first_parent: 0,
+                    parent_count: 1,
+                },
+                CompactCommit {
+                    id: gix::ObjectId::from_hex(b.as_bytes()).unwrap(),
+                    time: 50,
+                    author: 0,
+                    first_parent: 1,
+                    parent_count: 0,
+                },
+            ],
+            parents: vec![1],
+            authors: vec!["Author <author@example.com>".to_owned()],
+            refs: vec![("main".to_owned(), 0)],
+        };
+        let layout = TreeLayout::build_from_history(&history, &a, &[]);
         let viewport = viewport();
         let camera = initial_camera(&layout.bounds, viewport, None);
-        let node = layout.node("A").unwrap();
+        let node = layout.node(&a).unwrap();
         let screen = camera.world_to_screen(node.position, viewport);
         let hit = hit_test_node(&layout, &camera, viewport, screen).unwrap();
-        assert_eq!(hit.commit_id, "A");
+        assert_eq!(hit.commit_id, a);
         assert!(
             hit_test_node(
                 &layout,

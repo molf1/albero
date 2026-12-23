@@ -76,8 +76,6 @@ const INSPECTOR_MAX_HEIGHT: f32 = 620.0;
 
 pub(crate) enum UiAction {
     Retry,
-    RestartHistory,
-    LoadMore,
     RetryChanges,
     RetryDiff,
 }
@@ -100,18 +98,18 @@ pub(crate) struct HistoryCache {
 
 impl HistoryCache {
     fn ensure_layout(&mut self, state: &HistoryState) {
-        let key = (
-            state.generation(),
-            state.pages().len(),
-            state.commit_count(),
-        );
+        let key = (state.generation(), state.commit_count(), 0);
         if self.layout_key != Some(key) {
+            let Some(history) = state.history() else {
+                self.layout = None;
+                self.layout_key = None;
+                return;
+            };
             let head_sha = state
-                .pages()
-                .first()
-                .and_then(|page| page.rows.first())
-                .map(|row| row.commit.id.clone())
-                .unwrap_or_default();
+                .repository()
+                .and_then(|repo| head_commit_id(&repo.head))
+                .unwrap_or("")
+                .to_owned();
             let main_name = match state.repository().map(|repo| &repo.head) {
                 Some(Head::Branch { name, .. }) => name.clone(),
                 Some(Head::Unborn { branch }) => branch.clone(),
@@ -167,7 +165,7 @@ impl HistoryCache {
                 } else {
                     main_name.clone()
                 };
-                branch_pairs.push((name, head_sha));
+                branch_pairs.push((name, head_sha.clone()));
             }
             for branch in &local_branches {
                 if branch_pairs.first().map(|(name, _)| name.as_str()) != Some(branch.name.as_str())
@@ -197,9 +195,9 @@ impl HistoryCache {
                 };
                 branch_pairs.push((name, branch.commit.clone()));
             }
-            self.layout = Some(TreeLayout::build_with_branches(
-                state.pages(),
-                state.graph_state(),
+            self.layout = Some(TreeLayout::build_from_history(
+                history,
+                &head_sha,
                 &branch_pairs,
             ));
             self.layout_key = Some(key);
@@ -309,11 +307,6 @@ fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
                         ErrorRecovery::Retry => {
                             if ui.button("Retry").clicked() {
                                 actions.push(UiAction::Retry);
-                            }
-                        }
-                        ErrorRecovery::RestartHistory => {
-                            if ui.button("Restart history").clicked() {
-                                actions.push(UiAction::RestartHistory);
                             }
                         }
                         ErrorRecovery::None => {}
@@ -558,7 +551,6 @@ fn canvas_screen(
         viewport,
         inspector_rect,
         state,
-        actions,
         cache.canvas.camera.zoom,
         status_in,
     );
@@ -937,19 +929,16 @@ fn status_hud_overlay(
     viewport: Rect,
     inspector_rect: Option<Rect>,
     state: &HistoryState,
-    actions: &mut Vec<UiAction>,
     zoom: f32,
     appear: f32,
 ) -> Rect {
     let appear = appear.clamp(0.0, 1.0);
-    let status_tag = if state.loading() == LoadingState::More {
-        "loading-more"
+    let status_tag = if state.loading() == LoadingState::Initial {
+        "loading"
     } else if state.error().is_some() {
         "paused"
-    } else if state.end_of_history() {
-        "end"
     } else {
-        "more"
+        "loaded"
     };
     let content_in = ctx.animate_bool_with_time(
         egui::Id::unique(("albero-status-content", status_tag)),
@@ -981,13 +970,16 @@ fn status_hud_overlay(
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if state.loading() == LoadingState::More {
+                        if state.loading() == LoadingState::Initial {
                             ui.add(egui::Spinner::new().size(10.0).color(muted()));
                             ui.label(
-                                RichText::new("loading more…")
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(secondary()),
+                                RichText::new(format!(
+                                    "loading history… {} commits",
+                                    state.commit_count()
+                                ))
+                                .monospace()
+                                .size(10.0)
+                                .color(secondary()),
                             );
                         } else if state.error().is_some() {
                             ui.label(
@@ -996,23 +988,13 @@ fn status_hud_overlay(
                                     .size(10.0)
                                     .color(muted()),
                             );
-                        } else if state.end_of_history() {
+                        } else {
                             ui.label(
-                                RichText::new("end of history")
+                                RichText::new("history loaded")
                                     .monospace()
                                     .size(10.0)
                                     .color(muted()),
                             );
-                        } else if ui
-                            .small_button(
-                                RichText::new("Load more")
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(secondary()),
-                            )
-                            .clicked()
-                        {
-                            actions.push(UiAction::LoadMore);
                         }
                         ui.label(RichText::new("·").monospace().size(10.0).color(muted()));
                         ui.label(
@@ -2058,35 +2040,50 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::git::{ChangedFile, CommitChanges, DiffComparison, GraphState, TextDiff};
-    use crate::history_state::{
-        FirstPagePayload, LoadOutcome, PagePayload, RepositoryInfo, WorkerResponse,
+    use crate::git::{
+        ChangedFile, CommitChanges, CompactCommit, DiffComparison, FullHistory, TextDiff,
     };
+    use crate::history_state::{HistoryPayload, LoadOutcome, RepositoryInfo, WorkerResponse};
 
-    fn commit(id: &str, parents: &[&str]) -> Commit {
-        Commit {
-            id: id.to_owned(),
-            author_name: "Author".to_owned(),
-            author_email: "author@example.com".to_owned(),
-            author_timestamp: 100,
-            committer_name: "Committer".to_owned(),
-            committer_email: "committer@example.com".to_owned(),
-            timestamp: 100,
-            message: format!("subject {id}\n\nbody"),
-            parent_ids: parents.iter().map(|parent| (*parent).to_owned()).collect(),
-        }
+    fn hex_id(byte: u8) -> String {
+        format!("{:040x}", byte)
     }
 
     fn loaded_state() -> HistoryState {
+        let m = hex_id(0xaa);
+        let p1 = hex_id(0xb1);
+        let p2 = hex_id(0xb2);
         let mut state = HistoryState::new();
         let request = state.start_open("repo").unwrap();
-        let mut graph_state = GraphState::new();
-        let graph_page = graph_state.layout_page(vec![
-            commit("M", &["P1", "P2"]),
-            commit("P1", &[]),
-            commit("P2", &[]),
-        ]);
-        let payload = FirstPagePayload {
+        let history = FullHistory {
+            commits: vec![
+                CompactCommit {
+                    id: gix::ObjectId::from_hex(m.as_bytes()).unwrap(),
+                    time: 300,
+                    author: 0,
+                    first_parent: 0,
+                    parent_count: 2,
+                },
+                CompactCommit {
+                    id: gix::ObjectId::from_hex(p1.as_bytes()).unwrap(),
+                    time: 200,
+                    author: 0,
+                    first_parent: 2,
+                    parent_count: 0,
+                },
+                CompactCommit {
+                    id: gix::ObjectId::from_hex(p2.as_bytes()).unwrap(),
+                    time: 100,
+                    author: 0,
+                    first_parent: 2,
+                    parent_count: 0,
+                },
+            ],
+            parents: vec![1, 2],
+            authors: vec!["Author <author@example.com>".to_owned()],
+            refs: vec![("main".to_owned(), 0)],
+        };
+        let payload = HistoryPayload {
             repository: RepositoryInfo {
                 input_path: "repo".to_owned(),
                 worktree: Some(PathBuf::from("repo")),
@@ -2094,15 +2091,11 @@ mod tests {
                 is_bare: false,
                 head: Head::Branch {
                     name: "main".to_owned(),
-                    commit: "M".to_owned(),
+                    commit: m,
                 },
                 branches: Vec::new(),
             },
-            page: PagePayload {
-                graph_page,
-                next_cursor: None,
-                has_more: false,
-            },
+            history,
         };
         state.apply_response(WorkerResponse {
             generation: request.generation,
@@ -2140,6 +2133,8 @@ mod tests {
 
     #[test]
     fn layout_cache_is_not_rebuilt_for_selection_parent_file_diff_or_camera_updates() {
+        let m = hex_id(0xaa);
+        let p1 = hex_id(0xb1);
         let mut state = loaded_state();
         let mut cache = HistoryCache::default();
         cache.ensure_layout(&state);
@@ -2149,19 +2144,28 @@ mod tests {
             .canvas
             .ensure_initialized(state.generation(), &bounds, viewport(), None);
         assert_eq!(cache.layout_builds, 1);
-        assert_eq!(state.selected_commit_id(), Some("M"));
+        assert_eq!(state.selected_commit_id(), Some(m.as_str()));
 
-        assert!(state.select_commit("P1"));
+        assert!(state.select_commit(&p1));
         cache.ensure_layout(&state);
         assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
         assert_eq!(cache.layout_builds, 1);
 
-        assert!(state.select_commit("M"));
+        assert!(state.select_commit(&m));
         let changes_request = state.request_selected_changes().unwrap();
         state.apply_response(WorkerResponse {
             generation: changes_request.generation,
             request_id: changes_request.request_id,
-            outcome: LoadOutcome::CommitChanges(Ok(changes_payload())),
+            outcome: LoadOutcome::CommitChanges(Ok(CommitChanges {
+                commit_id: m.clone(),
+                comparison: DiffComparison::Parent {
+                    index: 0,
+                    parent_id: p1.clone(),
+                },
+                files: changes_payload().files,
+                total_files: 1,
+                truncated: false,
+            })),
         });
         cache.ensure_layout(&state);
         assert_eq!(first, cache.layout.as_ref().unwrap() as *const TreeLayout);
@@ -2177,12 +2181,21 @@ mod tests {
         state.apply_response(WorkerResponse {
             generation: changes_request.generation,
             request_id: changes_request.request_id,
-            outcome: LoadOutcome::CommitChanges(Ok(changes_payload())),
+            outcome: LoadOutcome::CommitChanges(Ok(CommitChanges {
+                commit_id: m.clone(),
+                comparison: DiffComparison::Parent {
+                    index: 0,
+                    parent_id: p1,
+                },
+                files: changes_payload().files,
+                total_files: 1,
+                truncated: false,
+            })),
         });
         assert!(state.select_file(b"file.txt"));
         let diff_request = state.request_selected_file_diff().unwrap();
         let diff = FileDiff {
-            commit_id: "M".to_owned(),
+            commit_id: m,
             parent_index: Some(0),
             path: b"file.txt".to_vec(),
             change_kind: FileChangeKind::Modified,
@@ -2217,14 +2230,16 @@ mod tests {
 
     #[test]
     fn inspector_opens_on_selection_ignores_inside_clicks_and_closes_on_empty_click() {
+        let m = hex_id(0xaa);
+        let p1 = hex_id(0xb1);
         let mut state = loaded_state();
-        assert_eq!(state.selected_commit_id(), Some("M"));
+        assert_eq!(state.selected_commit_id(), Some(m.as_str()));
         let mut cache = HistoryCache::default();
         cache.ensure_layout(&state);
         let layout = cache.layout.as_ref().unwrap();
         let viewport = viewport();
         let camera = canvas::initial_camera(&layout.bounds, viewport, None);
-        let merge_screen = camera.world_to_screen(layout.node("M").unwrap().position, viewport);
+        let merge_screen = camera.world_to_screen(layout.node(&m).unwrap().position, viewport);
         let (inspector_rect, _) = inspector_layout(viewport, Some(merge_screen));
 
         assert_eq!(
@@ -2238,9 +2253,9 @@ mod tests {
             ),
             CanvasClick::None
         );
-        assert_eq!(state.selected_commit_id(), Some("M"));
+        assert_eq!(state.selected_commit_id(), Some(m.as_str()));
 
-        let p1_screen = camera.world_to_screen(layout.node("P1").unwrap().position, viewport);
+        let p1_screen = camera.world_to_screen(layout.node(&p1).unwrap().position, viewport);
         assert_eq!(
             canvas_click(
                 false,
@@ -2250,12 +2265,12 @@ mod tests {
                 &camera,
                 viewport,
             ),
-            CanvasClick::Select("P1".to_owned())
+            CanvasClick::Select(p1.clone())
         );
-        assert!(state.select_commit("P1"));
-        assert_eq!(state.selected_commit_id(), Some("P1"));
+        assert!(state.select_commit(&p1));
+        assert_eq!(state.selected_commit_id(), Some(p1.as_str()));
 
-        let focus_screen = camera.world_to_screen(layout.node("P1").unwrap().position, viewport);
+        let focus_screen = camera.world_to_screen(layout.node(&p1).unwrap().position, viewport);
         assert_eq!(
             canvas_click(
                 true,
@@ -2265,7 +2280,7 @@ mod tests {
                 &camera,
                 viewport,
             ),
-            CanvasClick::Focus("P1".to_owned())
+            CanvasClick::Focus(p1.clone())
         );
 
         let mut empty = None;

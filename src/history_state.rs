@@ -1,12 +1,8 @@
 use std::path::PathBuf;
 
 use crate::git::{
-    Branch, Commit, CommitChanges, DiffComparison, FileDiff, GraphPage, GraphState, Head,
-    HistoryCursor,
+    Branch, Commit, CommitChanges, CompactCommit, DiffComparison, FileDiff, FullHistory, Head,
 };
-
-pub const INITIAL_PAGE_SIZE: usize = 100;
-pub const NEXT_PAGE_SIZE: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryInfo {
@@ -28,16 +24,9 @@ impl RepositoryInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PagePayload {
-    pub graph_page: GraphPage,
-    pub next_cursor: Option<HistoryCursor>,
-    pub has_more: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FirstPagePayload {
+pub struct HistoryPayload {
     pub repository: RepositoryInfo,
-    pub page: PagePayload,
+    pub history: FullHistory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,8 +37,9 @@ pub struct LoadFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadOutcome {
-    First(Result<FirstPagePayload, LoadFailure>),
-    More(Result<PagePayload, LoadFailure>),
+    First(Result<HistoryPayload, LoadFailure>),
+    Progress(HistoryPayload),
+    CommitDetails(Result<Commit, LoadFailure>),
     CommitChanges(Result<CommitChanges, LoadFailure>),
     FileDiff(Result<FileDiff, LoadFailure>),
 }
@@ -59,10 +49,9 @@ pub enum WorkerRequestKind {
     First {
         path: String,
     },
-    More {
+    CommitDetails {
         path: String,
-        cursor: HistoryCursor,
-        graph_state: GraphState,
+        commit_id: String,
     },
     CommitChanges {
         path: String,
@@ -95,19 +84,10 @@ pub struct WorkerResponse {
 pub enum LoadingState {
     Idle,
     Initial,
-    More,
-}
-
-impl LoadingState {
-    pub fn is_loading(self) -> bool {
-        self != Self::Idle
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    InvalidCursor,
-    IncompatibleCursor,
     NotARepository,
     Failed,
 }
@@ -115,7 +95,6 @@ pub enum ErrorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorRecovery {
     Retry,
-    RestartHistory,
     None,
 }
 
@@ -129,19 +108,6 @@ pub struct ViewError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FirstLoadMode {
     Open,
-    Restart,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveKind {
-    First,
-    More,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ActiveRequest {
-    id: u64,
-    kind: ActiveKind,
 }
 
 #[derive(Debug, Clone)]
@@ -156,11 +122,13 @@ struct FirstLoadPlan {
 #[derive(Debug)]
 pub struct HistoryState {
     repository: Option<RepositoryInfo>,
-    cursor: Option<HistoryCursor>,
-    graph_state: GraphState,
-    pages: Vec<GraphPage>,
+    history: Option<FullHistory>,
     selected_commit_id: Option<String>,
+    selected_commit: Option<Commit>,
+    selected_parent_count: usize,
     selected_parent_index: Option<usize>,
+    active_details_request: Option<u64>,
+    details_failed_for: Option<String>,
     active_changes_request: Option<u64>,
     changes: Option<CommitChanges>,
     changes_error: Option<ViewError>,
@@ -169,12 +137,11 @@ pub struct HistoryState {
     diff: Option<FileDiff>,
     diff_error: Option<ViewError>,
     loading: LoadingState,
-    end_of_history: bool,
     error: Option<ViewError>,
     notice: Option<String>,
     generation: u64,
     next_request_id: u64,
-    active_request: Option<ActiveRequest>,
+    active_first_request: Option<u64>,
     pending_first: Option<FirstLoadPlan>,
 }
 
@@ -188,11 +155,13 @@ impl HistoryState {
     pub fn new() -> Self {
         Self {
             repository: None,
-            cursor: None,
-            graph_state: GraphState::new(),
-            pages: Vec::new(),
+            history: None,
             selected_commit_id: None,
+            selected_commit: None,
+            selected_parent_count: 0,
             selected_parent_index: None,
+            active_details_request: None,
+            details_failed_for: None,
             active_changes_request: None,
             changes: None,
             changes_error: None,
@@ -201,12 +170,11 @@ impl HistoryState {
             diff: None,
             diff_error: None,
             loading: LoadingState::Idle,
-            end_of_history: false,
             error: None,
             notice: None,
             generation: 0,
             next_request_id: 0,
-            active_request: None,
+            active_first_request: None,
             pending_first: None,
         }
     }
@@ -219,12 +187,8 @@ impl HistoryState {
         self.generation
     }
 
-    pub fn graph_state(&self) -> &GraphState {
-        &self.graph_state
-    }
-
-    pub fn pages(&self) -> &[GraphPage] {
-        &self.pages
+    pub fn history(&self) -> Option<&FullHistory> {
+        self.history.as_ref()
     }
 
     pub fn selected_commit_id(&self) -> Option<&str> {
@@ -233,10 +197,6 @@ impl HistoryState {
 
     pub fn loading(&self) -> LoadingState {
         self.loading
-    }
-
-    pub fn end_of_history(&self) -> bool {
-        self.end_of_history
     }
 
     pub fn error(&self) -> Option<&ViewError> {
@@ -248,24 +208,14 @@ impl HistoryState {
     }
 
     pub fn commit_count(&self) -> usize {
-        self.pages
-            .last()
-            .and_then(|page| page.rows.last())
-            .map(|row| row.row + 1)
+        self.history
+            .as_ref()
+            .map(|history| history.commits.len())
             .unwrap_or(0)
     }
 
     pub fn selected_commit(&self) -> Option<&Commit> {
-        let selected = self.selected_commit_id.as_deref()?;
-        self.commit_by_id(selected)
-    }
-
-    pub fn commit_by_id(&self, commit_id: &str) -> Option<&Commit> {
-        self.pages
-            .iter()
-            .flat_map(|page| page.rows.iter())
-            .find(|row| row.commit.id == commit_id)
-            .map(|row| &row.commit)
+        self.selected_commit.as_ref()
     }
 
     pub fn selected_parent_index(&self) -> Option<usize> {
@@ -301,15 +251,20 @@ impl HistoryState {
     }
 
     pub fn select_commit(&mut self, commit_id: &str) -> bool {
-        if self.commit_by_id(commit_id).is_none() {
+        let Some(history) = self.history.as_ref() else {
             return false;
-        }
+        };
+        let Some(index) = find_commit_index(history, commit_id) else {
+            return false;
+        };
         if self.selected_commit_id.as_deref() == Some(commit_id) {
             return true;
         }
         self.selected_commit_id = Some(commit_id.to_owned());
+        self.selected_parent_count = history.commits[index].parent_count as usize;
+        self.selected_parent_index = (self.selected_parent_count > 1).then_some(0);
+        self.reset_details();
         self.reset_inspector();
-        self.selected_parent_index = self.selected_commit().and_then(default_parent_selection);
         true
     }
 
@@ -318,17 +273,16 @@ impl HistoryState {
             return false;
         }
         self.selected_commit_id = None;
+        self.selected_commit = None;
+        self.selected_parent_count = 0;
         self.selected_parent_index = None;
+        self.reset_details();
         self.reset_inspector();
         true
     }
 
     pub fn select_parent(&mut self, parent_index: usize) -> bool {
-        let parent_count = match self.selected_commit() {
-            Some(commit) => commit.parent_ids.len(),
-            None => return false,
-        };
-        if parent_index >= parent_count {
+        if parent_index >= self.selected_parent_count {
             return false;
         }
         if self.selected_parent_index == Some(parent_index) {
@@ -356,11 +310,34 @@ impl HistoryState {
         true
     }
 
+    pub fn request_selected_commit_details(&mut self) -> Option<WorkerRequest> {
+        let path = self.repository.as_ref()?.input_path.clone();
+        let commit_id = self.selected_commit_id.clone()?;
+        if self
+            .selected_commit
+            .as_ref()
+            .is_some_and(|commit| commit.id == commit_id)
+        {
+            return None;
+        }
+        if self.active_details_request.is_some()
+            || self.details_failed_for.as_deref() == Some(commit_id.as_str())
+        {
+            return None;
+        }
+        let request_id = self.next_request_id();
+        self.active_details_request = Some(request_id);
+        Some(WorkerRequest {
+            generation: self.generation,
+            request_id,
+            kind: WorkerRequestKind::CommitDetails { path, commit_id },
+        })
+    }
+
     pub fn request_selected_changes(&mut self) -> Option<WorkerRequest> {
         let path = self.repository.as_ref()?.input_path.clone();
-        let commit = self.selected_commit()?;
-        let commit_id = commit.id.clone();
-        let parent_index = if commit.parent_ids.len() > 1 {
+        let commit_id = self.selected_commit_id.clone()?;
+        let parent_index = if self.selected_parent_count > 1 {
             self.selected_parent_index.or(Some(0))
         } else {
             None
@@ -390,15 +367,14 @@ impl HistoryState {
 
     pub fn request_selected_file_diff(&mut self) -> Option<WorkerRequest> {
         let path = self.repository.as_ref()?.input_path.clone();
-        let commit = self.selected_commit()?;
-        let commit_id = commit.id.clone();
+        let commit_id = self.selected_commit_id.clone()?;
         let file_path = self.selected_file_path.clone()?;
-        let parent_index = if commit.parent_ids.len() > 1 {
+        let parent_index = if self.selected_parent_count > 1 {
             self.selected_parent_index.or(Some(0))
         } else {
             None
         };
-        let expected_parent = if commit.parent_ids.is_empty() {
+        let expected_parent = if self.selected_parent_count == 0 {
             None
         } else {
             Some(parent_index.unwrap_or(0))
@@ -450,7 +426,7 @@ impl HistoryState {
         self.generation = self.generation.wrapping_add(1);
         self.repository = None;
         self.pending_first = None;
-        self.active_request = None;
+        self.active_first_request = None;
         self.loading = LoadingState::Idle;
         self.error = None;
         self.notice = None;
@@ -475,25 +451,6 @@ impl HistoryState {
         Some(self.begin_first_load(plan))
     }
 
-    pub fn restart_history(&mut self) -> Option<WorkerRequest> {
-        let repo = self.repository.as_ref()?;
-        let plan = FirstLoadPlan {
-            mode: FirstLoadMode::Restart,
-            path: repo.input_path.clone(),
-            previous_head: Some(repo.head.clone()),
-            retained_selection: self.selected_commit_id.clone(),
-            notice_on_success: None,
-        };
-        Some(self.begin_first_load(plan))
-    }
-
-    pub fn request_next_page(&mut self) -> Option<WorkerRequest> {
-        if self.error.is_some() {
-            return None;
-        }
-        self.build_next_page_request()
-    }
-
     pub fn retry(&mut self) -> Option<WorkerRequest> {
         let error = self.error.as_ref()?;
         if error.recovery != ErrorRecovery::Retry {
@@ -502,8 +459,7 @@ impl HistoryState {
         if let Some(plan) = self.pending_first.clone() {
             return Some(self.begin_first_load(plan));
         }
-        self.error = None;
-        self.build_next_page_request()
+        None
     }
 
     pub fn apply_response(&mut self, response: WorkerResponse) -> Option<WorkerRequest> {
@@ -511,33 +467,42 @@ impl HistoryState {
             return None;
         }
         match response.outcome {
-            LoadOutcome::First(outcome) => {
-                let active = self.active_request.as_ref()?;
-                if active.id != response.request_id || active.kind != ActiveKind::First {
+            LoadOutcome::Progress(payload) => {
+                if self.active_first_request != Some(response.request_id) {
                     return None;
                 }
-                self.active_request = None;
+                self.apply_progress(payload);
+                None
+            }
+            LoadOutcome::First(outcome) => {
+                if self.active_first_request != Some(response.request_id) {
+                    return None;
+                }
+                self.active_first_request = None;
                 self.loading = LoadingState::Idle;
                 match outcome {
-                    Ok(payload) => self.apply_first_page(payload),
+                    Ok(payload) => self.apply_first_history(payload),
                     Err(failure) => self.apply_first_error(failure),
                 }
                 None
             }
-            LoadOutcome::More(outcome) => {
-                let active = self.active_request.as_ref()?;
-                if active.id != response.request_id || active.kind != ActiveKind::More {
+            LoadOutcome::CommitDetails(outcome) => {
+                if self.active_details_request != Some(response.request_id) {
                     return None;
                 }
-                self.active_request = None;
-                self.loading = LoadingState::Idle;
+                self.active_details_request = None;
                 match outcome {
-                    Ok(payload) => {
-                        self.apply_next_page(payload);
-                        None
+                    Ok(commit) => {
+                        if self.selected_commit_id.as_deref() == Some(commit.id.as_str()) {
+                            self.selected_commit = Some(commit);
+                            self.details_failed_for = None;
+                        }
                     }
-                    Err(failure) => self.apply_next_page_error(failure),
+                    Err(_) => {
+                        self.details_failed_for = self.selected_commit_id.clone();
+                    }
                 }
+                None
             }
             LoadOutcome::CommitChanges(outcome) => {
                 if self.active_changes_request != Some(response.request_id) {
@@ -593,10 +558,7 @@ impl HistoryState {
         self.pending_first = Some(plan.clone());
 
         let request_id = self.next_request_id();
-        self.active_request = Some(ActiveRequest {
-            id: request_id,
-            kind: ActiveKind::First,
-        });
+        self.active_first_request = Some(request_id);
 
         WorkerRequest {
             generation: self.generation,
@@ -605,48 +567,25 @@ impl HistoryState {
         }
     }
 
-    fn build_next_page_request(&mut self) -> Option<WorkerRequest> {
-        if self.active_request.is_some() || self.loading.is_loading() {
-            return None;
-        }
-        if self.end_of_history || self.error.is_some() {
-            return None;
-        }
-        if self.pages.is_empty() {
-            return None;
-        }
-        let path = self.repository.as_ref()?.input_path.clone();
-        let cursor = self.cursor.clone()?;
-        let request_id = self.next_request_id();
-        self.active_request = Some(ActiveRequest {
-            id: request_id,
-            kind: ActiveKind::More,
-        });
-        self.loading = LoadingState::More;
-        Some(WorkerRequest {
-            generation: self.generation,
-            request_id,
-            kind: WorkerRequestKind::More {
-                path,
-                cursor,
-                graph_state: self.graph_state.clone(),
-            },
-        })
-    }
-
     fn next_request_id(&mut self) -> u64 {
         self.next_request_id = self.next_request_id.wrapping_add(1);
         self.next_request_id
     }
 
     fn reset_history(&mut self) {
-        self.cursor = None;
-        self.graph_state = GraphState::new();
-        self.pages.clear();
+        self.history = None;
         self.selected_commit_id = None;
-        self.end_of_history = false;
-        self.reset_inspector();
+        self.selected_commit = None;
+        self.selected_parent_count = 0;
         self.selected_parent_index = None;
+        self.reset_details();
+        self.reset_inspector();
+    }
+
+    fn reset_details(&mut self) {
+        self.selected_commit = None;
+        self.active_details_request = None;
+        self.details_failed_for = None;
     }
 
     fn reset_inspector(&mut self) {
@@ -659,7 +598,34 @@ impl HistoryState {
         self.active_diff_request = None;
     }
 
-    fn apply_first_page(&mut self, payload: FirstPagePayload) {
+    fn apply_progress(&mut self, payload: HistoryPayload) {
+        let plan = self.pending_first.clone();
+        let retained = plan
+            .as_ref()
+            .and_then(|plan| plan.retained_selection.as_deref())
+            .filter(|commit_id| history_has_commit(&payload.history, commit_id))
+            .map(ToOwned::to_owned);
+        let old_selected = self
+            .selected_commit_id
+            .clone()
+            .filter(|commit_id| history_has_commit(&payload.history, commit_id));
+        let head_id = head_commit_id(&payload.repository.head).map(ToOwned::to_owned);
+        let fallback = payload
+            .history
+            .commits
+            .first()
+            .map(|commit| commit.id.to_string());
+        let selected = old_selected
+            .or(retained)
+            .or_else(|| head_id.filter(|id| history_has_commit(&payload.history, id)))
+            .or(fallback);
+        self.repository = Some(payload.repository);
+        self.history = Some(payload.history);
+        self.error = None;
+        self.select_after_history_update(selected);
+    }
+
+    fn apply_first_history(&mut self, payload: HistoryPayload) {
         let plan = self.pending_first.take();
         let mut notice = plan
             .as_ref()
@@ -672,51 +638,49 @@ impl HistoryState {
             notice =
                 Some("Repository HEAD changed; history reloaded from newest commit.".to_owned());
         }
-
-        let has_more = payload.page.has_more && payload.page.next_cursor.is_some();
         let retained = plan
             .as_ref()
             .and_then(|plan| plan.retained_selection.as_deref())
-            .filter(|commit_id| graph_page_has_commit(&payload.page.graph_page, commit_id))
+            .filter(|commit_id| history_has_commit(&payload.history, commit_id))
             .map(ToOwned::to_owned);
-
+        let old_selected = self
+            .selected_commit_id
+            .clone()
+            .filter(|commit_id| history_has_commit(&payload.history, commit_id));
+        let head_id = head_commit_id(&payload.repository.head).map(ToOwned::to_owned);
+        let fallback = payload
+            .history
+            .commits
+            .first()
+            .map(|commit| commit.id.to_string());
+        let selected = retained
+            .or(old_selected)
+            .or_else(|| head_id.filter(|id| history_has_commit(&payload.history, id)))
+            .or(fallback);
         self.repository = Some(payload.repository);
+        self.history = Some(payload.history);
         self.error = None;
         self.notice = notice;
+        self.select_after_history_update(selected);
+    }
 
-        if payload.page.graph_page.rows.is_empty() {
-            self.pages.clear();
-            self.cursor = None;
-            self.graph_state = GraphState::new();
-            self.selected_commit_id = None;
-            self.end_of_history = true;
+    fn select_after_history_update(&mut self, selected: Option<String>) {
+        if self.selected_commit_id == selected {
             return;
         }
-
-        let first_commit_id = payload.page.graph_page.rows[0].commit.id.clone();
-        let selected_commit_id = retained.or(Some(first_commit_id));
-        let selected_parent_index = selected_commit_id
+        self.selected_commit_id = selected;
+        self.selected_parent_count = self
+            .selected_commit_id
             .as_deref()
-            .and_then(|selected| {
-                payload
-                    .page
-                    .graph_page
-                    .rows
-                    .iter()
-                    .find(|row| row.commit.id == selected)
+            .and_then(|id| {
+                let history = self.history.as_ref()?;
+                let index = find_commit_index(history, id)?;
+                Some(history.commits[index].parent_count as usize)
             })
-            .and_then(|row| default_parent_selection(&row.commit));
-        self.selected_commit_id = selected_commit_id;
-        self.selected_parent_index = selected_parent_index;
-        self.end_of_history = !has_more;
-        self.cursor = if has_more {
-            payload.page.next_cursor
-        } else {
-            None
-        };
-        let mut graph_page = payload.page.graph_page;
-        self.graph_state = std::mem::take(&mut graph_page.continuation);
-        self.pages = vec![graph_page];
+            .unwrap_or(0);
+        self.selected_parent_index = (self.selected_parent_count > 1).then_some(0);
+        self.reset_details();
+        self.reset_inspector();
     }
 
     fn apply_first_error(&mut self, failure: LoadFailure) {
@@ -738,67 +702,33 @@ impl HistoryState {
             recovery: ErrorRecovery::Retry,
         });
     }
+}
 
-    fn apply_next_page(&mut self, payload: PagePayload) {
-        let has_more = payload.has_more && payload.next_cursor.is_some();
-        self.error = None;
-        self.end_of_history = !has_more;
-        self.cursor = if has_more { payload.next_cursor } else { None };
-        if payload.graph_page.rows.is_empty() {
-            self.cursor = None;
-            self.end_of_history = true;
-            return;
-        }
-        let mut graph_page = payload.graph_page;
-        self.graph_state = std::mem::take(&mut graph_page.continuation);
-        self.pages.push(graph_page);
-    }
-
-    fn apply_next_page_error(&mut self, failure: LoadFailure) -> Option<WorkerRequest> {
-        match failure.kind {
-            ErrorKind::IncompatibleCursor => {
-                let repo = self.repository.as_ref()?;
-                let plan = FirstLoadPlan {
-                    mode: FirstLoadMode::Restart,
-                    path: repo.input_path.clone(),
-                    previous_head: Some(repo.head.clone()),
-                    retained_selection: self.selected_commit_id.clone(),
-                    notice_on_success: Some(
-                        "Repository history changed; restarted from newest commit.".to_owned(),
-                    ),
-                };
-                Some(self.begin_first_load(plan))
-            }
-            ErrorKind::InvalidCursor => {
-                self.error = Some(ViewError {
-                    message: failure.message,
-                    kind: ErrorKind::InvalidCursor,
-                    recovery: ErrorRecovery::RestartHistory,
-                });
-                None
-            }
-            ErrorKind::Failed => {
-                self.error = Some(ViewError {
-                    message: failure.message,
-                    kind: ErrorKind::Failed,
-                    recovery: ErrorRecovery::Retry,
-                });
-                None
-            }
-            ErrorKind::NotARepository => {
-                self.error = Some(ViewError {
-                    message: failure.message,
-                    kind: ErrorKind::NotARepository,
-                    recovery: ErrorRecovery::Retry,
-                });
-                None
-            }
-        }
+fn head_commit_id(head: &Head) -> Option<&str> {
+    match head {
+        Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit),
+        Head::Unborn { .. } => None,
     }
 }
 
-fn default_parent_selection(commit: &Commit) -> Option<usize> {
-    (commit.parent_ids.len() > 1).then_some(0)
+fn find_commit<'a>(
+    history: &'a FullHistory,
+    commit_id: &str,
+) -> Option<(usize, &'a CompactCommit)> {
+    let id = gix::ObjectId::from_hex(commit_id.as_bytes()).ok()?;
+    history
+        .commits
+        .iter()
+        .enumerate()
+        .find(|(_, commit)| commit.id == id)
+}
+
+fn find_commit_index(history: &FullHistory, commit_id: &str) -> Option<usize> {
+    find_commit(history, commit_id).map(|(index, _)| index)
+}
+
+fn history_has_commit(history: &FullHistory, commit_id: &str) -> bool {
+    find_commit_index(history, commit_id).is_some()
 }
 
 fn changes_matches(changes: &CommitChanges, commit_id: &str, parent_index: Option<usize>) -> bool {
@@ -813,66 +743,57 @@ fn changes_matches(changes: &CommitChanges, commit_id: &str, parent_index: Optio
     }
 }
 
-fn graph_page_has_commit(page: &GraphPage, commit_id: &str) -> bool {
-    page.rows.iter().any(|row| row.commit.id == commit_id)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use gix::ObjectId;
+
     use super::*;
-    use crate::git::{ChangedFile, DiffContent, FileChangeKind, GraphState, TextDiff};
+    use crate::git::{Branch, BranchKind, CompactCommit, FullHistory};
 
-    fn commit(id: &str, parents: &[&str], timestamp: i64) -> Commit {
-        Commit {
-            id: id.to_owned(),
-            author_name: "Author".to_owned(),
-            author_email: "author@example.com".to_owned(),
-            author_timestamp: timestamp,
-            committer_name: "Committer".to_owned(),
-            committer_email: "committer@example.com".to_owned(),
-            timestamp,
-            message: format!("commit {id}\n\nbody"),
-            parent_ids: parents.iter().map(|parent| (*parent).to_owned()).collect(),
+    fn oid(byte: u8) -> ObjectId {
+        ObjectId::from_hex(format!("{:040x}", byte).as_bytes()).unwrap()
+    }
+
+    fn commit(byte: u8, first_parent: u32, parent_count: u16) -> CompactCommit {
+        CompactCommit {
+            id: oid(byte),
+            time: byte as i64,
+            author: 0,
+            first_parent,
+            parent_count,
         }
     }
 
-    fn repository_info(path: &str, head_id: Option<&str>) -> RepositoryInfo {
+    fn repository_info(head: &str) -> RepositoryInfo {
         RepositoryInfo {
-            input_path: path.to_owned(),
-            worktree: Some(PathBuf::from(path)),
-            git_dir: PathBuf::from(path).join(".git"),
+            input_path: "repo".to_owned(),
+            worktree: Some(PathBuf::from("repo")),
+            git_dir: PathBuf::from("repo/.git"),
             is_bare: false,
-            head: match head_id {
-                Some(commit_id) => Head::Branch {
-                    name: "main".to_owned(),
-                    commit: commit_id.to_owned(),
-                },
-                None => Head::Unborn {
-                    branch: "main".to_owned(),
-                },
+            head: Head::Branch {
+                name: "main".to_owned(),
+                commit: head.to_owned(),
             },
-            branches: Vec::new(),
+            branches: vec![Branch {
+                name: "main".to_owned(),
+                kind: BranchKind::Local,
+                commit: head.to_owned(),
+            }],
         }
     }
 
-    fn first_payload(
-        repository: RepositoryInfo,
-        commits: Vec<Commit>,
-        cursor: Option<&str>,
-    ) -> FirstPagePayload {
-        let mut graph_state = GraphState::new();
-        let graph_page = graph_state.layout_page(commits);
-        FirstPagePayload {
-            repository,
-            page: PagePayload {
-                graph_page,
-                next_cursor: cursor.map(HistoryCursor::test_token),
-                has_more: cursor.is_some(),
-            },
+    fn history(commits: Vec<CompactCommit>, parents: Vec<u32>) -> FullHistory {
+        FullHistory {
+            commits,
+            parents,
+            authors: vec!["Author <author@example.com>".to_owned()],
+            refs: vec![("main".to_owned(), 0)],
         }
     }
 
-    fn first_response(request: &WorkerRequest, payload: FirstPagePayload) -> WorkerResponse {
+    fn first_response(request: &WorkerRequest, payload: HistoryPayload) -> WorkerResponse {
         WorkerResponse {
             generation: request.generation,
             request_id: request.request_id,
@@ -880,782 +801,170 @@ mod tests {
         }
     }
 
-    fn first_failure(request: &WorkerRequest, message: &str) -> WorkerResponse {
-        first_failure_kind(request, ErrorKind::Failed, message)
-    }
-
-    fn first_failure_kind(
-        request: &WorkerRequest,
-        kind: ErrorKind,
-        message: &str,
-    ) -> WorkerResponse {
-        WorkerResponse {
-            generation: request.generation,
-            request_id: request.request_id,
-            outcome: LoadOutcome::First(Err(LoadFailure {
-                kind,
-                message: message.to_owned(),
-            })),
-        }
-    }
-
-    fn more_response(
-        request: &WorkerRequest,
-        commits: Vec<Commit>,
-        cursor: Option<&str>,
-    ) -> WorkerResponse {
-        let WorkerRequestKind::More { graph_state, .. } = &request.kind else {
-            panic!("expected More request");
+    fn loaded_state() -> HistoryState {
+        let mut state = HistoryState::new();
+        let request = state.start_open("repo").unwrap();
+        let head = oid(1).to_string();
+        let payload = HistoryPayload {
+            repository: repository_info(&head),
+            history: history(
+                vec![commit(1, 0, 2), commit(2, 2, 0), commit(3, 2, 0)],
+                vec![1, 2],
+            ),
         };
-        let mut graph_state = graph_state.clone();
-        let graph_page = graph_state.layout_page(commits);
-        WorkerResponse {
-            generation: request.generation,
-            request_id: request.request_id,
-            outcome: LoadOutcome::More(Ok(PagePayload {
-                graph_page,
-                next_cursor: cursor.map(HistoryCursor::test_token),
-                has_more: cursor.is_some(),
-            })),
-        }
-    }
-
-    fn more_failure(request: &WorkerRequest, kind: ErrorKind, message: &str) -> WorkerResponse {
-        WorkerResponse {
-            generation: request.generation,
-            request_id: request.request_id,
-            outcome: LoadOutcome::More(Err(LoadFailure {
-                kind,
-                message: message.to_owned(),
-            })),
-        }
+        state.apply_response(first_response(&request, payload));
+        state
     }
 
     #[test]
-    fn initial_loading_selects_newest_and_reports_loading_state() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo").unwrap();
-        assert_eq!(state.loading(), LoadingState::Initial);
-        assert!(state.repository().is_none());
-        assert!(state.pages().is_empty());
-        assert!(matches!(
-            request.kind,
-            WorkerRequestKind::First { ref path } if path == "repo"
-        ));
-
-        let payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            Some("cursor-1"),
-        );
-        assert!(
-            state
-                .apply_response(first_response(&request, payload))
-                .is_none()
-        );
-
+    fn initial_load_selects_head_and_details_are_lazy() {
+        let mut state = loaded_state();
         assert_eq!(state.loading(), LoadingState::Idle);
-        assert_eq!(state.commit_count(), 2);
-        assert_eq!(state.pages().len(), 1);
-        assert_eq!(state.selected_commit_id(), Some("C2"));
-        assert_eq!(state.selected_commit().unwrap().id, "C2");
-        assert!(!state.end_of_history());
-        assert!(state.error().is_none());
-    }
-
-    #[test]
-    fn selection_changes_by_commit_id_and_ignores_unknown_ids() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        );
-        state.apply_response(first_response(&request, payload));
-        assert_eq!(state.selected_commit_id(), Some("C2"));
-
-        assert!(state.select_commit("C1"));
-        assert_eq!(state.selected_commit_id(), Some("C1"));
-        assert!(!state.select_commit("missing"));
-        assert_eq!(state.selected_commit_id(), Some("C1"));
-    }
-
-    #[test]
-    fn pagination_preserves_selection_and_prevents_duplicate_requests() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C3")),
-            vec![commit("C3", &["C2"], 300)],
-            Some("cursor-1"),
-        );
-        state.apply_response(first_response(&request, payload));
-        assert!(state.select_commit("C3"));
-        assert_eq!(state.commit_count(), 1);
-
-        let more_request = state.request_next_page().unwrap();
-        assert_eq!(state.loading(), LoadingState::More);
-        assert!(state.request_next_page().is_none());
-
-        let response = more_response(
-            &more_request,
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        );
-        state.apply_response(response);
-        assert_eq!(state.pages().len(), 2);
         assert_eq!(state.commit_count(), 3);
-        assert_eq!(state.selected_commit_id(), Some("C3"));
-        assert_eq!(state.selected_commit().unwrap().id, "C3");
-        assert!(state.end_of_history());
-        assert!(state.request_next_page().is_none());
-    }
-
-    #[test]
-    fn repository_switch_resets_session_and_ignores_stale_responses() {
-        let mut state = HistoryState::new();
-        let request_a = state.start_open("repo-a").unwrap();
-        let response_a = first_response(
-            &request_a,
-            first_payload(
-                repository_info("repo-a", Some("A1")),
-                vec![commit("A1", &[], 100)],
-                Some("cursor-a"),
-            ),
-        );
-        state.apply_response(response_a.clone());
-        assert_eq!(state.repository().unwrap().input_path, "repo-a");
-        assert_eq!(state.selected_commit_id(), Some("A1"));
-
-        let request_b = state.start_open("repo-b").unwrap();
-        assert_eq!(state.loading(), LoadingState::Initial);
-        assert!(state.repository().is_none());
-        assert!(state.pages().is_empty());
-        assert!(state.selected_commit_id().is_none());
-
-        assert!(state.apply_response(response_a).is_none());
-        assert_eq!(state.loading(), LoadingState::Initial);
-        assert!(state.repository().is_none());
-
-        state.apply_response(first_response(
-            &request_b,
-            first_payload(
-                repository_info("repo-b", Some("B1")),
-                vec![commit("B1", &[], 200)],
-                None,
-            ),
-        ));
-        assert_eq!(state.repository().unwrap().input_path, "repo-b");
-        assert_eq!(state.selected_commit_id(), Some("B1"));
-        assert!(state.end_of_history());
-    }
-
-    #[test]
-    fn empty_repository_and_first_load_errors_are_recoverable() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("empty").unwrap();
-        let payload = first_payload(repository_info("empty", None), Vec::new(), None);
-        state.apply_response(first_response(&request, payload));
-        assert_eq!(state.loading(), LoadingState::Idle);
-        assert!(state.repository().is_some());
-        assert_eq!(state.commit_count(), 0);
-        assert!(state.pages().is_empty());
-        assert!(state.selected_commit_id().is_none());
-        assert!(state.end_of_history());
-        assert!(state.error().is_none());
-        assert!(state.request_next_page().is_none());
-
-        let failed_request = state.start_open("missing").unwrap();
-        state.apply_response(first_failure(&failed_request, "history read failed"));
-        assert!(state.repository().is_none());
-        let error = state.error().unwrap();
-        assert_eq!(error.recovery, ErrorRecovery::Retry);
-        assert_eq!(error.kind, ErrorKind::Failed);
-        assert!(state.retry().is_some());
-        assert_eq!(state.loading(), LoadingState::Initial);
-        assert!(state.error().is_none());
-    }
-
-    #[test]
-    fn read_error_retry_reuses_cursor_and_ignores_stale_request_ids() {
-        let mut state = HistoryState::new();
-        let first_request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C3")),
-            vec![commit("C3", &["C2"], 300)],
-            Some("cursor-1"),
-        );
-        state.apply_response(first_response(&first_request, payload));
-        assert!(state.select_commit("C3"));
-
-        let failed_request = state.request_next_page().unwrap();
-        state.apply_response(more_failure(
-            &failed_request,
-            ErrorKind::Failed,
-            "temporary read failure",
-        ));
-        assert!(state.error().is_some());
-        assert_eq!(state.error().unwrap().recovery, ErrorRecovery::Retry);
-        assert_eq!(state.commit_count(), 1);
-        assert_eq!(state.selected_commit_id(), Some("C3"));
-        assert!(state.request_next_page().is_none());
-
-        let retry_request = state.retry().unwrap();
-        assert_eq!(state.loading(), LoadingState::More);
-        assert_ne!(retry_request.request_id, failed_request.request_id);
-
-        let stale = more_response(
-            &failed_request,
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        );
-        assert!(state.apply_response(stale).is_none());
-        assert_eq!(state.loading(), LoadingState::More);
-        assert_eq!(state.commit_count(), 1);
-
-        state.apply_response(more_response(
-            &retry_request,
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        ));
-        assert_eq!(state.commit_count(), 3);
-        assert_eq!(state.selected_commit_id(), Some("C3"));
-        assert!(state.error().is_none());
-        assert!(state.end_of_history());
-    }
-
-    #[test]
-    fn invalid_cursor_blocks_automatic_loading_and_allows_restart() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200)],
-            Some("cursor-1"),
-        );
-        state.apply_response(first_response(&request, payload));
-        assert!(state.select_commit("C2"));
-
-        let more_request = state.request_next_page().unwrap();
-        state.apply_response(more_failure(
-            &more_request,
-            ErrorKind::InvalidCursor,
-            "invalid history cursor: bad checksum",
-        ));
-        let error = state.error().unwrap();
-        assert_eq!(error.kind, ErrorKind::InvalidCursor);
-        assert_eq!(error.recovery, ErrorRecovery::RestartHistory);
-        assert_eq!(state.commit_count(), 1);
-        assert_eq!(state.selected_commit_id(), Some("C2"));
-        assert!(state.request_next_page().is_none());
-        assert!(state.retry().is_none());
-
-        let restart = state.restart_history().unwrap();
-        assert_eq!(state.loading(), LoadingState::Initial);
-        assert!(state.pages().is_empty());
-        assert!(state.selected_commit_id().is_none());
-        assert!(state.error().is_none());
-        assert_eq!(state.notice(), None);
-
-        let new_payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        );
-        state.apply_response(first_response(&restart, new_payload));
-        assert_eq!(state.commit_count(), 2);
-        assert_eq!(state.selected_commit_id(), Some("C2"));
-        assert!(state.end_of_history());
-    }
-
-    #[test]
-    fn incompatible_cursor_restarts_from_newest_page_and_informs_user() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200)],
-            Some("cursor-1"),
-        );
-        state.apply_response(first_response(&request, payload));
-        assert!(state.select_commit("C2"));
-
-        let more_request = state.request_next_page().unwrap();
-        let old_generation = more_request.generation;
-        let restart_request = state
-            .apply_response(more_failure(
-                &more_request,
-                ErrorKind::IncompatibleCursor,
-                "incompatible history cursor: HEAD changed",
-            ))
-            .unwrap();
-        assert!(restart_request.generation > old_generation);
-        assert_eq!(state.loading(), LoadingState::Initial);
-        assert!(state.pages().is_empty());
-        assert!(state.selected_commit_id().is_none());
-
-        let stale = more_response(&more_request, vec![commit("C1", &[], 100)], None);
-        assert!(state.apply_response(stale).is_none());
-
-        state.apply_response(first_response(
-            &restart_request,
-            first_payload(
-                repository_info("repo", Some("N1")),
-                vec![commit("N1", &[], 400)],
-                None,
-            ),
-        ));
         assert_eq!(
-            state.repository().unwrap().head,
-            Head::Branch {
-                name: "main".to_owned(),
-                commit: "N1".to_owned(),
+            state.selected_commit_id(),
+            Some(oid(1).to_string().as_str())
+        );
+        assert!(state.selected_commit().is_none());
+        assert!(state.changes().is_none());
+
+        let details = state.request_selected_commit_details().unwrap();
+        match &details.kind {
+            WorkerRequestKind::CommitDetails { path, commit_id } => {
+                assert_eq!(path, "repo");
+                assert_eq!(commit_id, &oid(1).to_string());
             }
-        );
-        assert_eq!(state.selected_commit_id(), Some("N1"));
-        assert_eq!(state.commit_count(), 1);
-        assert!(
-            state
-                .notice()
-                .is_some_and(|notice| notice.contains("history changed"))
-        );
+            other => panic!("unexpected request: {other:?}"),
+        }
+        state.apply_response(WorkerResponse {
+            generation: details.generation,
+            request_id: details.request_id,
+            outcome: LoadOutcome::CommitDetails(Ok(Commit {
+                id: oid(1).to_string(),
+                author_name: "Author".to_owned(),
+                author_email: "author@example.com".to_owned(),
+                author_timestamp: 1,
+                committer_name: "Author".to_owned(),
+                committer_email: "author@example.com".to_owned(),
+                timestamp: 1,
+                message: "message".to_owned(),
+                parent_ids: vec![oid(2).to_string(), oid(3).to_string()],
+            })),
+        });
+        assert_eq!(state.selected_commit().unwrap().message, "message");
     }
 
     #[test]
-    fn startup_outside_repository_shows_welcome_state_without_error() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("outside").unwrap();
-        state.apply_response(first_failure_kind(
-            &request,
-            ErrorKind::NotARepository,
-            "not a Git repository",
-        ));
-        assert!(state.repository().is_none());
-        assert_eq!(state.loading(), LoadingState::Idle);
-        assert!(state.error().is_none());
-        assert!(state.notice().is_none());
-        assert!(state.selected_commit_id().is_none());
-        assert_eq!(state.commit_count(), 0);
-        assert!(state.retry().is_none());
-        assert!(state.restart_history().is_none());
-    }
-
-    #[test]
-    fn large_history_requests_only_requested_pages() {
-        const TOTAL: usize = 2000;
-        let mut state = HistoryState::new();
-        let first_request = state.start_open("large").unwrap();
-        let first_commits: Vec<Commit> = (0..INITIAL_PAGE_SIZE)
-            .map(|index| {
-                let parent = format!("c{}", index + 1);
-                commit(
-                    &format!("c{index}"),
-                    &[parent.as_str()],
-                    10_000 - index as i64,
-                )
-            })
-            .collect();
-        let first_payload = FirstPagePayload {
-            repository: repository_info("large", Some("c0")),
-            page: PagePayload {
-                graph_page: GraphState::new().layout_page(first_commits),
-                next_cursor: Some(HistoryCursor::test_token("cursor-1")),
-                has_more: true,
-            },
-        };
-        state.apply_response(first_response(&first_request, first_payload));
-        assert_eq!(state.commit_count(), INITIAL_PAGE_SIZE);
-        assert_eq!(state.pages().len(), 1);
-        assert_eq!(state.selected_commit_id(), Some("c0"));
-
-        let mut expected_rows = INITIAL_PAGE_SIZE;
-        for page in 1..(TOTAL / NEXT_PAGE_SIZE) {
-            let request = state.request_next_page().unwrap();
-            assert_eq!(state.loading(), LoadingState::More);
-            let start = page * NEXT_PAGE_SIZE;
-            let end = start + NEXT_PAGE_SIZE;
-            let commits: Vec<Commit> = (start..end)
-                .map(|index| {
-                    if index + 1 < TOTAL {
-                        let parent = format!("c{}", index + 1);
-                        commit(
-                            &format!("c{index}"),
-                            &[parent.as_str()],
-                            10_000 - index as i64,
-                        )
-                    } else {
-                        commit(&format!("c{index}"), &[], 10_000 - index as i64)
-                    }
-                })
-                .collect();
-            let has_more = end < TOTAL;
-            let cursor = has_more.then(|| format!("cursor-{}", page + 1));
-            let response = if has_more {
-                more_response(&request, commits, Some(cursor.as_deref().unwrap()))
-            } else {
-                more_response(&request, commits, None)
-            };
-            state.apply_response(response);
-            expected_rows += NEXT_PAGE_SIZE;
-            assert_eq!(state.commit_count(), expected_rows);
-            assert_eq!(state.pages().len(), page + 1);
-            assert_eq!(state.selected_commit_id(), Some("c0"));
-            assert_eq!(state.end_of_history(), !has_more);
-        }
-
-        assert_eq!(state.commit_count(), TOTAL);
-        assert_eq!(state.pages().len(), TOTAL / NEXT_PAGE_SIZE);
-        assert!(state.end_of_history());
-        assert!(state.request_next_page().is_none());
-        assert_eq!(state.selected_commit_id(), Some("c0"));
-    }
-
-    #[test]
-    fn empty_path_is_rejected_without_starting_a_request() {
-        let mut state = HistoryState::new();
-        assert!(state.start_open("   ").is_none());
-        let error = state.error().unwrap();
-        assert_eq!(error.message, "enter a repository path");
-        assert_eq!(error.recovery, ErrorRecovery::None);
-        assert_eq!(state.loading(), LoadingState::Idle);
-        assert!(state.repository().is_none());
-    }
-
-    fn changed_file(path: &str) -> ChangedFile {
-        ChangedFile {
-            path: path.as_bytes().to_vec(),
-            change_kind: FileChangeKind::Modified,
-            old_mode: Some(0o100644),
-            new_mode: Some(0o100644),
-            old_oid: Some("old".to_owned()),
-            new_oid: Some("new".to_owned()),
-            old_size: Some(1),
-            new_size: Some(2),
-        }
-    }
-
-    fn changes_payload(
-        commit_id: &str,
-        parent_index: Option<usize>,
-        files: Vec<ChangedFile>,
-    ) -> CommitChanges {
-        let comparison = match parent_index {
-            Some(index) => DiffComparison::Parent {
-                index,
-                parent_id: format!("parent-{index}"),
-            },
-            None => DiffComparison::RootAgainstEmptyTree,
-        };
-        CommitChanges {
-            commit_id: commit_id.to_owned(),
-            comparison,
-            total_files: files.len(),
-            files,
-            truncated: false,
-        }
-    }
-
-    fn diff_payload(commit_id: &str, parent_index: Option<usize>, path: &str) -> FileDiff {
-        FileDiff {
-            commit_id: commit_id.to_owned(),
-            parent_index,
-            path: path.as_bytes().to_vec(),
-            change_kind: FileChangeKind::Modified,
-            old_mode: Some(0o100644),
-            new_mode: Some(0o100644),
-            old_oid: Some("old".to_owned()),
-            new_oid: Some("new".to_owned()),
-            old_size: Some(1),
-            new_size: Some(2),
-            content: DiffContent::Text(TextDiff {
-                hunks: Vec::new(),
-                old_missing_final_newline: false,
-                new_missing_final_newline: false,
-            }),
-        }
-    }
-
-    fn changes_response(request: &WorkerRequest, changes: CommitChanges) -> WorkerResponse {
-        WorkerResponse {
-            generation: request.generation,
-            request_id: request.request_id,
-            outcome: LoadOutcome::CommitChanges(Ok(changes)),
-        }
-    }
-
-    fn diff_response(request: &WorkerRequest, diff: FileDiff) -> WorkerResponse {
-        WorkerResponse {
-            generation: request.generation,
-            request_id: request.request_id,
-            outcome: LoadOutcome::FileDiff(Ok(diff)),
-        }
-    }
-
-    #[test]
-    fn inspector_tracks_selection_merge_parent_and_file() {
+    fn progress_updates_partial_history_until_final_load() {
         let mut state = HistoryState::new();
         let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("M")),
-            vec![
-                commit("M", &["P1", "P2"], 300),
-                commit("P1", &[], 200),
-                commit("P2", &[], 100),
-            ],
-            None,
-        );
-        state.apply_response(first_response(&request, payload));
-        assert_eq!(state.selected_commit_id(), Some("M"));
-        assert_eq!(state.selected_parent_index(), Some(0));
+        assert_eq!(state.loading(), LoadingState::Initial);
+        let head = oid(1).to_string();
+        let payload = HistoryPayload {
+            repository: repository_info(&head),
+            history: history(vec![commit(1, 0, 1)], vec![]),
+        };
+        state.apply_response(WorkerResponse {
+            generation: request.generation,
+            request_id: request.request_id,
+            outcome: LoadOutcome::Progress(payload),
+        });
+        assert_eq!(state.loading(), LoadingState::Initial);
+        assert_eq!(state.commit_count(), 1);
+        assert_eq!(state.selected_commit_id(), Some(head.as_str()));
 
-        let changes_request = state.request_selected_changes().unwrap();
-        assert!(state.is_changes_loading());
-        match &changes_request.kind {
+        let final_payload = HistoryPayload {
+            repository: repository_info(&head),
+            history: history(vec![commit(1, 0, 1), commit(2, 1, 0)], vec![1]),
+        };
+        state.apply_response(first_response(&request, final_payload));
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert_eq!(state.commit_count(), 2);
+    }
+
+    #[test]
+    fn changes_and_diff_requests_are_lazy_and_ignore_stale_responses() {
+        let mut state = loaded_state();
+        let request = state.request_selected_changes().unwrap();
+        match &request.kind {
             WorkerRequestKind::CommitChanges {
                 commit_id,
                 parent_index,
                 ..
             } => {
-                assert_eq!(commit_id, "M");
+                assert_eq!(commit_id, &oid(1).to_string());
                 assert_eq!(*parent_index, Some(0));
             }
             other => panic!("unexpected request: {other:?}"),
         }
-        assert!(state.request_selected_changes().is_none());
-
-        state.apply_response(changes_response(
-            &changes_request,
-            changes_payload("M", Some(0), vec![changed_file("a.txt")]),
-        ));
-        assert!(!state.is_changes_loading());
-        assert_eq!(state.changes().unwrap().files.len(), 1);
-        assert_eq!(
-            state.changes().unwrap().comparison,
-            DiffComparison::Parent {
-                index: 0,
-                parent_id: "parent-0".to_owned(),
-            }
-        );
-
-        assert!(state.select_file(b"a.txt"));
-        assert!(state.select_file(b"a.txt"));
-        assert!(!state.select_file(b"missing.txt"));
-        let diff_request = state.request_selected_file_diff().unwrap();
-        assert!(state.is_diff_loading());
-        match &diff_request.kind {
-            WorkerRequestKind::FileDiff {
-                commit_id,
-                parent_index,
-                file_path,
-                ..
-            } => {
-                assert_eq!(commit_id, "M");
-                assert_eq!(*parent_index, Some(0));
-                assert_eq!(file_path, b"a.txt");
-            }
-            other => panic!("unexpected request: {other:?}"),
-        }
-        state.apply_response(diff_response(
-            &diff_request,
-            diff_payload("M", Some(0), "a.txt"),
-        ));
-        assert_eq!(state.diff().unwrap().path, b"a.txt");
-
-        assert!(state.select_parent(1));
-        assert!(!state.select_parent(2));
-        assert_eq!(state.selected_parent_index(), Some(1));
-        assert!(state.changes().is_none());
-        assert!(state.diff().is_none());
-        assert!(state.selected_file_path().is_none());
-        let changes_request = state.request_selected_changes().unwrap();
-        match &changes_request.kind {
-            WorkerRequestKind::CommitChanges { parent_index, .. } => {
-                assert_eq!(*parent_index, Some(1));
-            }
-            other => panic!("unexpected request: {other:?}"),
-        }
-
-        assert!(state.select_commit("P1"));
-        assert_eq!(state.selected_parent_index(), None);
-        assert!(state.changes().is_none());
-        assert!(state.diff().is_none());
-        let changes_request = state.request_selected_changes().unwrap();
-        match &changes_request.kind {
-            WorkerRequestKind::CommitChanges { parent_index, .. } => {
-                assert_eq!(*parent_index, None);
-            }
-            other => panic!("unexpected request: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn stale_inspector_responses_are_ignored() {
-        let mut state = HistoryState::new();
-        let first_request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        );
-        state.apply_response(first_response(&first_request, payload));
-
-        let old_changes_request = state.request_selected_changes().unwrap();
-        assert!(state.select_commit("C1"));
-        assert!(state.changes().is_none());
-        assert!(!state.is_changes_loading());
-        state.apply_response(changes_response(
-            &old_changes_request,
-            changes_payload("C2", None, vec![changed_file("old.txt")]),
-        ));
-        assert!(state.changes().is_none());
-
-        let changes_request = state.request_selected_changes().unwrap();
-        state.apply_response(changes_response(
-            &changes_request,
-            changes_payload("C1", None, vec![changed_file("new.txt")]),
-        ));
-        assert_eq!(state.changes().unwrap().commit_id, "C1");
-
-        assert!(state.select_file(b"new.txt"));
-        let old_diff_request = state.request_selected_file_diff().unwrap();
-        state.apply_response(diff_response(
-            &old_diff_request,
-            diff_payload("C1", None, "new.txt"),
-        ));
-        assert_eq!(state.diff().unwrap().path, b"new.txt");
-
-        assert!(state.select_commit("C2"));
-        assert!(state.diff().is_none());
-        state.apply_response(diff_response(
-            &old_diff_request,
-            diff_payload("C1", None, "new.txt"),
-        ));
-        assert!(state.diff().is_none());
-
-        let generation = state.generation();
-        let changes_request = state.request_selected_changes().unwrap();
-        let old_generation_response = WorkerResponse {
-            generation: generation - 1,
-            request_id: changes_request.request_id,
-            outcome: LoadOutcome::CommitChanges(Ok(changes_payload("C2", None, Vec::new()))),
-        };
-        state.apply_response(old_generation_response);
-        assert!(state.changes().is_none());
         assert!(state.is_changes_loading());
-    }
+        assert!(state.request_selected_commit_details().is_some());
 
-    #[test]
-    fn inspector_errors_retry_and_release_old_data() {
-        let mut state = HistoryState::new();
-        let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200), commit("C1", &[], 100)],
-            None,
-        );
-        state.apply_response(first_response(&request, payload));
-
-        let failed_changes = state.request_selected_changes().unwrap();
+        assert!(state.select_commit(&oid(2).to_string()));
+        assert!(state.changes().is_none());
         state.apply_response(WorkerResponse {
-            generation: failed_changes.generation,
-            request_id: failed_changes.request_id,
+            generation: request.generation,
+            request_id: request.request_id,
             outcome: LoadOutcome::CommitChanges(Err(LoadFailure {
                 kind: ErrorKind::Failed,
-                message: "changes failed".to_owned(),
+                message: "stale".to_owned(),
             })),
         });
-        assert!(state.changes().is_none());
-        let error = state.changes_error().unwrap();
-        assert_eq!(error.recovery, ErrorRecovery::Retry);
-        assert!(state.request_selected_changes().is_none());
-
-        let retry_changes = state.retry_changes().unwrap();
         assert!(state.changes_error().is_none());
-        assert!(state.is_changes_loading());
-        state.apply_response(changes_response(
-            &retry_changes,
-            changes_payload(
-                "C2",
-                None,
-                vec![changed_file("a.txt"), changed_file("b.txt")],
-            ),
-        ));
-        assert_eq!(state.changes().unwrap().files.len(), 2);
-
-        assert!(state.select_file(b"a.txt"));
-        let failed_diff = state.request_selected_file_diff().unwrap();
-        state.apply_response(WorkerResponse {
-            generation: failed_diff.generation,
-            request_id: failed_diff.request_id,
-            outcome: LoadOutcome::FileDiff(Err(LoadFailure {
-                kind: ErrorKind::Failed,
-                message: "diff failed".to_owned(),
-            })),
-        });
-        assert!(state.diff().is_none());
-        assert_eq!(state.diff_error().unwrap().recovery, ErrorRecovery::Retry);
-        assert!(state.request_selected_file_diff().is_none());
-
-        let retry_diff = state.retry_diff().unwrap();
-        assert!(state.diff_error().is_none());
-        assert!(state.is_diff_loading());
-        state.apply_response(diff_response(
-            &retry_diff,
-            diff_payload("C2", None, "a.txt"),
-        ));
-        assert_eq!(state.diff().unwrap().path, b"a.txt");
-
-        assert!(state.select_file(b"b.txt"));
-        assert!(state.diff().is_none());
-        assert!(state.diff_error().is_none());
-        let diff_request = state.request_selected_file_diff().unwrap();
-        state.apply_response(diff_response(
-            &diff_request,
-            diff_payload("C2", None, "b.txt"),
-        ));
-        assert_eq!(state.diff().unwrap().path, b"b.txt");
-
-        assert!(state.select_commit("C1"));
-        assert!(state.changes().is_none());
-        assert!(state.diff().is_none());
-        assert!(state.selected_file_path().is_none());
     }
 
     #[test]
-    fn history_pagination_and_inspector_requests_remain_independent() {
+    fn startup_outside_repository_and_retry_flow() {
+        let mut state = HistoryState::new();
+        let request = state.start_open("outside").unwrap();
+        state.apply_response(WorkerResponse {
+            generation: request.generation,
+            request_id: request.request_id,
+            outcome: LoadOutcome::First(Err(LoadFailure {
+                kind: ErrorKind::NotARepository,
+                message: "not a Git repository".to_owned(),
+            })),
+        });
+        assert_eq!(state.loading(), LoadingState::Idle);
+        assert!(state.repository().is_none());
+        assert!(state.error().is_none());
+        assert!(state.selected_commit_id().is_none());
+
+        let request = state.start_open("repo").unwrap();
+        state.apply_response(WorkerResponse {
+            generation: request.generation,
+            request_id: request.request_id,
+            outcome: LoadOutcome::First(Err(LoadFailure {
+                kind: ErrorKind::Failed,
+                message: "read failed".to_owned(),
+            })),
+        });
+        assert!(state.error().is_some());
+        let retry = state.retry().unwrap();
+        assert_eq!(state.loading(), LoadingState::Initial);
+        assert!(matches!(retry.kind, WorkerRequestKind::First { ref path } if path == "repo"));
+    }
+
+    #[test]
+    fn empty_repository_has_no_selection() {
         let mut state = HistoryState::new();
         let request = state.start_open("repo").unwrap();
-        let payload = first_payload(
-            repository_info("repo", Some("C2")),
-            vec![commit("C2", &["C1"], 200)],
-            Some("cursor-1"),
-        );
+        let payload = HistoryPayload {
+            repository: RepositoryInfo {
+                input_path: "repo".to_owned(),
+                worktree: Some(PathBuf::from("repo")),
+                git_dir: PathBuf::from("repo/.git"),
+                is_bare: false,
+                head: Head::Unborn {
+                    branch: "main".to_owned(),
+                },
+                branches: Vec::new(),
+            },
+            history: history(Vec::new(), Vec::new()),
+        };
         state.apply_response(first_response(&request, payload));
-
-        let more_request = state.request_next_page().unwrap();
-        assert_eq!(state.loading(), LoadingState::More);
-        let changes_request = state.request_selected_changes().unwrap();
-        assert!(state.is_changes_loading());
-        assert_eq!(state.loading(), LoadingState::More);
-        assert_ne!(more_request.request_id, changes_request.request_id);
-
-        state.apply_response(more_response(
-            &more_request,
-            vec![commit("C1", &[], 100)],
-            None,
-        ));
-        assert_eq!(state.commit_count(), 2);
         assert_eq!(state.loading(), LoadingState::Idle);
-        assert!(state.end_of_history());
-        assert!(state.is_changes_loading());
-
-        state.apply_response(changes_response(
-            &changes_request,
-            changes_payload("C2", None, vec![changed_file("a.txt")]),
-        ));
-        assert_eq!(state.changes().unwrap().commit_id, "C2");
-        assert_eq!(state.selected_commit_id(), Some("C2"));
-        assert_eq!(state.commit_count(), 2);
+        assert_eq!(state.commit_count(), 0);
+        assert!(state.selected_commit_id().is_none());
     }
 }

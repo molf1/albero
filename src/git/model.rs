@@ -46,35 +46,3 @@ pub struct Commit {
     pub message: String,
     pub parent_ids: Vec<String>,
 }
-
-/// Opaque continuation token for [`crate::git::Repository::history_page`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryCursor(String);
-
-impl HistoryCursor {
-    pub(super) fn new(token: String) -> Self {
-        Self(token)
-    }
-
-    pub(super) fn token(&self) -> &str {
-        &self.0
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_token(token: impl Into<String>) -> Self {
-        Self(token.into())
-    }
-}
-
-/// A bounded page of commits in newest-first committer-time order.
-///
-/// Commits with equal committer timestamps are ordered deterministically by commit id
-/// among the currently queued commits. `next_cursor` is present exactly when `has_more`
-/// is true. A cursor is valid only for the repository and HEAD snapshot it was created
-/// for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitPage {
-    pub commits: Vec<Commit>,
-    pub next_cursor: Option<HistoryCursor>,
-    pub has_more: bool,
-}

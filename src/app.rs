@@ -289,8 +289,6 @@ impl AlberoApp {
         for action in actions {
             let request = match action {
                 UiAction::Retry => self.state.retry(),
-                UiAction::RestartHistory => self.state.restart_history(),
-                UiAction::LoadMore => self.state.request_next_page(),
                 UiAction::RetryChanges => self.state.retry_changes(),
                 UiAction::RetryDiff => self.state.retry_diff(),
             };
@@ -301,6 +299,10 @@ impl AlberoApp {
 
     fn sync_inspector_requests(&mut self) -> bool {
         let mut submitted = false;
+        if let Some(request) = self.state.request_selected_commit_details() {
+            self.loader.submit(request);
+            submitted = true;
+        }
         if let Some(request) = self.state.request_selected_changes() {
             self.loader.submit(request);
             submitted = true;
@@ -427,8 +429,15 @@ mod tests {
         assert_eq!(state.loading(), LoadingState::Idle);
         assert_eq!(state.commit_count(), 1);
         assert_eq!(state.selected_commit_id(), Some(commit_id.as_str()));
+        let details_request = state
+            .request_selected_commit_details()
+            .expect("details request");
+        loader.submit(details_request);
+        let details_response = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("details response");
+        assert!(state.apply_response(details_response).is_none());
         assert_eq!(state.selected_commit().unwrap().message, "root commit");
-        assert!(state.end_of_history());
         let repository = state.repository().unwrap();
         assert_eq!(repository.input_path, expected_path);
         assert_eq!(repository.worktree.as_deref(), Some(dir.path.as_path()));
