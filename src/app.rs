@@ -129,6 +129,73 @@ impl AlberoApp {
         self
     }
 
+    fn loaded_for_capture(&self) -> bool {
+        self.state.repository().is_some()
+            && self.state.commit_count() > 0
+            && self.state.loading() == LoadingState::Idle
+            && !self.state.is_changes_loading()
+            && !self.state.is_diff_loading()
+    }
+
+    pub(crate) fn headless_ready(&self) -> bool {
+        self.loaded_for_capture() && self.cache.layout.is_some()
+    }
+
+    pub(crate) fn headless_apply_view(
+        &mut self,
+        zoom: Option<ScreenshotZoom>,
+        focus: Option<String>,
+    ) -> bool {
+        self.apply_capture_view(zoom, focus)
+    }
+
+    fn apply_capture_view(&mut self, zoom: Option<ScreenshotZoom>, focus: Option<String>) -> bool {
+        if zoom.is_none() && focus.is_none() {
+            return true;
+        }
+        let head_id = self.state.repository().and_then(|repo| match &repo.head {
+            Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit.clone()),
+            Head::Unborn { .. } => None,
+        });
+        let focus_id = focus.as_deref().and_then(|name| {
+            let found = self
+                .state
+                .repository()
+                .and_then(|repo| focus_commit_id(&repo.branches, name));
+            if found.is_none() {
+                eprintln!("albero: focus branch '{name}' not found; using HEAD");
+            }
+            found
+        });
+        let target_id = focus_id.or(head_id);
+        let target_pos = target_id.and_then(|id| {
+            self.cache
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.node(&id))
+                .map(|node| node.position)
+        });
+        let Some(target) = target_pos else {
+            return false;
+        };
+        match zoom {
+            Some(ScreenshotZoom::Factor(factor)) => {
+                self.cache
+                    .canvas
+                    .apply_screenshot_zoom(target, Some(factor), false)
+            }
+            Some(ScreenshotZoom::Max) => {
+                self.cache.canvas.apply_screenshot_zoom(target, None, true)
+            }
+            None => self
+                .cache
+                .canvas
+                .apply_screenshot_zoom(target, Some(1.0), false),
+        }
+        self.ctx.request_repaint();
+        true
+    }
+
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         self.drain_responses();
         self.sync_inspector_requests();
@@ -162,60 +229,13 @@ impl AlberoApp {
         let Some(shot) = self.screenshot.as_ref() else {
             return;
         };
-        if shot.requested {
-            return;
-        }
-        let loaded = self.state.repository().is_some()
-            && self.state.commit_count() > 0
-            && self.state.loading() == LoadingState::Idle
-            && !self.state.is_changes_loading()
-            && !self.state.is_diff_loading();
-        if !loaded {
+        if shot.requested || !self.loaded_for_capture() {
             return;
         }
         if !shot.zoom_applied {
             let zoom = shot.zoom;
             let focus = shot.focus.clone();
-            if zoom.is_some() || focus.is_some() {
-                let head_id = self.state.repository().and_then(|repo| match &repo.head {
-                    Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit.clone()),
-                    Head::Unborn { .. } => None,
-                });
-                let focus_id = focus.as_deref().and_then(|name| {
-                    let found = self
-                        .state
-                        .repository()
-                        .and_then(|repo| focus_commit_id(&repo.branches, name));
-                    if found.is_none() {
-                        eprintln!("albero: focus branch '{name}' not found; using HEAD");
-                    }
-                    found
-                });
-                let target_id = focus_id.or(head_id);
-                let target_pos = target_id.and_then(|id| {
-                    self.cache
-                        .layout
-                        .as_ref()
-                        .and_then(|layout| layout.node(&id))
-                        .map(|node| node.position)
-                });
-                if let Some(target) = target_pos {
-                    match zoom {
-                        Some(ScreenshotZoom::Factor(factor)) => self
-                            .cache
-                            .canvas
-                            .apply_screenshot_zoom(target, Some(factor), false),
-                        Some(ScreenshotZoom::Max) => {
-                            self.cache.canvas.apply_screenshot_zoom(target, None, true)
-                        }
-                        None => self
-                            .cache
-                            .canvas
-                            .apply_screenshot_zoom(target, Some(1.0), false),
-                    }
-                    self.ctx.request_repaint();
-                }
-            }
+            self.apply_capture_view(zoom, focus);
             if let Some(shot) = self.screenshot.as_mut() {
                 shot.zoom_applied = true;
             }

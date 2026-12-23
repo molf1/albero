@@ -30,6 +30,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let mut force_backend: Option<Backend> = None;
     let mut config_path: Option<std::path::PathBuf> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
+    let mut raster_png: Option<std::path::PathBuf> = None;
     let mut zoom: Option<ScreenshotZoom> = None;
     let mut focus: Option<String> = None;
     let mut debug_positions = false;
@@ -54,6 +55,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     zoom = parse_screenshot_zoom(&value);
                 }
             }
+            "--raster" => {
+                if let Some(value) = args.next() {
+                    raster_png = Some(value.into());
+                }
+            }
             "--focus" => {
                 if let Some(value) = args.next() {
                     focus = Some(value);
@@ -65,6 +71,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     config_path = Some(path.into());
                 } else if let Some(path) = arg.strip_prefix("--screenshot=") {
                     screenshot = Some(path.into());
+                } else if let Some(path) = arg.strip_prefix("--raster=") {
+                    raster_png = Some(path.into());
                 } else if let Some(value) = arg.strip_prefix("--zoom=") {
                     zoom = parse_screenshot_zoom(value);
                 } else if let Some(value) = arg.strip_prefix("--focus=") {
@@ -79,18 +87,34 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     config::init(config_path.as_deref());
     install::auto_register_if_installed();
 
+    if let Some(path) = raster_png {
+        term::render_headless_png(&path, zoom, focus, debug_positions)?;
+        return Ok(());
+    }
+
     if !force_window {
-        let forced_backend = force_backend.is_some();
-        let mut next_backend = force_backend.or_else(term::detect_from_env);
-        while let Some(backend) = next_backend.take() {
-            match term::run(backend, !forced_backend, |ctx| {
-                AlberoApp::new_with_ctx(ctx, false)
-            }) {
+        let mut caps_cache: Option<term::TerminalCaps> = None;
+        let chosen = term::choose_backend(force_backend, force_window, || {
+            let caps = term::probe_capabilities();
+            caps_cache = Some(caps);
+            caps.kitty
+        });
+        let backend = match chosen {
+            Some(Backend::Kitty) => {
+                let caps = caps_cache.unwrap_or_else(term::probe_capabilities);
+                caps.kitty.then_some(Backend::Kitty)
+            }
+            Some(Backend::Sixel) => {
+                let caps = caps_cache.unwrap_or_else(term::probe_capabilities);
+                caps.sixel.then_some(Backend::Sixel)
+            }
+            None => None,
+        };
+        if let Some(backend) = backend {
+            match term::run(backend, |ctx| AlberoApp::new_with_ctx(ctx, false)) {
                 Ok(Outcome::Completed) => return Ok(()),
                 Ok(Outcome::Unsupported(message)) => {
-                    if !term::is_windows_terminal() && forced_backend {
-                        return Err(message.into());
-                    }
+                    let _ = message;
                 }
                 Err(err) => return Err(err.into()),
             }

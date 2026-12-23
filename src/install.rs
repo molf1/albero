@@ -27,6 +27,9 @@ pub(crate) fn run_cli() -> Option<i32> {
                  albero --sixel         force Sixel inline output\n  \
                  albero --kitty         force Kitty graphics inline output\n  \
                  albero --config <path> use a config file\n  \
+                 albero --raster <png>  save CPU-rasterizer frame as PNG\n  \
+                 albero --zoom <x|max>  zoom for screenshot or raster PNG\n  \
+                 albero --focus <ref>   center screenshot on a branch/tag\n  \
                  albero register        register desktop integration and uninstaller\n  \
                  albero uninstall       remove Albero from this computer\n  \
                  albero --version       print version"

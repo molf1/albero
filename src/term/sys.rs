@@ -1,4 +1,5 @@
 use std::io;
+use std::time::Duration;
 
 #[cfg(windows)]
 mod imp {
@@ -82,12 +83,15 @@ mod imp {
 
     pub fn is_tty() -> bool {
         unsafe {
+            let in_handle = GetStdHandle(STD_INPUT_HANDLE);
             let out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
-            if out_handle.is_null() {
+            if in_handle.is_null() || out_handle.is_null() {
                 return false;
             }
-            let mut mode = 0u32;
-            GetConsoleMode(out_handle, &mut mode) != 0
+            let mut in_mode = 0u32;
+            let mut out_mode = 0u32;
+            GetConsoleMode(in_handle, &mut in_mode) != 0
+                && GetConsoleMode(out_handle, &mut out_mode) != 0
         }
     }
 }
@@ -132,7 +136,7 @@ mod imp {
     }
 
     pub fn is_tty() -> bool {
-        unsafe { libc::isatty(1) == 1 }
+        unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
     }
 }
 
@@ -191,5 +195,63 @@ pub fn read_stdin(buf: &mut [u8]) -> io::Result<usize> {
         let stdin = std::io::stdin();
         let mut lock = stdin.lock();
         lock.read(buf)
+    }
+}
+
+/// Poll stdin for terminal reply bytes without blocking past `timeout`.
+/// Returns `Ok(None)` on timeout and `Ok(Some(0))` on EOF.
+#[cfg(unix)]
+pub fn read_stdin_poll(buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>> {
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    let mut pfd = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+    if ready < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            return Ok(None);
+        }
+        return Err(err);
+    }
+    if ready == 0 || (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) == 0 {
+        return Ok(None);
+    }
+    let n = unsafe { libc::read(0, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(Some(n as usize))
+    }
+}
+
+#[cfg(windows)]
+pub fn read_stdin_poll(buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>> {
+    use std::io::Read;
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        if handle.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "stdin is not a console",
+            ));
+        }
+        let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        match WaitForSingleObject(handle, ms) {
+            WAIT_OBJECT_0 => {
+                let mut lock = io::stdin().lock();
+                match lock.read(buf) {
+                    Ok(n) => Ok(Some(n)),
+                    Err(err) => Err(err),
+                }
+            }
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 }

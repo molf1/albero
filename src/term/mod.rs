@@ -3,7 +3,9 @@ mod raster;
 mod sixel;
 mod sys;
 
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -30,43 +32,84 @@ pub enum Outcome {
 
 const UI_SCALE: f32 = 1.2;
 
-pub fn is_windows_terminal() -> bool {
-    std::env::var_os("WT_SESSION").is_some()
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalCaps {
+    pub kitty: bool,
+    pub sixel: bool,
 }
 
-fn wt_kitty_enabled() -> bool {
-    std::env::var("ALBERO_WT_KITTY")
-        .map(|v| v == "1")
-        .unwrap_or(false)
-}
-
-fn detect_from_values(
-    term: &str,
-    term_program: &str,
-    kitty_window: bool,
-    wt_session: bool,
-    allow_wt_kitty: bool,
+pub fn choose_backend(
+    forced: Option<Backend>,
+    force_window: bool,
+    probe_kitty: impl FnOnce() -> bool,
 ) -> Option<Backend> {
-    // Windows Terminal does not ship Kitty graphics yet (unless a build explicitly
-    // opts in): skip inline backends and fall back to the native window.
-    if wt_session && !allow_wt_kitty {
+    if force_window {
         return None;
     }
-    if kitty_window || term.contains("kitty") || term_program == "kitty" {
-        return Some(Backend::Kitty);
+    if let Some(backend) = forced {
+        return Some(backend);
     }
-    None
+    probe_kitty().then_some(Backend::Kitty)
 }
 
-pub fn detect_from_env() -> Option<Backend> {
-    let lookup = |name: &str| std::env::var(name).unwrap_or_default();
-    detect_from_values(
-        &lookup("TERM").to_ascii_lowercase(),
-        &lookup("TERM_PROGRAM").to_ascii_lowercase(),
-        std::env::var_os("KITTY_WINDOW_ID").is_some(),
-        is_windows_terminal(),
-        wt_kitty_enabled(),
-    )
+const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Queries the terminal itself: Kitty graphics (`a=q`) followed by DA1 (`ESC[c`).
+/// The terminal is put into raw/no-echo mode only for the probe and restored
+/// before returning. A DA1 answer without Kitty OK falls back immediately.
+pub fn probe_capabilities() -> TerminalCaps {
+    if !sys::is_tty() {
+        return TerminalCaps::default();
+    }
+    let Ok(_guard) = sys::RawGuard::enable() else {
+        return TerminalCaps::default();
+    };
+    let mut caps = TerminalCaps::default();
+    {
+        let mut out = io::stdout().lock();
+        if out
+            .write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")
+            .is_err()
+            || out.flush().is_err()
+        {
+            return caps;
+        }
+    }
+    let mut parser = Parser::new();
+    let mut buf = [0u8; 1024];
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let wait = remaining.min(Duration::from_millis(25));
+        match sys::read_stdin_poll(&mut buf, wait) {
+            Ok(Some(0)) | Err(_) => break,
+            Ok(None) => continue,
+            Ok(Some(n)) => parser.feed(&buf[..n]),
+        }
+        let mut got_da1 = false;
+        parser.events.retain(|event| match event {
+            TermEvent::KittyOk => {
+                caps.kitty = true;
+                false
+            }
+            TermEvent::Da1(params) => {
+                got_da1 = true;
+                caps.sixel = da1_has_sixel(params);
+                false
+            }
+            _ => false,
+        });
+        if caps.kitty || got_da1 {
+            break;
+        }
+    }
+    for _ in 0..8 {
+        match sys::read_stdin_poll(&mut buf, Duration::ZERO) {
+            Ok(Some(0)) | Ok(None) | Err(_) => break,
+            Ok(Some(_)) => {}
+        }
+    }
+    caps
 }
 
 #[derive(Debug)]
@@ -428,23 +471,97 @@ fn da1_has_sixel(params: &str) -> bool {
     })
 }
 
+fn save_rgb_png(path: &Path, rgb: &[u8], w: usize, h: usize) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = File::create(path)?;
+    let mut encoder = png::Encoder::new(BufWriter::new(file), w as u32, h as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    writer
+        .write_image_data(rgb)
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    writer
+        .finish()
+        .map_err(|err| io::Error::other(err.to_string()))
+}
+
+/// Renders one window-sized frame through the CPU rasterizer without a
+/// terminal or native window and saves it as PNG. Same 1280×800 viewport and
+/// 1.0 pixel scale as the native window screenshots.
+pub fn render_headless_png(
+    path: &Path,
+    zoom: Option<crate::app::ScreenshotZoom>,
+    focus: Option<String>,
+    debug_positions: bool,
+) -> io::Result<()> {
+    const W: usize = 1280;
+    const H: usize = 800;
+    const SCALE: f32 = 1.0;
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(SCALE);
+    let mut app = crate::app::AlberoApp::new_with_ctx(ctx.clone(), true)
+        .with_debug_positions(debug_positions);
+    let bg = app.background();
+    let mut raster = Rasterizer::new(bg);
+    raster.resize(W, H);
+    let start = Instant::now();
+    let mut zoom_applied = false;
+    let mut focus = focus;
+    let mut loaded_at: Option<Instant> = None;
+    loop {
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for repository history",
+            ));
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(W as f32 / SCALE, H as f32 / SCALE),
+            )),
+            time: Some(start.elapsed().as_secs_f64()),
+            predicted_dt: 1.0 / 60.0,
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
+        raster.apply_textures(&output.textures_delta);
+        output.textures_delta.clear();
+        let primitives = ctx.tessellate(output.shapes, SCALE);
+        raster.render(&primitives, SCALE);
+        if app.headless_ready() {
+            if !zoom_applied {
+                app.headless_apply_view(zoom, focus.take());
+                zoom_applied = true;
+            }
+            let since = *loaded_at.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(1500) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    save_rgb_png(path, &raster.rgb, W, H)
+}
+
 pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
-    mut backend: Backend,
-    probe_kitty: bool,
+    backend: Backend,
     make_app: F,
 ) -> io::Result<Outcome> {
     if !sys::is_tty() {
-        return Ok(Outcome::Unsupported("stdout is not a terminal".to_owned()));
-    }
-    let is_wt = is_windows_terminal();
-    let allow_wt_kitty = wt_kitty_enabled();
-    if backend == Backend::Kitty && is_wt && !allow_wt_kitty {
         return Ok(Outcome::Unsupported(
-            "Windows Terminal does not support Kitty graphics yet; falling back".to_owned(),
+            "stdin/stdout is not a terminal".to_owned(),
         ));
     }
-    let probe_kitty = probe_kitty && !(is_wt && !allow_wt_kitty);
-    let pixel_mouse = backend == Backend::Kitty && !is_wt;
+    let pixel_mouse = backend == Backend::Kitty;
     let session = match Session::enter(backend, pixel_mouse) {
         Ok(session) => session,
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {
@@ -461,69 +578,6 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
 
     let mut parser = Parser::new();
     let mut out = io::stdout().lock();
-
-    if probe_kitty && backend == Backend::Sixel {
-        out.write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")?;
-        out.flush()?;
-        let mut kitty_ok = false;
-        let deadline = Instant::now() + Duration::from_millis(120);
-        while Instant::now() < deadline {
-            drain_rx(&rx, &mut parser);
-            let mut index = 0;
-            while index < parser.events.len() {
-                match parser.events[index] {
-                    TermEvent::KittyOk => {
-                        kitty_ok = true;
-                        parser.events.remove(index);
-                        break;
-                    }
-                    _ => index += 1,
-                }
-            }
-            if kitty_ok {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        if kitty_ok {
-            backend = Backend::Kitty;
-            parser.events.clear();
-        }
-    }
-
-    if backend == Backend::Sixel {
-        out.write_all(b"\x1b[c")?;
-        out.flush()?;
-        let mut supported = false;
-        let mut da1: Option<String> = None;
-        let deadline = Instant::now() + Duration::from_millis(700);
-        while Instant::now() < deadline {
-            drain_rx(&rx, &mut parser);
-            while let Some(ev) = parser.events.first() {
-                if let TermEvent::Da1(_) = ev {
-                    break;
-                }
-                parser.events.remove(0);
-            }
-            if let Some(TermEvent::Da1(params)) = parser.events.first() {
-                supported = da1_has_sixel(params);
-                da1 = Some(params.clone());
-                parser.events.remove(0);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        if !supported {
-            let detail = match da1 {
-                Some(params) => format!("terminal does not report Sixel support (DA1: {params})"),
-                None => "terminal did not answer the Sixel capability probe".to_owned(),
-            };
-            drop(out);
-            drop(session);
-            return Ok(Outcome::Unsupported(detail));
-        }
-        parser.events.clear();
-    }
 
     out.write_all(b"\x1b[16t\x1b[14t")?;
     out.flush()?;
@@ -550,7 +604,7 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     }
     let (cols, rows) = sys::size_cells().unwrap_or((110, 32));
     let mut metrics = Metrics::new(cols, rows, cell_reply, area_reply);
-    metrics.pixel_mouse = backend == Backend::Kitty && !is_wt;
+    metrics.pixel_mouse = backend == Backend::Kitty;
     if metrics.content_w < 64 || metrics.content_h < 64 {
         metrics = Metrics::new(cols, rows, Some((9, 18)), None);
     }
@@ -975,23 +1029,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_terminal_falls_back_to_native_window() {
+    fn choose_backend_covers_window_forced_and_probe_branches() {
+        let mut probed = false;
         assert_eq!(
-            detect_from_values("xterm-256color", "Windows_Terminal", false, true, false),
+            choose_backend(None, true, || {
+                probed = true;
+                true
+            }),
             None
         );
+        assert!(!probed);
         assert_eq!(
-            detect_from_values("xterm-kitty", "kitty", true, true, false),
-            None
-        );
-        assert_eq!(
-            detect_from_values("xterm-kitty", "", true, false, false),
+            choose_backend(Some(Backend::Kitty), false, || panic!(
+                "forced backend must not probe"
+            )),
             Some(Backend::Kitty)
         );
         assert_eq!(
-            detect_from_values("xterm-256color", "", false, false, false),
-            None
+            choose_backend(Some(Backend::Sixel), false, || panic!(
+                "forced backend must not probe"
+            )),
+            Some(Backend::Sixel)
         );
+        assert_eq!(choose_backend(None, false, || true), Some(Backend::Kitty));
+        assert_eq!(choose_backend(None, false, || false), None);
     }
 
     #[test]
@@ -1011,5 +1072,15 @@ mod tests {
         let mut parser = Parser::new();
         parser.feed(b"\x1b_Gi=31;ENOENT:unknown\x1b\\");
         assert!(parser.events.is_empty());
+    }
+
+    #[test]
+    fn parser_detects_sixel_da1_reply() {
+        let mut parser = Parser::new();
+        parser.feed(b"\x1b[?62;4;6c");
+        assert!(parser.events.iter().any(|event| matches!(
+            event,
+            TermEvent::Da1(params) if da1_has_sixel(params)
+        )));
     }
 }

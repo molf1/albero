@@ -179,7 +179,7 @@ Config mistakes show a clear line-numbered banner.
 <sub>
 Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
 Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
-Rendering: terminal glyphs · Kitty graphics / OpenGL window fallback (Windows Terminal falls back to the window)<br>
+Rendering: terminal glyphs · Kitty graphics via terminal capability probe (200 ms) / OpenGL native window fallback · Sixel only with <code>--sixel</code><br>
 Stack: Rust 1.95+ · eframe/glow · gix
 </sub>
 
@@ -199,7 +199,10 @@ Stack: Rust 1.95+ · eframe/glow · gix
 <br>
 
 <sub>
-Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code> · <code>--config &lt;path&gt;</code>.<br>
+Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code> · <code>--config &lt;path&gt;</code> · <code>--zoom &lt;factor|max&gt;</code> · <code>--focus &lt;branch&gt;</code> · <code>--raster &lt;png&gt;</code>.<br>
+Terminal backend is chosen by querying the terminal (Kitty <code>a=q</code> + DA1, max 200 ms), not by terminal name; unsupported terminals, pipes and redirected output fall back to the native window cleanly. Sixel is enabled only by <code>--sixel</code>.<br>
+<code>--raster &lt;png&gt;</code> saves a 1280×800 CPU-rasterizer frame with no terminal or window (use <code>--zoom</code>/<code>--focus</code> as with screenshots).<br>
+Verified manually on Windows 11 native window, pipes/redirection, and the CPU rasterizer PNG. Kitty/Ghostty were not installed in the test environment (WSL Ubuntu present without either), so inline Kitty rendering was not manually verified; see <code>docs/terminal-check.md</code> for the manual checklist.<br>
 Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
 Needs Rust 1.95+, Git CLI for tests, and Kitty or an OpenGL desktop.
 </sub>
