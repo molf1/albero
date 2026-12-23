@@ -11,7 +11,7 @@ pub use ui::{Kind, build_bonsai};
 
 use std::io;
 
-use app::AlberoApp;
+use app::{AlberoApp, ScreenshotZoom};
 use eframe::egui;
 use term::{Backend, Outcome};
 
@@ -30,6 +30,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let mut force_backend: Option<Backend> = None;
     let mut config_path: Option<std::path::PathBuf> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
+    let mut zoom: Option<ScreenshotZoom> = None;
     let mut debug_positions = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -47,12 +48,19 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     screenshot = Some(path.into());
                 }
             }
+            "--zoom" => {
+                if let Some(value) = args.next() {
+                    zoom = parse_screenshot_zoom(&value);
+                }
+            }
             "--debug-positions" => debug_positions = true,
             _ => {
                 if let Some(path) = arg.strip_prefix("--config=") {
                     config_path = Some(path.into());
                 } else if let Some(path) = arg.strip_prefix("--screenshot=") {
                     screenshot = Some(path.into());
+                } else if let Some(value) = arg.strip_prefix("--zoom=") {
+                    zoom = parse_screenshot_zoom(value);
                 }
             }
         }
@@ -81,13 +89,29 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    run_window(screenshot, debug_positions).map_err(|err| io::Error::other(err.to_string()).into())
+    run_window(screenshot, debug_positions, zoom)
+        .map_err(|err| io::Error::other(err.to_string()).into())
 }
 
 const ICON_SIZE: u32 = 256;
 const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 
-fn run_window(screenshot: Option<std::path::PathBuf>, debug_positions: bool) -> eframe::Result {
+fn parse_screenshot_zoom(value: &str) -> Option<ScreenshotZoom> {
+    if value == "max" {
+        return Some(ScreenshotZoom::Max);
+    }
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|factor| factor.is_finite() && *factor > 0.0)
+        .map(ScreenshotZoom::Factor)
+}
+
+fn run_window(
+    screenshot: Option<std::path::PathBuf>,
+    debug_positions: bool,
+    zoom: Option<ScreenshotZoom>,
+) -> eframe::Result {
     let cfg = config::config();
     let (width, height) = if screenshot.is_some() {
         (1280.0, 800.0)
@@ -117,7 +141,7 @@ fn run_window(screenshot: Option<std::path::PathBuf>, debug_positions: bool) -> 
         Box::new(move |cc| {
             let app = AlberoApp::new(cc);
             let app = match screenshot {
-                Some(path) => app.with_screenshot(path),
+                Some(path) => app.with_screenshot(path, zoom),
                 None => app,
             };
             Ok(Box::new(app.with_debug_positions(debug_positions)))

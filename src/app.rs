@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::git::Head;
 use crate::history_state::{HistoryState, LoadingState, WorkerRequest, WorkerResponse};
 use crate::loader::HistoryLoader;
 use crate::ui::{self, UiAction};
@@ -20,8 +21,16 @@ pub struct AlberoApp {
     debug_positions: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ScreenshotZoom {
+    Factor(f32),
+    Max,
+}
+
 struct ScreenshotState {
     path: PathBuf,
+    zoom: Option<ScreenshotZoom>,
+    zoom_applied: bool,
     loaded_at: Option<Instant>,
     requested: bool,
 }
@@ -81,9 +90,11 @@ impl AlberoApp {
         }
     }
 
-    pub fn with_screenshot(mut self, path: PathBuf) -> Self {
+    pub fn with_screenshot(mut self, path: PathBuf, zoom: Option<ScreenshotZoom>) -> Self {
         self.screenshot = Some(ScreenshotState {
             path,
+            zoom,
+            zoom_applied: false,
             loaded_at: None,
             requested: false,
         });
@@ -125,7 +136,7 @@ impl AlberoApp {
     }
 
     fn maybe_capture_screenshot(&mut self) {
-        let Some(shot) = self.screenshot.as_mut() else {
+        let Some(shot) = self.screenshot.as_ref() else {
             return;
         };
         if shot.requested {
@@ -137,6 +148,44 @@ impl AlberoApp {
             && !self.state.is_changes_loading()
             && !self.state.is_diff_loading();
         if !loaded {
+            return;
+        }
+        if !shot.zoom_applied {
+            let zoom = shot.zoom;
+            if let Some(zoom) = zoom {
+                let head_id = self.state.repository().and_then(|repo| match &repo.head {
+                    Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit.clone()),
+                    Head::Unborn { .. } => None,
+                });
+                let head_pos = head_id.and_then(|id| {
+                    self.cache
+                        .layout
+                        .as_ref()
+                        .and_then(|layout| layout.node(&id))
+                        .map(|node| node.position)
+                });
+                if let Some(head) = head_pos {
+                    match zoom {
+                        ScreenshotZoom::Factor(factor) => {
+                            self.cache
+                                .canvas
+                                .apply_screenshot_zoom(head, Some(factor), false)
+                        }
+                        ScreenshotZoom::Max => {
+                            self.cache.canvas.apply_screenshot_zoom(head, None, true)
+                        }
+                    }
+                    self.ctx.request_repaint();
+                }
+            }
+            if let Some(shot) = self.screenshot.as_mut() {
+                shot.zoom_applied = true;
+            }
+        }
+        let Some(shot) = self.screenshot.as_mut() else {
+            return;
+        };
+        if shot.requested {
             return;
         }
         let since = *shot.loaded_at.get_or_insert_with(Instant::now);

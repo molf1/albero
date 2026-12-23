@@ -2,10 +2,10 @@ use eframe::egui::{Pos2, Rect, Vec2};
 
 use super::tree_layout::{NODE_RADIUS, TreeBounds, TreeLayout, TreeLayoutNode, TreePoint};
 
-pub(crate) const MIN_ZOOM: f32 = 0.06;
-pub(crate) const MAX_ZOOM: f32 = 3.0;
 const DEFAULT_FOCUS_ZOOM: f32 = 0.9;
 const FIT_PADDING: f32 = 56.0;
+pub(crate) const MIN_NEIGHBOR_PX: f32 = 24.0;
+const FALLBACK_MAX_ZOOM_FACTOR: f32 = 8.0;
 const HIT_RADIUS_SCREEN: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,10 +25,12 @@ impl Default for CanvasCamera {
 
 impl CanvasCamera {
     pub(crate) fn new(center: TreePoint, zoom: f32) -> Self {
-        Self {
-            center,
-            zoom: zoom.clamp(MIN_ZOOM, MAX_ZOOM),
-        }
+        let zoom = if zoom.is_finite() && zoom > 0.0 {
+            zoom
+        } else {
+            1.0
+        };
+        Self { center, zoom }
     }
 
     pub(crate) fn world_to_screen(&self, world: TreePoint, viewport: Rect) -> Pos2 {
@@ -56,6 +58,72 @@ impl CanvasCamera {
     }
 }
 
+pub(crate) fn median_neighbor_distance(points: &[TreePoint]) -> Option<f32> {
+    let n = points.len();
+    if n < 2 {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in points {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    let diag = ((max_x - min_x).powi(2) + (max_y - min_y).powi(2)).sqrt();
+    let cell = (diag / (n as f32).sqrt()).max(0.25);
+    let mut buckets: std::collections::HashMap<(i32, i32), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, p) in points.iter().enumerate() {
+        buckets
+            .entry(((p.x / cell).floor() as i32, (p.y / cell).floor() as i32))
+            .or_default()
+            .push(i);
+    }
+    let mut nearest = Vec::with_capacity(n);
+    for (i, p) in points.iter().enumerate() {
+        let cx = (p.x / cell).floor() as i32;
+        let cy = (p.y / cell).floor() as i32;
+        let mut best = f32::INFINITY;
+        let max_ring = ((diag / cell).ceil() as i32).max(1) + 1;
+        for ring in 0..=max_ring {
+            if best.is_finite() && (ring as f32) * cell > best {
+                break;
+            }
+            for dx in -ring..=ring {
+                for dy in -ring..=ring {
+                    if ring > 0 && dx.abs() != ring && dy.abs() != ring {
+                        continue;
+                    }
+                    if let Some(v) = buckets.get(&(cx + dx, cy + dy)) {
+                        for &j in v {
+                            if j == i {
+                                continue;
+                            }
+                            let d = (p.x - points[j].x).powi(2) + (p.y - points[j].y).powi(2);
+                            if d < best {
+                                best = d;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        nearest.push(best.sqrt());
+    }
+    nearest.sort_by(f32::total_cmp);
+    let mid = n / 2;
+    let median = if n.is_multiple_of(2) {
+        (nearest[mid - 1] + nearest[mid]) * 0.5
+    } else {
+        nearest[mid]
+    };
+    Some(median)
+}
+
 pub(crate) const GROUND_SCREEN_FRACTION: f32 = 0.76;
 
 pub(crate) fn initial_camera(
@@ -69,12 +137,11 @@ pub(crate) fn initial_camera(
     let height_zoom = viewport.height() * target_fraction / bounds.height().max(1.0);
     let width_zoom = (viewport.width() - FIT_PADDING * 2.0).max(1.0) / bounds.width().max(1.0);
     let zoom = height_zoom.min(width_zoom);
-    if !zoom.is_finite() || zoom < MIN_ZOOM {
-        return selected
-            .map(|point| CanvasCamera::new(point, DEFAULT_FOCUS_ZOOM))
-            .unwrap_or_else(|| CanvasCamera::new(bounds.center(), MIN_ZOOM));
-    }
-    let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    let zoom = if zoom.is_finite() && zoom > 1e-6 {
+        zoom
+    } else {
+        selected.map(|_| DEFAULT_FOCUS_ZOOM).unwrap_or(1.0)
+    };
     let ground_y = viewport.top() + viewport.height() * GROUND_SCREEN_FRACTION;
     let center_y = (viewport.center().y - ground_y) / zoom;
     CanvasCamera::new(
@@ -86,6 +153,21 @@ pub(crate) fn initial_camera(
     )
 }
 
+pub(crate) fn zoom_limits(
+    bounds: &TreeBounds,
+    viewport: Rect,
+    maturity: f32,
+    median_neighbor: Option<f32>,
+) -> (CanvasCamera, f32, f32) {
+    let initial = initial_camera(bounds, viewport, None, maturity);
+    let min_zoom = initial.zoom * 0.5;
+    let max_zoom = match median_neighbor {
+        Some(d) if d.is_finite() && d > 1e-5 => (MIN_NEIGHBOR_PX / d).max(initial.zoom),
+        _ => initial.zoom * FALLBACK_MAX_ZOOM_FACTOR,
+    };
+    (initial, min_zoom, max_zoom.max(min_zoom))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CameraAnimation {
     from: CanvasCamera,
@@ -94,7 +176,7 @@ struct CameraAnimation {
     duration: f32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct CanvasState {
     pub camera: CanvasCamera,
     animation: Option<CameraAnimation>,
@@ -103,33 +185,131 @@ pub(crate) struct CanvasState {
     pan_velocity: Vec2,
     initialized_generation: Option<u64>,
     initialized_commits: usize,
+    bounds: Option<TreeBounds>,
+    maturity: f32,
+    median_neighbor: Option<f32>,
+    initial_camera: CanvasCamera,
+    min_zoom: f32,
+    max_zoom: f32,
+    last_viewport: Option<Rect>,
+    user_adjusted: bool,
+}
+
+impl Default for CanvasState {
+    fn default() -> Self {
+        Self {
+            camera: CanvasCamera::default(),
+            animation: None,
+            zoom_goal: None,
+            pan_target: None,
+            pan_velocity: Vec2::ZERO,
+            initialized_generation: None,
+            initialized_commits: 0,
+            bounds: None,
+            maturity: 0.0,
+            median_neighbor: None,
+            initial_camera: CanvasCamera::default(),
+            min_zoom: 1e-4,
+            max_zoom: 1e6,
+            last_viewport: None,
+            user_adjusted: false,
+        }
+    }
 }
 
 impl CanvasState {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure_initialized(
         &mut self,
         generation: u64,
         commits: usize,
         bounds: &TreeBounds,
         viewport: Rect,
-        selected: Option<TreePoint>,
+        _selected: Option<TreePoint>,
         maturity: f32,
+        median_neighbor: Option<f32>,
     ) {
-        if self.initialized_generation != Some(generation) || self.initialized_commits != commits {
-            self.camera = initial_camera(bounds, viewport, selected, maturity);
+        let layout_changed = self.initialized_generation != Some(generation)
+            || self.initialized_commits != commits
+            || self.bounds != Some(*bounds)
+            || (self.maturity - maturity).abs() > 1e-6
+            || self.median_neighbor != median_neighbor;
+        let viewport_changed = self.last_viewport != Some(viewport);
+        if !layout_changed && !viewport_changed {
+            return;
+        }
+        let (initial, min_zoom, max_zoom) =
+            zoom_limits(bounds, viewport, maturity, median_neighbor);
+        self.bounds = Some(*bounds);
+        self.maturity = maturity;
+        self.median_neighbor = median_neighbor;
+        self.initial_camera = initial;
+        self.min_zoom = min_zoom;
+        self.max_zoom = max_zoom;
+        self.last_viewport = Some(viewport);
+        self.initialized_generation = Some(generation);
+        self.initialized_commits = commits;
+        if !self.user_adjusted {
+            self.camera = initial;
             self.animation = None;
             self.zoom_goal = None;
             self.pan_target = None;
             self.pan_velocity = Vec2::ZERO;
-            self.initialized_generation = Some(generation);
-            self.initialized_commits = commits;
+        } else {
+            self.camera.zoom = self.camera.zoom.clamp(self.min_zoom, self.max_zoom);
         }
+    }
+
+    pub(crate) fn reset_to_initial(&mut self, viewport: Rect) {
+        if let Some(bounds) = self.bounds {
+            let (initial, min_zoom, max_zoom) =
+                zoom_limits(&bounds, viewport, self.maturity, self.median_neighbor);
+            self.initial_camera = initial;
+            self.min_zoom = min_zoom;
+            self.max_zoom = max_zoom;
+            self.last_viewport = Some(viewport);
+            self.camera = initial;
+        } else {
+            self.camera = self.initial_camera;
+        }
+        self.animation = None;
+        self.zoom_goal = None;
+        self.pan_target = None;
+        self.pan_velocity = Vec2::ZERO;
+        self.user_adjusted = false;
+    }
+
+    pub(crate) fn apply_screenshot_zoom(
+        &mut self,
+        head: TreePoint,
+        factor: Option<f32>,
+        use_max: bool,
+    ) {
+        let target = if use_max {
+            self.max_zoom
+        } else {
+            self.initial_camera.zoom * factor.unwrap_or(1.0)
+        };
+        let zoom = target.clamp(self.min_zoom, self.max_zoom);
+        self.camera = CanvasCamera::new(head, zoom);
+        self.animation = None;
+        self.zoom_goal = None;
+        self.pan_target = None;
+        self.pan_velocity = Vec2::ZERO;
+        self.user_adjusted = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_range(&self) -> (f32, f32) {
+        (self.min_zoom, self.max_zoom)
     }
 
     pub(crate) fn focus_on(&mut self, world: TreePoint, zoom: f32, duration: f32) {
         self.zoom_goal = None;
         self.pan_target = None;
         self.pan_velocity = Vec2::ZERO;
+        self.user_adjusted = true;
+        let zoom = zoom.clamp(self.min_zoom, self.max_zoom);
         let target = CanvasCamera::new(world, zoom);
         if duration <= 0.0
             || ((target.center.x - self.camera.center.x).abs() < 0.1
@@ -240,6 +420,7 @@ impl CanvasState {
         self.animation = None;
         self.zoom_goal = None;
         self.pan_velocity = Vec2::ZERO;
+        self.user_adjusted = true;
         let target = self.pan_target.unwrap_or(self.camera.center);
         self.pan_target = Some(TreePoint {
             x: target.x - delta.x / self.camera.zoom,
@@ -254,11 +435,12 @@ impl CanvasState {
         self.animation = None;
         self.pan_target = None;
         self.pan_velocity = Vec2::ZERO;
+        self.user_adjusted = true;
         let base = self
             .zoom_goal
             .map(|goal| goal.0)
             .unwrap_or(self.camera.zoom);
-        let target = (base * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let target = (base * factor).clamp(self.min_zoom, self.max_zoom);
         self.zoom_goal = Some((target, anchor, viewport));
     }
 }
@@ -328,8 +510,9 @@ mod tests {
         };
         let selected = TreePoint { x: 0.0, y: 0.0 };
         let focused = initial_camera(&huge, viewport, Some(selected), 1.0);
-        assert_eq!(focused.zoom, DEFAULT_FOCUS_ZOOM.clamp(MIN_ZOOM, MAX_ZOOM));
-        assert_eq!(focused.center, selected);
+        assert!(focused.zoom > 0.0 && focused.zoom.is_finite());
+        assert!(focused.zoom < 0.01);
+        assert_eq!(focused.center.x, 0.0);
     }
 
     #[test]
@@ -399,6 +582,94 @@ mod tests {
                 Pos2::new(viewport.right() - 10.0, viewport.bottom() - 10.0),
             )
             .is_none()
+        );
+    }
+    #[test]
+    fn zoom_limits_follow_start_and_neighbor_spacing() {
+        let viewport = viewport();
+        let bounds = TreeBounds {
+            min_x: -100.0,
+            min_y: -500.0,
+            max_x: 100.0,
+            max_y: 80.0,
+        };
+        let (sprout, sprout_min, sprout_max) = zoom_limits(&bounds, viewport, 0.0, Some(2.0));
+        let (adult, adult_min, adult_max) = zoom_limits(&bounds, viewport, 1.0, Some(2.0));
+        assert!((sprout_min - sprout.zoom * 0.5).abs() < 1e-6);
+        assert!((adult_min - adult.zoom * 0.5).abs() < 1e-6);
+        assert!((sprout_max - 12.0).abs() < 1e-6);
+        assert!((adult_max - 12.0).abs() < 1e-6);
+        let (_, _, fallback_max) = zoom_limits(&bounds, viewport, 1.0, None);
+        assert!((fallback_max - adult.zoom * FALLBACK_MAX_ZOOM_FACTOR).abs() < 1e-5);
+
+        let mut state = CanvasState::default();
+        state.ensure_initialized(1, 10, &bounds, viewport, None, 1.0, Some(2.0));
+        let (min_zoom, max_zoom) = state.zoom_range();
+        assert!((min_zoom - adult.zoom * 0.5).abs() < 1e-6);
+        assert!((max_zoom - 12.0).abs() < 1e-6);
+        let anchor = Pos2::new(450.0, 280.0);
+        state.smooth_zoom_around(anchor, viewport, 1000.0);
+        for _ in 0..200 {
+            state.advance(0.05);
+        }
+        assert!((state.camera.zoom - max_zoom).abs() < 1e-3);
+        state.smooth_zoom_around(anchor, viewport, 0.0001);
+        for _ in 0..200 {
+            state.advance(0.05);
+        }
+        assert!((state.camera.zoom - min_zoom).abs() < 1e-3);
+    }
+
+    #[test]
+    fn resize_and_reload_keep_initial_frame_until_user_zooms() {
+        let viewport = viewport();
+        let bounds = TreeBounds {
+            min_x: -100.0,
+            min_y: -500.0,
+            max_x: 100.0,
+            max_y: 80.0,
+        };
+        let mut state = CanvasState::default();
+        state.ensure_initialized(1, 10, &bounds, viewport, None, 1.0, Some(2.0));
+        let initial = initial_camera(&bounds, viewport, None, 1.0);
+        assert_eq!(state.camera, initial);
+
+        let resized = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 700.0));
+        state.ensure_initialized(1, 10, &bounds, resized, None, 1.0, Some(2.0));
+        assert_eq!(state.camera, initial_camera(&bounds, resized, None, 1.0));
+
+        let reloaded_bounds = TreeBounds {
+            min_x: -120.0,
+            min_y: -560.0,
+            max_x: 120.0,
+            max_y: 90.0,
+        };
+        state.ensure_initialized(2, 11, &reloaded_bounds, resized, None, 1.0, Some(2.0));
+        assert_eq!(
+            state.camera,
+            initial_camera(&reloaded_bounds, resized, None, 1.0)
+        );
+
+        let anchor = Pos2::new(550.0, 350.0);
+        state.smooth_zoom_around(anchor, resized, 2.0);
+        for _ in 0..100 {
+            state.advance(0.05);
+        }
+        let zoomed = state.camera;
+        assert!(zoomed.zoom > initial.zoom);
+        state.ensure_initialized(2, 11, &reloaded_bounds, viewport, None, 1.0, Some(2.0));
+        assert_eq!(state.camera.center, zoomed.center);
+        assert!((state.camera.zoom - zoomed.zoom).abs() < 1e-5);
+
+        state.reset_to_initial(viewport);
+        assert_eq!(
+            state.camera,
+            initial_camera(&reloaded_bounds, viewport, None, 1.0)
+        );
+        state.ensure_initialized(2, 11, &reloaded_bounds, resized, None, 1.0, Some(2.0));
+        assert_eq!(
+            state.camera,
+            initial_camera(&reloaded_bounds, resized, None, 1.0)
         );
     }
 }

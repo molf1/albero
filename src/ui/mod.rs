@@ -83,7 +83,8 @@ pub(crate) enum UiAction {
 #[derive(Default)]
 pub(crate) struct HistoryCache {
     layout_key: Option<(u64, usize, usize)>,
-    layout: Option<TreeLayout>,
+    pub(crate) layout: Option<TreeLayout>,
+    median_neighbor: Option<f32>,
     inspector_revealed: bool,
     pending_clear_selection: bool,
     revealed_generation: Option<u64>,
@@ -91,7 +92,7 @@ pub(crate) struct HistoryCache {
     banner_notice: Option<String>,
     inspector_motion: InspectorMotion,
     diff_motion: InspectorMotion,
-    canvas: CanvasState,
+    pub(crate) canvas: CanvasState,
     #[cfg(test)]
     pub(crate) layout_builds: u64,
 }
@@ -104,6 +105,10 @@ impl HistoryCache {
                 let history = state.history()?;
                 let repository = state.repository()?;
                 Some(TreeLayout::build_from_repository(repository, history))
+            });
+            self.median_neighbor = layout.as_ref().and_then(|layout| {
+                let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
+                canvas::median_neighbor_distance(&points)
             });
             self.layout = layout;
             self.layout_key = self.layout.as_ref().map(|_| key);
@@ -392,7 +397,17 @@ fn canvas_screen(
         viewport,
         selected_position,
         crate::ui::bonsai::scale::tree_maturity(state.commit_count()),
+        cache.median_neighbor,
     );
+    if ui.input(|input| {
+        input.key_pressed(egui::Key::Home)
+            || (!input.modifiers.ctrl
+                && !input.modifiers.command
+                && input.key_pressed(egui::Key::R))
+    }) {
+        cache.canvas.reset_to_initial(viewport);
+        ctx.request_repaint();
+    }
     let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.1);
     if cache.canvas.advance(dt) {
         ctx.request_repaint();
@@ -2068,6 +2083,7 @@ mod tests {
             viewport(),
             None,
             1.0,
+            None,
         );
         assert_eq!(cache.layout_builds, 1);
         assert_eq!(state.selected_commit_id(), Some(m.as_str()));
