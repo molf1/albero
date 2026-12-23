@@ -1101,7 +1101,9 @@ fn status_hud_overlay(
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if state.loading() == LoadingState::Initial {
+                        let loading_initial = state.loading() == LoadingState::Initial;
+                        let has_error = state.error().is_some();
+                        if loading_initial {
                             ui.add(egui::Spinner::new().size(10.0).color(muted()));
                             ui.label(
                                 RichText::new(format!(
@@ -1112,7 +1114,7 @@ fn status_hud_overlay(
                                 .size(10.0)
                                 .color(secondary()),
                             );
-                        } else if state.error().is_some() {
+                        } else if has_error {
                             ui.label(
                                 RichText::new("history paused")
                                     .monospace()
@@ -1121,19 +1123,21 @@ fn status_hud_overlay(
                             );
                         } else {
                             ui.label(
-                                RichText::new("history loaded")
+                                RichText::new(format!("zoom {:.0}%", zoom * 100.0))
                                     .monospace()
                                     .size(10.0)
                                     .color(muted()),
                             );
                         }
-                        ui.label(RichText::new("·").monospace().size(10.0).color(muted()));
-                        ui.label(
-                            RichText::new(format!("{:.0}%", zoom * 100.0))
-                                .monospace()
-                                .size(10.0)
-                                .color(muted()),
-                        );
+                        if loading_initial || has_error {
+                            ui.label(RichText::new("·").monospace().size(10.0).color(muted()));
+                            ui.label(
+                                RichText::new(format!("{:.0}%", zoom * 100.0))
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(muted()),
+                            );
+                        }
                     });
                 });
         });
