@@ -1,4 +1,4 @@
-use super::super::geom::{GP, gnarl_path, hash_u, sample_path};
+use super::super::geom::{GP, gnarl_path, hash_key, sample_path};
 use super::chains::Chain;
 use super::ribbons::ribbon;
 use super::{Leaf, Pad, WoodRibbon, WoodRole};
@@ -20,6 +20,7 @@ pub(super) fn build_foliage(
     pad_radius: f32,
     small: f32,
 ) -> (Vec<Pad>, Vec<Leaf>, Vec<WoodRibbon>) {
+    let trunk_key = chains.first().map(|c| c.key).unwrap_or(0);
     let mut pads: Vec<Pad> = Vec::new();
     let mut leaves: Vec<Leaf> = Vec::new();
     let mut foliage_ribbons: Vec<WoodRibbon> = Vec::new();
@@ -57,17 +58,17 @@ pub(super) fn build_foliage(
         };
         let t = (0.18
             + 0.72 * (j as f32 + 1.0) / (trunk_pad_count as f32 + 1.0)
-            + (hash_u(seed, 8150 + j as u64) - 0.5) * 0.035)
+            + (hash_key(seed, trunk_key, 8150 + j as u64) - 0.5) * 0.035)
             .clamp(0.12, 0.92);
         let anchor = trunk(t);
         let side = if j % 2 == 0 { 1.0 } else { -1.0 };
-        let h = hash_u(seed, 8100 + j as u64);
+        let h = hash_key(seed, trunk_key, 8100 + j as u64);
         let taper = (1.05 - 0.50 * jf.powf(1.5)).clamp(0.52, 1.05);
         let size =
             (0.56 + 0.16 * h) * pad_scale * 0.90 * taper * (1.0 + 0.15 * old_t) * decor_scale;
         let rx = 104.0 * size;
         let ry = 70.0 * size;
-        let gap = (48.0 + 42.0 * hash_u(seed, 8200 + j as u64))
+        let gap = (48.0 + 42.0 * hash_key(seed, trunk_key, 8200 + j as u64))
             * (1.0 + 0.35 * old_t)
             * pad_scale.max(0.65)
             * decor_scale;
@@ -80,7 +81,7 @@ pub(super) fn build_foliage(
             p2,
             center + GP::new(-side * 5.0, 3.0),
             18,
-            seed ^ 0x8100 ^ j as u64,
+            seed ^ trunk_key.rotate_left(17) ^ 0x8100 ^ j as u64,
             2.0,
         );
         let bw = (trunk_w0 * (0.10 + 0.04 * old_t)).clamp(0.9, 10.0) * decor_scale;
@@ -113,9 +114,9 @@ pub(super) fn build_foliage(
                 j as f32 / (limb_count - 1) as f32
             };
             let side = if j % 2 == 0 { 1.0 } else { -1.0 };
-            let h1 = hash_u(seed, 8500 + j as u64);
-            let h2 = hash_u(seed, 8510 + j as u64);
-            let h3 = hash_u(seed, 8520 + j as u64);
+            let h1 = hash_key(seed, trunk_key, 8500 + j as u64);
+            let h2 = hash_key(seed, trunk_key, 8510 + j as u64);
+            let h3 = hash_key(seed, trunk_key, 8520 + j as u64);
             let t = (0.24 + 0.64 * (j as f32 + 0.5) / limb_count as f32 + (h1 - 0.5) * 0.04)
                 .clamp(0.18, 0.92);
             let anchor = trunk(t);
@@ -130,7 +131,7 @@ pub(super) fn build_foliage(
                 p2,
                 tip,
                 20,
-                seed ^ 0x8500 ^ j as u64,
+                seed ^ trunk_key.rotate_left(17) ^ 0x8500 ^ j as u64,
                 (trunk_w0 * 0.024).clamp(1.0, 7.0),
             );
             let w0 = (trunk_w0 * (0.24 - 0.13 * jf)).max(2.4) * decor_scale;
@@ -144,7 +145,7 @@ pub(super) fn build_foliage(
             let pad_ry = pad_rx * 0.54;
             let weight_base = ((commits as f32) * (0.22 - 0.08 * jf) + 2.0).max(2.0) * decor_scale;
             let sub = if j + 2 < limb_count {
-                let hs = hash_u(seed, 8600 + j as u64);
+                let hs = hash_key(seed, trunk_key, 8600 + j as u64);
                 let start = sample_path(&path, 0.44 + 0.14 * hs);
                 let sub_tip = start
                     + GP::new(
@@ -161,7 +162,7 @@ pub(super) fn build_foliage(
                     s2,
                     sub_tip,
                     12,
-                    seed ^ 0x8600 ^ j as u64,
+                    seed ^ trunk_key.rotate_left(17) ^ 0x8600 ^ j as u64,
                     (trunk_w0 * 0.012).clamp(0.8, 3.0),
                 );
                 Some((sub_tip, spath, w0))

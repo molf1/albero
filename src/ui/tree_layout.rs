@@ -263,8 +263,28 @@ impl TreeLayout {
             .collect();
         let head_index = id_to_index.get(head_id).copied().unwrap_or(0);
         let shape_seed = crate::config::config().shape_seed;
-        let seed = (stable_hash(head_id) ^ (n as u64).wrapping_mul(0x9E37_79B9))
-            ^ shape_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let root_idx = parents
+            .iter()
+            .enumerate()
+            .filter(|(_, ps)| ps.is_empty())
+            .min_by(|(a, _), (b, _)| {
+                history.commits[*a]
+                    .time
+                    .cmp(&history.commits[*b].time)
+                    .then_with(|| ids[*a].cmp(&ids[*b]))
+            })
+            .map(|(i, _)| i)
+            .or_else(|| {
+                (0..n).min_by(|&a, &b| {
+                    history.commits[a]
+                        .time
+                        .cmp(&history.commits[b].time)
+                        .then_with(|| ids[a].cmp(&ids[b]))
+                })
+            })
+            .unwrap_or(0);
+        let root_id = ids.get(root_idx).map(String::as_str).unwrap_or("");
+        let seed = stable_hash(root_id) ^ shape_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut branch_names: Vec<String> = Vec::new();
         let mut branch_tips: Vec<usize> = Vec::new();
         let (first_name, first_tip) = match branches.first() {
@@ -282,13 +302,15 @@ impl TreeLayout {
                 branch_tips.push(tip);
             }
         }
-        let scene = crate::ui::bonsai::layout::build_bonsai(
+        let keys: Vec<u64> = ids.iter().map(|id| stable_hash(id)).collect();
+        let scene = crate::ui::bonsai::layout::build_bonsai_with_keys(
             seed,
             head_index,
             &parents,
             &kinds,
             branch_names,
             branch_tips,
+            &keys,
         );
         let all_positions = crate::ui::bonsai::layout::place_all::place_all(history, &scene, seed);
         let tp = |p: crate::ui::bonsai::geom::GP| TreePoint { x: p.x, y: p.y };

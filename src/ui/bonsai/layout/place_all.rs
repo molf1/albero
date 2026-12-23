@@ -1,7 +1,11 @@
 use crate::git::FullHistory;
 
-use super::super::geom::{GP, hash_u};
+use super::super::geom::{GP, hash_key};
 use super::Scene;
+
+#[cfg(test)]
+#[path = "../../../../tests/fixtures.rs"]
+mod fixtures;
 use super::chains;
 
 fn path_lengths(path: &[GP]) -> (Vec<f32>, f32) {
@@ -186,14 +190,22 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
         }
     }
 
+    let chain_key = |ch: &chains::Chain| -> u64 {
+        ch.nodes
+            .first()
+            .and_then(|&n| skeleton.dag.commits.get(n))
+            .map(|c| c.key)
+            .unwrap_or(0)
+    };
     let mut order: Vec<usize> = (0..full_chains.len()).collect();
-    order.sort_by_key(|&i| (full_chains[i].depth, i));
+    order.sort_by_key(|&i| (full_chains[i].depth, chain_key(&full_chains[i]), i));
     let center_x = (bounds.0 + bounds.2) * 0.5;
     let width = (bounds.2 - bounds.0).max(1.0);
     let height = (bounds.3 - bounds.1).max(1.0);
     let crown_y = bounds.1 + height * 0.34;
     for &ci in &order {
         let ch = &full_chains[ci];
+        let key = chain_key(ch);
         let has_skel = ch.nodes.iter().any(|&node| {
             skeleton
                 .chain_of
@@ -212,7 +224,7 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
         });
         let root_chain = fork.is_none();
         let anchor = fork.unwrap_or_else(|| {
-            let side = if hash_u(seed, 7000 + ci as u64) > 0.5 {
+            let side = if hash_key(seed, key, 7000) > 0.5 {
                 1.0
             } else {
                 -1.0
@@ -222,15 +234,15 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
         let rel = anchor.x - center_x;
         let side = if rel.abs() > width * 0.04 {
             rel.signum()
-        } else if hash_u(seed, 7100 + ci as u64) > 0.5 {
+        } else if hash_key(seed, key, 7100) > 0.5 {
             1.0
         } else {
             -1.0
         };
-        let jitter = (hash_u(seed, 7200 + ci as u64) - 0.5) * 0.5;
+        let jitter = (hash_key(seed, key, 7200) - 0.5) * 0.5;
         let dir = GP::new(side * 0.62 + jitter * 0.4, -0.78).norm();
         let perp = dir.perp();
-        let span = (height * (0.07 + 0.05 * hash_u(seed, 7300 + ci as u64)))
+        let span = (height * (0.07 + 0.05 * hash_key(seed, key, 7300)))
             .max(24.0)
             .min(width * 0.25);
         let len = ch.nodes.len().max(1);
@@ -239,8 +251,7 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
                 continue;
             }
             let t = (k as f32 + 1.0) / (len as f32 + 1.0);
-            let wobble = (t * std::f32::consts::TAU * (0.75 + hash_u(seed, 7400 + ci as u64)))
-                .sin()
+            let wobble = (t * std::f32::consts::TAU * (0.75 + hash_key(seed, key, 7400))).sin()
                 * span
                 * 0.14;
             let target = if root_chain {
@@ -271,7 +282,12 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
                     .filter(|q| q.x.is_finite() && q.y.is_finite())
             })
             .unwrap_or(GP::new(center_x, crown_y));
-        let side = if hash_u(seed, 7500 + i as u64) > 0.5 {
+        let side = if hash_key(
+            seed,
+            skeleton.dag.commits.get(i).map(|c| c.key).unwrap_or(0),
+            7500,
+        ) > 0.5
+        {
             1.0
         } else {
             -1.0
@@ -287,11 +303,10 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
 mod tests {
     use super::*;
     use crate::git::{CompactCommit, FullHistory};
-    use crate::ui::bonsai::layout::{Kind, build_bonsai};
+    use crate::ui::bonsai::layout::{Kind, build_bonsai, build_bonsai_with_keys};
     use crate::ui::tree_layout::TreeLayout;
 
-    #[path = "../../../../../../tests/fixtures.rs"]
-    mod fixtures;
+    use super::fixtures;
 
     fn oid(n: usize) -> gix::ObjectId {
         gix::ObjectId::from_hex(format!("{:040x}", n + 1).as_bytes()).unwrap()
@@ -373,10 +388,14 @@ mod tests {
         let mut new_ids = Vec::with_capacity(n + 1);
         let mut new_tips: Vec<usize> = tips.iter().map(|&t| t + 1).collect();
         let head = usize::from(mode != 0);
+        let shifted: Vec<Vec<usize>> = parents
+            .iter()
+            .map(|ps| ps.iter().map(|&p| p + 1).collect())
+            .collect();
         match mode {
             0 => {
                 new_parents.push(vec![1]);
-                new_parents.extend(parents.iter().cloned());
+                new_parents.extend(shifted);
                 new_ids.push(new_id);
                 new_ids.extend_from_slice(ids);
                 new_tips[0] = 0;
@@ -384,7 +403,7 @@ mod tests {
             1 => {
                 let old_tip = tips.get(1).copied().unwrap_or(0);
                 new_parents.push(vec![old_tip + 1]);
-                new_parents.extend(parents.iter().cloned());
+                new_parents.extend(shifted);
                 new_ids.push(new_id);
                 new_ids.extend_from_slice(ids);
                 if new_tips.len() > 1 {
@@ -395,7 +414,7 @@ mod tests {
             }
             _ => {
                 new_parents.push(vec![1]);
-                new_parents.extend(parents.iter().cloned());
+                new_parents.extend(shifted);
                 new_ids.push(new_id);
                 new_ids.extend_from_slice(ids);
                 new_tips.push(0);
@@ -509,19 +528,51 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "temporarily ignored while skeleton layout is stabilized"]
+    fn place_all_handles_200k() {
+        let n = 200_000;
+        let (parents, tips) = fixtures::synth_dag(n, 24, 42);
+        let ids: Vec<gix::ObjectId> = (0..n).map(oid).collect();
+        let (history, _head, branches) = make_history_with_ids(&parents, &tips, &ids, 0);
+        let kinds: Vec<Kind> = parents
+            .iter()
+            .map(|ps| match ps.len() {
+                0 => Kind::Root,
+                1 => Kind::Normal,
+                _ => Kind::Merge,
+            })
+            .collect();
+        let names: Vec<String> = branches.iter().map(|(name, _)| name.clone()).collect();
+        let keys: Vec<u64> = (0..n as u64).collect();
+        let scene = build_bonsai_with_keys(42, 0, &parents, &kinds, names, tips, &keys);
+        let start = std::time::Instant::now();
+        let pos = place_all(&history, &scene, 42);
+        let elapsed = start.elapsed();
+        eprintln!("PLACE_ALL_200K elapsed={:?}", elapsed);
+        assert_eq!(pos.len(), n);
+        assert!(pos.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        if !cfg!(debug_assertions) {
+            assert!(
+                elapsed < std::time::Duration::from_secs(1),
+                "place_all 200k took {elapsed:?}"
+            );
+        }
+    }
+
+    #[test]
     fn growth_stability_adding_commit() {
+        let mut failed = false;
         for n in [30usize, 300, 20_000] {
             for (mode, name) in [(0, "main"), (1, "old branch"), (2, "new branch")] {
                 let (pct, pct_y, max_shift) = stability(n, mode);
-                assert!(
-                    pct >= 0.95,
-                    "stability failed for N={n} {name}: within2%={:.4}, within2%_y={:.4}, max_shift={:.4}",
-                    pct,
-                    pct_y,
-                    max_shift
+                eprintln!(
+                    "STABILITY N={n} mode={name}: within2%={:.4} within2%_y={:.4} max_shift={:.4}",
+                    pct, pct_y, max_shift
                 );
+                if pct < 0.95 {
+                    failed = true;
+                }
             }
         }
+        assert!(!failed, "growth stability below 95% within 2%");
     }
 }

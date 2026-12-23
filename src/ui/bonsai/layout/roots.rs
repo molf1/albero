@@ -1,4 +1,4 @@
-use super::super::geom::{GP, gnarl_path, hash_u, sample_path};
+use super::super::geom::{GP, gnarl_path, hash_key, sample_path};
 use super::ribbons::ribbon;
 use super::{Pad, WoodRibbon, WoodRole};
 
@@ -13,6 +13,7 @@ pub(super) fn build_roots(
     ground_ry: f32,
     root_depth: f32,
     maturity: f32,
+    root_key: u64,
 ) -> Vec<WoodRibbon> {
     let sprout_root = 1.0 - smoothstep(0.0, 0.35, maturity);
     let mut surface_top = 0.0f32;
@@ -40,9 +41,9 @@ pub(super) fn build_roots(
             }
             let ri = (tier_idx * 2 + side_idx) as u64;
             let tier = tier_idx as f32;
-            let h1 = hash_u(seed, 9000 + ri);
-            let h2 = hash_u(seed, 9100 + ri);
-            let h3 = hash_u(seed, 9300 + ri);
+            let h1 = hash_key(seed, root_key, 9000 + ri);
+            let h2 = hash_key(seed, root_key, 9100 + ri);
+            let h3 = hash_key(seed, root_key, 9300 + ri);
             let tier_depth = match tier_idx {
                 0 => 1.0,
                 1 => 0.82,
@@ -69,7 +70,15 @@ pub(super) fn build_roots(
             );
             let end = GP::new(start.x + side * reach, start.y + depth);
             let wig = (trunk_w0 * 0.06).clamp(1.2, 7.0);
-            let path = gnarl_path(start, arch, mid, end, 22, seed ^ 0x900D ^ (ri * 13), wig);
+            let path = gnarl_path(
+                start,
+                arch,
+                mid,
+                end,
+                22,
+                seed ^ root_key.rotate_left(17) ^ 0x900D ^ (ri * 13),
+                wig,
+            );
             let w0 = (trunk_w0 * (0.13 - 0.016 * tier.max(0.0))).max(1.0)
                 * (0.90 + 0.20 * h2)
                 * tier_presence;
@@ -84,7 +93,7 @@ pub(super) fn build_roots(
                     1
                 };
                 for l in 0..n_rootlets {
-                    let hl = hash_u(seed, 9200 + ri * 11 + l as u64);
+                    let hl = hash_key(seed, root_key, 9200 + ri * 11 + l as u64);
                     let lf = l as f32;
                     let u = 0.30 + 0.42 * (l as f32 / n_rootlets as f32) + 0.08 * hl;
                     let base = sample_path(&main_path, u);
@@ -105,7 +114,7 @@ pub(super) fn build_roots(
                         fp2,
                         tip,
                         12,
-                        seed ^ 0x5EED ^ (ri * 17 + l as u64),
+                        seed ^ root_key.rotate_left(17) ^ 0x5EED ^ (ri * 17 + l as u64),
                         (wig * 0.55).max(0.45),
                     );
                     let rootlet_presence = 1.0 - 0.85 * sprout_root;
@@ -127,9 +136,9 @@ pub(super) fn build_roots(
     // Central roots diving from the middle of the trunk straight into the soil.
     let center_roots = if commits > 3 { 2 } else { 1 };
     for ci in 0..center_roots {
-        let h1 = hash_u(seed, 9600 + ci as u64);
-        let h2 = hash_u(seed, 9610 + ci as u64);
-        let h3 = hash_u(seed, 9620 + ci as u64);
+        let h1 = hash_key(seed, root_key, 9600 + ci as u64);
+        let h2 = hash_key(seed, root_key, 9610 + ci as u64);
+        let h3 = hash_key(seed, root_key, 9620 + ci as u64);
         let sway = ((h1 * 2.0 - 1.0) * surface_height * (0.04 + 0.04 * h2)
             + (ci as f32 - (center_roots as f32 - 1.0) * 0.5) * trunk_w0 * 0.05)
             * (1.0 - 0.80 * sprout_root);
@@ -149,7 +158,7 @@ pub(super) fn build_roots(
             p2,
             p3,
             16,
-            seed ^ 0xC0DE ^ ((ci as u64) * 23),
+            seed ^ root_key.rotate_left(17) ^ 0xC0DE ^ ((ci as u64) * 23),
             cwig,
         );
         let w0 = (trunk_w0 * 0.10).max(0.8) * (0.90 + 0.18 * h1);

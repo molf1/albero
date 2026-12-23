@@ -96,6 +96,10 @@ pub fn hash_u(seed: u64, salt: u64) -> f32 {
     ((x >> 33) & 0x7fff) as f32 / 32767.0
 }
 
+pub fn hash_key(seed: u64, key: u64, salt: u64) -> f32 {
+    hash_u(seed ^ key.wrapping_mul(0x9E37_79B9_7F4A_7C15), salt)
+}
+
 pub fn cubic(p0: GP, p1: GP, p2: GP, p3: GP, t: f32) -> GP {
     let u = 1.0 - t;
     p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t)

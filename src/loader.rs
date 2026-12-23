@@ -629,9 +629,13 @@ mod tests {
             let response = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
             match response.outcome {
                 LoadOutcome::Progress(payload) => {
+                    assert!(payload.layout.is_some());
                     progress_counts.push(payload.history.commits.len())
                 }
-                LoadOutcome::First(Ok(payload)) => break payload.history,
+                LoadOutcome::First(Ok(payload)) => {
+                    assert!(payload.layout.is_some());
+                    break payload.history;
+                }
                 other => panic!("unexpected outcome: {other:?}"),
             }
         };

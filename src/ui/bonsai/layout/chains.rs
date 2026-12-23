@@ -1,4 +1,4 @@
-use super::super::geom::GP;
+use super::super::geom::{GP, hash_u};
 use super::Dag;
 use super::Kind;
 
@@ -14,6 +14,7 @@ pub(super) struct Chain {
     pub(super) subtree: usize,
     pub(super) side: f32,
     pub(super) tip_dir: GP,
+    pub(super) key: u64,
 }
 
 fn start_chain(
@@ -47,6 +48,11 @@ fn start_chain(
     }
     nodes.reverse();
     let orig_len = nodes.len();
+    let key = nodes
+        .first()
+        .and_then(|&n| dag.commits.get(n))
+        .map(|c| c.key)
+        .unwrap_or(0);
     chains.push(Chain {
         nodes,
         orig_len,
@@ -58,6 +64,7 @@ fn start_chain(
         subtree: 0,
         side: 0.0,
         tip_dir: GP::new(0.0, -1.0),
+        key,
     });
 }
 
@@ -150,63 +157,19 @@ pub(super) const KEEP_ALL_CHAINS: usize = 14;
 pub(super) const MAX_DISPLAY_CHAINS: usize = 12;
 pub(super) const MAX_DISPLAY_NODES: usize = 170;
 
-fn chain_targets(lengths: &[usize], max_nodes: usize, compact: bool) -> Vec<usize> {
-    if lengths.is_empty() {
-        return Vec::new();
-    }
-    let capped: Vec<usize> = lengths
+fn chain_targets(lengths: &[usize]) -> Vec<usize> {
+    lengths
         .iter()
         .enumerate()
-        .map(|(i, &len)| {
-            if compact {
-                len.min(if i == 0 { 40 } else { 16 })
-            } else {
-                len
-            }
-        })
-        .collect();
-    let total: usize = capped.iter().sum();
-    if total <= max_nodes {
-        return capped;
-    }
-    let m = lengths.len();
-    let mut targets = vec![0usize; m];
-    let trunk_budget = (max_nodes * 50 / 100).max(20).min(capped[0]).max(1);
-    targets[0] = trunk_budget;
-    let rest_len: usize = capped.iter().skip(1).sum();
-    let rest_budget = max_nodes.saturating_sub(trunk_budget);
-    for i in 1..m {
-        let len = capped[i];
-        if len <= 1 {
-            targets[i] = len;
-        } else if rest_len == 0 {
-            targets[i] = 2.min(len);
-        } else {
-            targets[i] = ((len as f32 * rest_budget as f32 / rest_len as f32).round() as usize)
-                .clamp(2, len);
-        }
-    }
-    let mut sum: usize = targets.iter().sum();
-    while sum > max_nodes {
-        let mut best: Option<usize> = None;
-        for i in 0..m {
-            let floor = if i == 0 { 6 } else { 3 };
-            if targets[i] > floor && best.is_none_or(|b| targets[i] > targets[b]) {
-                best = Some(i);
-            }
-        }
-        let Some(b) = best else { break };
-        targets[b] -= 1;
-        sum -= 1;
-    }
-    targets
+        .map(|(i, &len)| len.min(if i == 0 { 16 } else { 10 }))
+        .collect()
 }
 
 fn sample_chain_nodes(
     nodes: &[usize],
     important: &[bool],
     target: usize,
-    salts: &[usize],
+    dag: &Dag,
 ) -> (Vec<usize>, Vec<usize>) {
     let len = nodes.len();
     if len <= target {
@@ -219,64 +182,40 @@ fn sample_chain_nodes(
     let mut keep = vec![false; len];
     keep[0] = true;
     keep[len - 1] = true;
-    let mut count = 2usize;
-    for (i, keep_i) in keep.iter_mut().enumerate() {
-        if important.get(i).copied().unwrap_or(false) && !*keep_i {
-            *keep_i = true;
-            count += 1;
-        }
+    let mut room = target.saturating_sub(2);
+    let mut important_indices: Vec<usize> = (1..len - 1)
+        .filter(|&i| important.get(i).copied().unwrap_or(false))
+        .collect();
+    if important_indices.len() > room {
+        let priority = |i: usize| -> u64 {
+            let key = nodes
+                .get(i)
+                .and_then(|&n| dag.commits.get(n))
+                .map(|c| c.key)
+                .unwrap_or(0);
+            let mut x = key ^ 0x9E37_79B9_7F4A_7C15u64;
+            x ^= x >> 30;
+            x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x ^= x >> 27;
+            x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+            x ^ (x >> 31)
+        };
+        important_indices.sort_by_key(|&i| (std::cmp::Reverse(priority(i)), i));
+        important_indices.truncate(room);
     }
-    if count > target {
-        keep.fill(false);
-        keep[0] = true;
-        keep[len - 1] = true;
-        let imp: Vec<usize> = (0..len)
-            .filter(|&i| i != 0 && i != len - 1 && important.get(i).copied().unwrap_or(false))
-            .collect();
-        let room = target.saturating_sub(2);
-        if room > 0 && !imp.is_empty() {
-            if imp.len() <= room {
-                for i in imp {
-                    keep[i] = true;
-                }
-            } else {
-                for k in 0..room {
-                    let pos = if room <= 1 {
-                        0
-                    } else {
-                        (k as f32 * (imp.len() - 1) as f32 / (room - 1) as f32).round() as usize
-                    };
-                    keep[imp[pos.min(imp.len() - 1)]] = true;
-                }
-            }
-        }
-        count = keep.iter().filter(|&&k| k).count();
+    important_indices.sort_unstable();
+    for &i in &important_indices {
+        keep[i] = true;
+        room = room.saturating_sub(1);
     }
-    if count < target {
-        let mut grid = Vec::with_capacity(target);
-        for k in 0..target {
-            let idx = (k as f32 * (len - 1) as f32 / (target - 1) as f32).round() as usize;
-            grid.push(idx);
-        }
-        grid.extend(salts.iter().copied().filter(|&i| i < len));
-        for idx in grid {
-            if count >= target {
+    if room > 0 {
+        for kept in keep.iter_mut().take(len - 1).skip(1) {
+            if room == 0 {
                 break;
             }
-            if !keep[idx] {
-                keep[idx] = true;
-                count += 1;
-            }
-        }
-    }
-    if count < target {
-        for i in (0..len).rev() {
-            if count >= target {
-                break;
-            }
-            if !keep[i] {
-                keep[i] = true;
-                count += 1;
+            if !*kept {
+                *kept = true;
+                room -= 1;
             }
         }
     }
@@ -289,7 +228,7 @@ pub(super) fn simplify_chains(
     dag: &Dag,
     chains: Vec<Chain>,
     max_chains: usize,
-    max_nodes: usize,
+    _max_nodes: usize,
 ) -> Vec<Chain> {
     let n = chains.len();
     if n == 0 {
@@ -329,9 +268,9 @@ pub(super) fn simplify_chains(
     candidates.sort_by(|&a, &b| {
         let ar = if ref_chain[a] { 0 } else { 1 };
         let br = if ref_chain[b] { 0 } else { 1 };
-        let sa = chains[a].subtree + chains[a].nodes.len();
-        let sb = chains[b].subtree + chains[b].nodes.len();
-        ar.cmp(&br).then_with(|| sb.cmp(&sa)).then(a.cmp(&b))
+        ar.cmp(&br)
+            .then_with(|| chains[a].key.cmp(&chains[b].key))
+            .then(a.cmp(&b))
     });
     for &c in &candidates {
         if selected[c] {
@@ -371,7 +310,13 @@ pub(super) fn simplify_chains(
             }
         }
     }
-    let old_ids: Vec<usize> = (0..n).filter(|&i| selected[i]).collect();
+    let mut old_ids: Vec<usize> = Vec::new();
+    if selected[0] {
+        old_ids.push(0);
+    }
+    let mut rest: Vec<usize> = (1..n).filter(|&i| selected[i]).collect();
+    rest.sort_by_key(|&i| (chains[i].key, i));
+    old_ids.extend(rest);
     let mut old_to_new = vec![usize::MAX; n];
     for (new_idx, &old) in old_ids.iter().enumerate() {
         old_to_new[old] = new_idx;
@@ -419,14 +364,12 @@ pub(super) fn simplify_chains(
         }
     }
     let lengths: Vec<usize> = new_chains.iter().map(|c| c.nodes.len()).collect();
-    let compact = n > KEEP_ALL_CHAINS || commits > 200;
-    let targets = chain_targets(&lengths, max_nodes, compact);
+    let targets = chain_targets(&lengths);
     let mut old_positions: Vec<Vec<usize>> = Vec::with_capacity(new_chains.len());
     for i in 0..new_chains.len() {
         let target = targets[i].clamp(1, new_chains[i].nodes.len());
-        let salts: Vec<usize> = (0..new_chains[i].nodes.len()).collect();
         let (sampled, positions) =
-            sample_chain_nodes(&new_chains[i].nodes, &important[i], target, &salts);
+            sample_chain_nodes(&new_chains[i].nodes, &important[i], target, dag);
         new_chains[i].nodes = sampled;
         old_positions.push(positions);
     }
@@ -470,47 +413,21 @@ pub(super) fn simplify_chains(
     if !fallback.is_empty() {
         let trunk_len = new_chains[0].nodes.len().max(1);
         let max_anchor = ((trunk_len - 1) as f32 * 0.68).round() as usize;
-        let count = fallback.len();
-        for (j, i) in fallback.into_iter().enumerate() {
-            let fork_pos = if count <= 1 || max_anchor == 0 {
+        for i in fallback {
+            let fork_pos = if trunk_len <= 1 || max_anchor == 0 {
                 0
             } else {
-                let pos = (j as f32 * max_anchor as f32 / (count - 1) as f32).round() as usize;
-                // mix in a little deterministic offset so equal anchors do not all stack
-                (pos + (j % 2)).min(max_anchor).min(trunk_len - 1)
+                let key = new_chains[i].key;
+                let h = hash_u(0x9E37_79B9, key);
+                ((h * (max_anchor + 1) as f32).floor() as usize)
+                    .min(max_anchor)
+                    .min(trunk_len - 1)
             };
             let fork_node = new_chains[0].nodes[fork_pos];
             new_chains[i].parent = Some(0);
             new_chains[i].fork_idx = fork_pos;
             new_chains[i].fork_commit = Some(fork_node);
             new_chains[0].children.push(i);
-        }
-    }
-    if compact && new_chains.len() > 2 {
-        let trunk_len = new_chains[0].nodes.len();
-        if trunk_len >= 2 {
-            let mut kids: Vec<usize> = new_chains[0]
-                .children
-                .iter()
-                .copied()
-                .filter(|&k| k != 0 && k < new_chains.len())
-                .collect();
-            kids.sort_by_key(|&k| (new_chains[k].fork_idx, k));
-            let count = kids.len();
-            let lo = ((trunk_len - 1) as f32 * 0.12).round() as usize;
-            let hi = ((trunk_len - 1) as f32 * 0.80).round() as usize;
-            for (k, &cid) in kids.iter().enumerate() {
-                let frac = if count <= 1 {
-                    0.5
-                } else {
-                    k as f32 / (count - 1) as f32
-                };
-                let pos = (lo as f32 + (hi.saturating_sub(lo)) as f32 * frac).round() as usize;
-                let pos = pos.min(trunk_len - 1);
-                let fork_node = new_chains[0].nodes[pos];
-                new_chains[cid].fork_idx = pos;
-                new_chains[cid].fork_commit = Some(fork_node);
-            }
         }
     }
     for i in 0..new_chains.len() {

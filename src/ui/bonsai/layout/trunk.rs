@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::super::geom::{GP, cubic_path, hash_u};
+use super::super::geom::{GP, cubic_path, hash_key, hash_u};
 use super::chains::Chain;
 use super::{COMMIT_SEP, MIN_SEP};
 
@@ -63,10 +63,11 @@ fn place_chain(
     angle_bias: f32,
 ) {
     let l = chains[cid].nodes.len().max(1);
+    let key = chains[cid].key;
     let subtree = chains[cid].subtree.max(l);
     let depth = chains[cid].depth;
     let side = chains[cid].side;
-    let hsh = hash_u(seed, 5000 + cid as u64);
+    let hsh = hash_key(seed, key, 5000);
     let fork_t = (-fork_pos.y / height.max(1.0)).clamp(0.0, 1.0);
     let depth_base = match depth {
         1 => 0.54,
@@ -105,13 +106,12 @@ fn place_chain(
         (parent_angle - up).clamp(-0.95, 0.95)
     };
     let base = up + tilt;
-    let spread_j = spread * (0.82 + 0.36 * hash_u(seed, 5700 + cid as u64));
+    let spread_j = spread * (0.82 + 0.36 * hash_key(seed, key, 5700));
     let flat = ((fork_t - 0.55) / 0.4).clamp(0.0, 1.0);
     let min_spread = if depth == 1 { 0.95 } else { 0.78 };
     let spread_eff = (spread_j * (1.0 + 0.16 * flat)).clamp(min_spread, 1.42);
-    let angle_j = (hash_u(seed, 5800 + cid as u64) - 0.5) * 0.18;
-    let droop =
-        (0.07 + 0.06 * hash_u(seed, 5900 + cid as u64)) * if depth == 1 { 1.0 } else { 0.8 };
+    let angle_j = (hash_key(seed, key, 5800) - 0.5) * 0.18;
+    let droop = (0.07 + 0.06 * hash_key(seed, key, 5900)) * if depth == 1 { 1.0 } else { 0.8 };
     let max_rise = height
         * match depth {
             1 => 0.14,
@@ -129,14 +129,12 @@ fn place_chain(
         }
     };
     let a0 = flatten(
-        base + side * spread_eff * (0.72 + 0.10 * hash_u(seed, 5600 + cid as u64))
+        base + side * spread_eff * (0.72 + 0.10 * hash_key(seed, key, 5600))
             + angle_j * 0.6
             + angle_bias * 0.7,
     );
     let a1 = flatten(
-        base + side * spread_eff * (0.92 + 0.18 * hash_u(seed, 5500 + cid as u64))
-            + angle_j
-            + angle_bias,
+        base + side * spread_eff * (0.92 + 0.18 * hash_key(seed, key, 5500)) + angle_j + angle_bias,
     );
     let rise = (-a1.sin()).max(0.0);
     if rise > 0.04 {
@@ -152,8 +150,8 @@ fn place_chain(
     let mut poly = cubic_path(p0, p1, p2, p3, 40);
     let base_poly = poly.clone();
     let n_poly = base_poly.len();
-    let wave_amp = len * (0.035 + 0.020 * hash_u(seed, 6000 + cid as u64));
-    let wave_phase = if hash_u(seed, 6100 + cid as u64) > 0.5 {
+    let wave_amp = len * (0.035 + 0.020 * hash_key(seed, key, 6000));
+    let wave_phase = if hash_key(seed, key, 6100) > 0.5 {
         0.0
     } else {
         std::f32::consts::PI
@@ -227,6 +225,7 @@ pub(super) fn resolve_collisions(
     init: &[GP],
     active: &[bool],
     seed: u64,
+    keys: &[u64],
 ) {
     let n = commit_pos.len();
     let target = MIN_SEP + 2.5;
@@ -265,7 +264,9 @@ pub(super) fn resolve_collisions(
                                     let f = (target - dist) * 0.55;
                                     push = push + d * (f / dist);
                                 } else {
-                                    let h = hash_u(seed, 7000 + i as u64 * 31 + j as u64);
+                                    let ki = keys.get(i).copied().unwrap_or(i as u64);
+                                    let kj = keys.get(j).copied().unwrap_or(j as u64);
+                                    let h = hash_key(seed, ki ^ kj.rotate_left(17), 7000);
                                     push = push + GP::new((h - 0.5) * target, (0.5 - h) * target);
                                 }
                             }
@@ -336,7 +337,13 @@ pub(super) fn resolve_collisions(
     }
 }
 
-pub(super) fn enforce_separation(commit_pos: &mut [GP], fixed: &[bool], active: &[bool]) {
+pub(super) fn enforce_separation(
+    commit_pos: &mut [GP],
+    fixed: &[bool],
+    active: &[bool],
+    seed: u64,
+    keys: &[u64],
+) {
     let n = commit_pos.len();
     let target = MIN_SEP * 1.02 + 0.35;
     let cell = target * 1.5;
@@ -365,7 +372,9 @@ pub(super) fn enforce_separation(commit_pos: &mut [GP], fixed: &[bool], active: 
                                 let dir = if dist > 1e-3 {
                                     d * (1.0 / dist)
                                 } else {
-                                    let h = hash_u(7919, i as u64 * 31 + j as u64);
+                                    let ki = keys.get(i).copied().unwrap_or(i as u64);
+                                    let kj = keys.get(j).copied().unwrap_or(j as u64);
+                                    let h = hash_key(seed, ki ^ kj.rotate_left(17), 7919);
                                     GP::new((h - 0.5) * 2.0, 0.5 - h).norm()
                                 };
                                 worst = Some((dist, dir));
@@ -426,23 +435,14 @@ pub(super) fn place_chain_children(
         .map(|&k| (chains[k].fork_idx, k))
         .collect();
     kids.sort_unstable();
-    let first_side = if cid == 0 { -1.0 } else { chains[cid].side };
-    let mut side_slots = [0usize; 2];
-    for (j, &(fidx, kid)) in kids.iter().enumerate() {
-        let cside = if cid == 0 && j % 2 == 1 {
-            -first_side
+    for &(fidx, kid) in &kids {
+        let key = chains[kid].key;
+        let cside = if hash_key(seed, key, 5601) > 0.5 {
+            1.0
         } else {
-            first_side
+            -1.0
         };
-        let slot_idx = if cside > 0.0 { 0 } else { 1 };
-        let slot = side_slots[slot_idx];
-        side_slots[slot_idx] += 1;
-        let level = (slot / 2 + 1) as f32;
-        let angle_bias = if slot % 2 == 0 {
-            level * 0.19
-        } else {
-            -level * 0.19
-        };
+        let angle_bias = (hash_key(seed, key, 5602) - 0.5) * 0.56;
         chains[kid].side = cside;
         let Some(fc) = chains[kid].fork_commit else {
             continue;

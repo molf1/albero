@@ -48,3 +48,23 @@ ground, labels) are not separately callable or instrumented. Only the total
 
 Loaded data verified in the same run: 20,000 commits, 24 branches,
 30 refs (24 branches + 6 tags).
+
+## `place_all` — 200,000 commits (release)
+
+- Date: 2026-12-23
+- CPU: AMD Ryzen 7 5700X 8-Core Processor (16 logical processors)
+- OS: Windows 11 (10.0.26300)
+- Toolchain: rustc 1.100.1 / cargo 1.100.1
+- Profile: `release`
+- Command: `cargo test --release --lib place_all_handles_200k -- --nocapture`
+  (test binary run directly; peak working set polled externally with psutil)
+- Fixture: `synth_dag(200_000, 24, 42)`, `head = 0`, 24 branches.
+
+| Metric | Range (3 runs) | Median |
+| --- | ---: | ---: |
+| `place_all` time | 8.36–9.44 ms | 8.39 ms |
+| Peak working set | 56.52–56.79 MiB | 56.69 MiB |
+
+`place_all` is well under the 1 s release budget for 200,000 commits.
+Peak working set includes the test harness, synthetic fixture, full history,
+and skeleton scene built before the timed `place_all` call.

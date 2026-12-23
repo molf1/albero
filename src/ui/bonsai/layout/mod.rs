@@ -23,6 +23,7 @@ pub struct DagCommit {
     pub branch: usize,
     pub is_head: bool,
     pub kind: Kind,
+    pub key: u64,
 }
 #[derive(Clone)]
 pub struct BranchInfo {
@@ -140,12 +141,20 @@ pub const MIN_SEP: f32 = 22.0;
 pub fn layout_scene(scene: &mut Scene) {
     let seed = scene.dag.seed;
     let commits = scene.dag.commits.len();
-    let chains = chains::simplify_chains(
+    let mut chains = chains::simplify_chains(
         &scene.dag,
         chains::decompose(&scene.dag),
         chains::MAX_DISPLAY_CHAINS,
         chains::MAX_DISPLAY_NODES,
     );
+    for ch in &mut chains {
+        ch.key = ch
+            .nodes
+            .first()
+            .and_then(|&n| scene.dag.commits.get(n))
+            .map(|c| c.key)
+            .unwrap_or(0);
+    }
     let main_len = chains[0].nodes.len();
     let max_chain_len = chains
         .iter()
@@ -195,7 +204,6 @@ pub fn layout_scene(scene: &mut Scene) {
         init[node] = p;
         fixed[node] = true;
     }
-    let mut chains = chains;
     trunk::place_chain_children(0, &mut chains, &mut commit_pos, &mut init, seed, height);
     let mut active = vec![false; commits];
     for ch in &chains {
@@ -203,8 +211,9 @@ pub fn layout_scene(scene: &mut Scene) {
             active[node] = true;
         }
     }
-    trunk::resolve_collisions(&mut commit_pos, &fixed, &init, &active, seed);
-    trunk::enforce_separation(&mut commit_pos, &fixed, &active);
+    let commit_keys: Vec<u64> = scene.dag.commits.iter().map(|c| c.key).collect();
+    trunk::resolve_collisions(&mut commit_pos, &fixed, &init, &active, seed, &commit_keys);
+    trunk::enforce_separation(&mut commit_pos, &fixed, &active, seed, &commit_keys);
     let mut chain_of = vec![usize::MAX; commits];
     for (cid, ch) in chains.iter().enumerate() {
         for &node in &ch.nodes {
@@ -278,6 +287,7 @@ pub fn layout_scene(scene: &mut Scene) {
         ground_ry,
         scale.root_depth,
         maturity,
+        chains[0].key,
     );
     let ground_rx = roots::ground_radius(&roots, trunk_w0);
 
@@ -373,6 +383,19 @@ pub fn build_bonsai(
     branch_names: Vec<String>,
     branch_tips: Vec<usize>,
 ) -> Scene {
+    let keys: Vec<u64> = (0..parents.len() as u64).collect();
+    build_bonsai_with_keys(seed, head, parents, kinds, branch_names, branch_tips, &keys)
+}
+
+pub fn build_bonsai_with_keys(
+    seed: u64,
+    head: usize,
+    parents: &[Vec<usize>],
+    kinds: &[Kind],
+    branch_names: Vec<String>,
+    branch_tips: Vec<usize>,
+    keys: &[u64],
+) -> Scene {
     let commits = parents
         .iter()
         .enumerate()
@@ -381,6 +404,7 @@ pub fn build_bonsai(
             branch: 0,
             is_head: i == head,
             kind: kinds[i],
+            key: keys.get(i).copied().unwrap_or(i as u64),
         })
         .collect();
     let branches = branch_tips.iter().map(|&tip| BranchInfo { tip }).collect();
