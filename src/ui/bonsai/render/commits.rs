@@ -666,11 +666,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
         if marker_reveal <= 0.001 {
             continue;
         }
-        let hover_t = painter.ctx().animate_bool_with_time(
-            Id::unique(("albero-node-hover", node.commit_id.as_str())),
-            hovered,
-            anim_secs(painter.ctx(), 0.16),
-        );
+        let hover_t = if hovered { 1.0 } else { 0.0 };
         let select_t = painter.ctx().animate_bool_with_time(
             Id::unique(("albero-node-select", node.commit_id.as_str())),
             selected,

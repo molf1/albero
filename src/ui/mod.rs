@@ -2991,6 +2991,119 @@ mod tests {
     }
 
     #[test]
+    fn commit_hover_ring_appears_in_same_frame() {
+        let state = synthetic_state(300, 6, 7);
+        let mut cache = initialized_cache(&state);
+        let viewport = viewport();
+        let initial_zoom = cache.canvas.initial_zoom();
+        let layout = cache.layout.as_deref().unwrap();
+        let scene = layout.bonsai.as_ref().unwrap();
+        let head = scene.dag.head;
+        let target_idx = (0..layout.nodes.len())
+            .find(|&idx| {
+                idx != head
+                    && scene.chain_of.get(idx).copied() == Some(0)
+                    && scene
+                        .dag
+                        .commits
+                        .get(idx)
+                        .is_some_and(|commit| commit.kind == Kind::Normal)
+            })
+            .expect("normal trunk commit");
+        let target_id = layout.nodes[target_idx].commit_id.clone();
+        let target_world = scene.commit_pos[target_idx];
+        let camera = canvas::CanvasCamera::new(
+            TreePoint {
+                x: target_world.x,
+                y: target_world.y,
+            },
+            initial_zoom * 2.5,
+        );
+        let target_screen = camera.world_to_screen(
+            TreePoint {
+                x: target_world.x,
+                y: target_world.y,
+            },
+            viewport,
+        );
+        let shapes_for_hover;
+        {
+            let HistoryCache {
+                layout,
+                normal_spatial,
+                normal_indices,
+                render,
+                ..
+            } = &mut cache;
+            let layout = layout.as_deref().unwrap();
+            let normal_spatial = normal_spatial.as_ref().unwrap();
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut run = |time: f64, hovered: Option<&str>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(viewport),
+                    time: Some(time),
+                    predicted_dt: 1.0 / 60.0,
+                    focused: true,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| {
+                    let painter = ui.painter().with_clip_rect(viewport);
+                    crate::ui::bonsai::render::paint(
+                        &painter,
+                        layout,
+                        normal_spatial,
+                        normal_indices,
+                        render,
+                        state.generation(),
+                        "repo",
+                        &camera,
+                        viewport,
+                        None,
+                        None,
+                        None,
+                        hovered,
+                        1.0,
+                        0.0,
+                        false,
+                        0.0,
+                        initial_zoom,
+                    );
+                });
+                output.textures_delta.clear();
+                output.shapes
+            };
+            let _ = run(0.0, None);
+            shapes_for_hover = run(0.001, Some(target_id.as_str()));
+        }
+        assert!(
+            cache
+                .render
+                .markers
+                .iter()
+                .any(|marker| marker.id == target_id),
+            "target marker should be drawn"
+        );
+        let hover_alpha = shapes_for_hover
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Circle(circle)
+                    if circle.center.distance(target_screen) < 0.01
+                        && (circle.stroke.width - 1.0).abs() < 0.05 =>
+                {
+                    Some(circle.stroke.color.a())
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            hover_alpha > 140,
+            "hover ring should be visible immediately, got alpha {hover_alpha}"
+        );
+    }
+
+    #[test]
     fn byte_paths_and_hunk_headers_render_deterministically() {
         assert_eq!(
             display_path_bytes(b"dir with space/caf\xc3\xa9.txt"),
