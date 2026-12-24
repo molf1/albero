@@ -192,7 +192,7 @@ Config mistakes show a clear line-numbered banner; idle CPU/bytes measurements a
 <sub>
 Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
 Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
-Rendering: terminal glyphs · Kitty graphics (probed, zlib, partial rectangles, cached idle static layer, <code>?2026</code>, focus reporting pause) · Sixel with <code>--sixel</code> · native OpenGL window fallback<br>
+Rendering: terminal glyphs · Kitty graphics (probed, zlib, partial rectangles, cached idle static layer, <code>?2026</code>, focus reporting pause) · Sixel with <code>--sixel</code> · native OpenGL window (cached idle static texture, focus pause) · start frame fits roots and rising sun<br>
 Config: TOML with hot reload, four themes, scene effects, minimap, branch tints, commit markers and animation controls<br>
 Stack: Rust 1.95+ · eframe/egui · gix · flate2 (zlib-rs) · toml · serde · notify · png
 </sub>

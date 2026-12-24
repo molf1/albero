@@ -330,3 +330,50 @@ Kitty idle CPU target `< 3%` is met with continuous animation (`1.0%` at the
 12 fps default). Sixel stays on the same PTY harness (no visual Sixel
 terminal in the VM); its adaptive palette rose to 12..20 levels in the after
 run as work per frame dropped.
+
+# Native window idle performance (Task 13b)
+
+- Date: 2026-12-24
+- Host: Windows 11, AMD Ryzen 7 5700X (16 logical CPUs), NVIDIA RTX 3060 Ti
+  (driver 32.0.16.2101), rustc 1.100.1, release build
+- Fixture: `E:\TEMP\opencode\albero-demo-repo` (20,000 commits, 24 branches)
+- Config: default theme, `idle_fps = 12`, `interaction_fps = 60`,
+  `idle_animation = "always"` or `"stop"`.
+- Method: `albero.exe --window --config <file>` focused via
+  `SetForegroundWindow`; 6 s warm-up, then CPU from process `cpu_times`
+  (`user + system` delta / wall time, shown as % of one core) and GPU from
+  Windows `\GPU Engine(*)\Utilization Percentage` counters filtered to the
+  process PID (sum of its engines, 12 one-second samples). `stop` was sampled
+  after the 2 s grace; unfocused was sampled after focusing another window.
+
+## Idle-frame profile (900x600)
+
+Before (full egui frame at 12 fps, temporary frame timers): app UI
+0.24 ms/frame total — scene FX 0.025 ms, static tree cache check/add 0.000 ms
+(cache hit; mesh built once), ambient particles 0.008 ms, labels ~0.09 ms,
+remaining UI ~0.12 ms. eframe egui tessellation + GL submission/present took
+~1.3 ms/frame (the cached static tree `Shape::Mesh` was still appended to the
+primitive and uploaded every frame). Total ~1.55 ms/frame -> 1.86% of one core
+at 12 fps.
+
+After (static window layer cached as one texture; idle ticks draw only that
+texture quad plus ambient particle shapes): app fast path 0.012 ms/frame,
+eframe tessellation + GL ~0.115 ms/frame, total ~0.127 ms/frame. The static
+tree is not rebuilt, tessellated or appended as a mesh on idle ticks; CPU
+timer resolution on Windows is 15.6 ms, so measured process values below are
+quantized in ~0.12% steps over a 13 s sample. Focus loss, input, theme/config
+change, data change, camera change or resize invalidates the cached layer.
+
+| Window | Mode | CPU before (% 1 core) | GPU before | CPU after (% 1 core) | GPU after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 900x600 | `always` | 1.86% | 0.25% | 0.27–1.09% (5 runs, median 0.84%) | 0.01% |
+| 1280x800 | `always` | 2.92% | 0.32% | 0.24–0.80% (4 runs, median 0.57%) | ~0.01% (avg 0.01–0.04%) |
+| 900x600 | `stop` | 0.00% | 0.00% | 0.00% | 0.00% |
+| 900x600 | unfocused, `always` | 0.00% | 0.00% | 0.00% | 0.00% |
+
+Idle target `< 3%` of one core with animation still running is met at both
+window sizes; leaves/insects continue moving at 12 fps over the cached static
+frame. The remaining fast-path cost is eframe's per-repaint loop plus one
+full-window textured quad and the particle shapes; the larger GPU figure on
+some before/after samples was transient capture work (one-time static texture
+capture / Windows counter quantization).
