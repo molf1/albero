@@ -27,42 +27,37 @@ extract() {
   chmod 0755 "$stage/$dest/albero"
 }
 
-extract x86_64-unknown-linux-gnu x86_64
-extract x86_64-unknown-linux-musl x86_64-musl
-extract aarch64-unknown-linux-gnu aarch64
-
 build() {
   local arch="$1"
   local binary="$2"
   local packager="$3"
+  local output_name="$4"
+  local pkgdir="$stage/pkg-$packager-$arch"
   local config="$stage/nfpm-$packager-$arch.yaml"
+  mkdir -p "$pkgdir"
   sed \
     -e "s|@ARCH@|$arch|g" \
     -e "s|@VERSION@|$version|g" \
     -e "s|@BINARY@|$binary|g" \
     "$script_dir/nfpm.yaml" > "$config"
-  "$nfpm_bin" package --config "$config" --packager "$packager" --target "$out_abs/"
+  "$nfpm_bin" package --config "$config" --packager "$packager" --target "$pkgdir/"
+  local built
+  built="$(find "$pkgdir" -maxdepth 1 -type f -print -quit)"
+  if [ -z "$built" ]; then
+    echo "nfpm did not produce a $packager package for $arch" >&2
+    exit 1
+  fi
+  mv "$built" "$out_abs/$output_name"
 }
 
-for item in "amd64 x86_64" "arm64 aarch64"; do
-  set -- $item
-  arch="$1"
-  staged="$2"
-  build "$arch" "$stage/$staged/albero" deb
-  build "$arch" "$stage/$staged/albero" rpm
-  build "$arch" "$stage/$staged/albero" archlinux
-done
-build amd64 "$stage/x86_64-musl/albero" apk
+extract x86_64-unknown-linux-gnu x86_64
+extract x86_64-unknown-linux-musl x86_64-musl
+extract aarch64-unknown-linux-gnu aarch64
 
-cp "$out_abs/albero_${version}-1_amd64.deb" "$out_abs/albero_amd64.deb"
-cp "$out_abs/albero_${version}-1_arm64.deb" "$out_abs/albero_arm64.deb"
-cp "$out_abs/albero-${version}-1.x86_64.rpm" "$out_abs/albero_x86_64.rpm"
-cp "$out_abs/albero-${version}-1.aarch64.rpm" "$out_abs/albero_aarch64.rpm"
-cp "$out_abs/albero-${version}-1-x86_64.pkg.tar.zst" "$out_abs/albero_x86_64.pkg.tar.zst"
-cp "$out_abs/albero-${version}-1-aarch64.pkg.tar.zst" "$out_abs/albero_aarch64.pkg.tar.zst"
-cp "$out_abs/albero_${version}-r1_x86_64.apk" "$out_abs/albero_x86_64.apk"
-
-(
-  cd "$out_abs"
-  sha256sum albero_*.deb albero_*.rpm albero-*.rpm albero_*.pkg.tar.zst albero-*.pkg.tar.zst albero_*.apk > linux-packages.sha256
-)
+build amd64 "$stage/x86_64/albero" deb albero_amd64.deb
+build arm64 "$stage/aarch64/albero" deb albero_arm64.deb
+build x86_64 "$stage/x86_64/albero" rpm albero_x86_64.rpm
+build aarch64 "$stage/aarch64/albero" rpm albero_aarch64.rpm
+build x86_64 "$stage/x86_64/albero" archlinux albero_x86_64.pkg.tar.zst
+build aarch64 "$stage/aarch64/albero" archlinux albero_aarch64.pkg.tar.zst
+build amd64 "$stage/x86_64-musl/albero" apk albero_x86_64.apk

@@ -4,9 +4,9 @@
 # cargo-dist shell installer from GitHub Releases.
 set -eu
 
-base="https://github.com/molf1/albero/releases/latest/download"
+base="${ALBERO_RELEASE_BASE:-https://github.com/molf1/albero/releases/latest/download}"
 tmp="$(mktemp "${TMPDIR:-/tmp}/albero-install.XXXXXX")"
-checksum_file="$tmp.sha256"
+checksum_file="$tmp.sha256.sum"
 trap 'rm -f "$tmp" "$tmp".*' 0 1 2 3 15
 
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
@@ -34,43 +34,13 @@ sha256_of() {
     fi
 }
 
-canonical_checksum_pattern() {
-    pattern=""
-    case "$1" in
-        albero_*.rpm)
-            arch="${1#albero_}"
-            arch="${arch%.rpm}"
-            pattern="^albero-[0-9].*[.-]${arch}[.]rpm$"
-            ;;
-        albero_*.pkg.tar.zst)
-            arch="${1#albero_}"
-            arch="${arch%.pkg.tar.zst}"
-            pattern="^albero-[0-9].*-${arch}[.]pkg[.]tar[.]zst$"
-            ;;
-        albero_*.apk)
-            arch="${1#albero_}"
-            arch="${arch%.apk}"
-            pattern="^albero_[0-9].*-r[0-9][0-9]*_${arch}[.]apk$"
-            ;;
-    esac
-    if [ -n "$pattern" ]; then
-        printf '%s\n' "$pattern"
-    fi
-}
-
 verify_sha256() {
     file="$1"
     name="$2"
     sums="$3"
     expected="$(awk -v name="$name" '{f=$2; sub(/^\*/, "", f); if (f == name) {print $1; exit}}' "$sums")"
     if [ -z "$expected" ]; then
-        pattern="$(canonical_checksum_pattern "$name")"
-        if [ -n "$pattern" ]; then
-            expected="$(awk -v re="$pattern" '{f=$2; sub(/^\*/, "", f); if (f ~ re) {print $1; exit}}' "$sums")"
-        fi
-    fi
-    if [ -z "$expected" ]; then
-        echo "albero: no SHA-256 checksum for $name in linux-packages.sha256" >&2
+        echo "albero: no SHA-256 checksum for $name in sha256.sum" >&2
         return 1
     fi
     actual="$(sha256_of "$file")" || {
@@ -90,8 +60,8 @@ fetch_package() {
     dest="$2"
     name="$3"
     download "$url" "$dest" || return 1
-    if ! download "$base/linux-packages.sha256" "$checksum_file"; then
-        echo "albero: failed to download linux-packages.sha256" >&2
+    if ! download "$base/sha256.sum" "$checksum_file"; then
+        echo "albero: failed to download sha256.sum" >&2
         exit 1
     fi
     verify_sha256 "$dest" "$name" "$checksum_file" || exit 1
@@ -183,6 +153,11 @@ if ! download "$url" "$tmp"; then
     echo "albero: failed to download $url" >&2
     exit 1
 fi
+if ! download "$base/sha256.sum" "$checksum_file"; then
+    echo "albero: failed to download sha256.sum" >&2
+    exit 1
+fi
+verify_sha256 "$tmp" "albero-installer.sh" "$checksum_file" || exit 1
 
 sh "$tmp" "$@"
 

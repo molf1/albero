@@ -1,9 +1,10 @@
 # Albero installer entry point for https://molf1.github.io/albero/install.ps1
 # Resolves the latest cargo-dist PowerShell installer from GitHub Releases,
-# verifies the Windows archive against the release SHA-256 checksums, and runs it.
+# verifies the Windows archive and PowerShell installer against the release
+# sha256.sum checksums, and runs the installer.
 $ErrorActionPreference = 'Stop'
 
-$base = 'https://github.com/molf1/albero/releases/latest/download'
+$base = if ($env:ALBERO_RELEASE_BASE) { $env:ALBERO_RELEASE_BASE } else { 'https://github.com/molf1/albero/releases/latest/download' }
 $artifact = 'albero-x86_64-pc-windows-msvc.zip'
 
 try {
@@ -22,21 +23,32 @@ function Get-ReleaseText([string]$uri) {
     return [string]$response.Content
 }
 
+function Get-ExpectedHash([string]$sums, [string]$name) {
+    $pattern = '^\s*([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($name) + '\s*$'
+    foreach ($line in ($sums -split "`r?`n")) {
+        if ($line -match $pattern) {
+            return $Matches[1].ToLowerInvariant()
+        }
+    }
+    return $null
+}
+
+function Assert-FileHash([string]$path, [string]$name, [string]$sums) {
+    $expected = Get-ExpectedHash $sums $name
+    if (-not $expected) {
+        throw "albero: no SHA-256 checksum for $name in release sha256.sum"
+    }
+    $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        throw "albero: SHA-256 mismatch for $name (expected $expected, got $actual); aborting installation"
+    }
+}
+
 try {
     try {
         $sums = Get-ReleaseText "$base/sha256.sum"
     } catch {
         throw "albero: failed to download sha256.sum from $base ($($_.Exception.Message))"
-    }
-    $expected = $null
-    foreach ($line in ($sums -split "`r?`n")) {
-        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?albero-x86_64-pc-windows-msvc\.zip\s*$') {
-            $expected = $Matches[1].ToLowerInvariant()
-            break
-        }
-    }
-    if (-not $expected) {
-        throw "albero: no SHA-256 checksum for $artifact in release sha256.sum"
     }
 
     $zipPath = Join-Path $tempDir $artifact
@@ -45,16 +57,17 @@ try {
     } catch {
         throw "albero: failed to download $artifact from $base ($($_.Exception.Message))"
     }
-    $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $expected) {
-        throw "albero: SHA-256 mismatch for $artifact (expected $expected, got $actual); aborting installation"
-    }
+    Assert-FileHash $zipPath $artifact $sums
 
+    $installerName = 'albero-installer.ps1'
+    $installerPath = Join-Path $tempDir $installerName
     try {
-        $installer = Get-ReleaseText "$base/albero-installer.ps1"
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$installerName" -OutFile $installerPath
     } catch {
-        throw "albero: failed to download albero-installer.ps1 from $base ($($_.Exception.Message))"
+        throw "albero: failed to download $installerName from $base ($($_.Exception.Message))"
     }
+    Assert-FileHash $installerPath $installerName $sums
+    $installer = [IO.File]::ReadAllText($installerPath)
 
     $previousDownloadUrl = $env:ALBERO_DOWNLOAD_URL
     $env:ALBERO_DOWNLOAD_URL = ([Uri]$tempDir).AbsoluteUri.TrimEnd('/')

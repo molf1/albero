@@ -60,7 +60,7 @@ sudo apk add --allow-untrusted --force-non-repository /tmp/albero.apk
 sudo apk del albero
 ```
 
-For `arm64` use the `albero_arm64.deb`, `albero_aarch64.rpm`, or `albero_aarch64.pkg.tar.zst` assets.
+For `arm64` use the `albero_arm64.deb`, `albero_aarch64.rpm`, or `albero_aarch64.pkg.tar.zst` assets. Release files use versionless names and are covered by one `sha256.sum`.
 
 Windows
 

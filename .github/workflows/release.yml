@@ -266,6 +266,11 @@ jobs:
         run: |
           # Remove the granular manifests
           rm -f artifacts/*-dist-manifest.json
+      # Custom step: cargo-dist 0.34 cannot emit only a unified checksum and its
+      # sha256.sum cannot include Linux packages built outside cargo-dist.
+      - name: Generate single SHA-256 checksum file
+        shell: bash
+        run: bash scripts/make-sha256-sum.sh artifacts
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"
