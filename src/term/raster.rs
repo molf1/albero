@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Barrier;
 
 use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive, Vertex};
-use eframe::egui::{Color32, Pos2, Rect, TextureId};
+use eframe::egui::{Pos2, Rect, TextureId};
 
 const F_VALID: u16 = 1;
 const F_TL0: u16 = 2;
@@ -101,14 +101,14 @@ impl Rasterizer {
                         );
                     }
                     Some([px, py]) => {
-                        if let Some(tex) = self.textures.get_mut(id) {
-                            if px + iw <= tex.w && py + ih <= tex.h {
-                                for row in 0..ih {
-                                    let src = row * iw * 4;
-                                    let dst = ((py + row) * tex.w + px) * 4;
-                                    tex.px[dst..dst + iw * 4]
-                                        .copy_from_slice(&raw[src..src + iw * 4]);
-                                }
+                        if let Some(tex) = self.textures.get_mut(id)
+                            && px + iw <= tex.w
+                            && py + ih <= tex.h
+                        {
+                            for row in 0..ih {
+                                let src = row * iw * 4;
+                                let dst = ((py + row) * tex.w + px) * 4;
+                                tex.px[dst..dst + iw * 4].copy_from_slice(&raw[src..src + iw * 4]);
                             }
                         }
                     }
@@ -167,22 +167,151 @@ impl Rasterizer {
         }
     }
 
+    pub fn dirty_rects(&self, tile: usize) -> Option<Vec<(usize, usize, usize, usize)>> {
+        let w = self.w;
+        let h = self.h;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if !self.has_prev || self.prev.len() != self.rgb.len() {
+            return Some(vec![(0, 0, w, h)]);
+        }
+        let tile = tile.max(1);
+        let tw = w.div_ceil(tile);
+        let th = h.div_ceil(tile);
+        let mut tiles = vec![false; tw * th];
+        let cur = &self.rgb;
+        let old = &self.prev;
+        let mut min_x = w;
+        let mut min_y = h;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        let mut any = false;
+        for y in 0..h {
+            let row = y * w * 3;
+            let c = &cur[row..row + w * 3];
+            let o = &old[row..row + w * 3];
+            if c == o {
+                continue;
+            }
+            let ty = y / tile;
+            let mut row_any = false;
+            for x in 0..w {
+                let i = x * 3;
+                if c[i] != o[i] || c[i + 1] != o[i + 1] || c[i + 2] != o[i + 2] {
+                    any = true;
+                    row_any = true;
+                    tiles[ty * tw + x / tile] = true;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x + 1);
+                }
+            }
+            if row_any {
+                min_y = min_y.min(y);
+                max_y = y + 1;
+            }
+        }
+        if !any {
+            return None;
+        }
+        let mut visited = vec![false; tw * th];
+        let mut rects = Vec::new();
+        let mut covered = 0usize;
+        for ty in 0..th {
+            for tx in 0..tw {
+                if !tiles[ty * tw + tx] || visited[ty * tw + tx] {
+                    continue;
+                }
+                let mut x1 = tx;
+                while x1 + 1 < tw && tiles[ty * tw + x1 + 1] && !visited[ty * tw + x1 + 1] {
+                    x1 += 1;
+                }
+                let mut y1 = ty;
+                'grow: while y1 + 1 < th {
+                    for cx in tx..=x1 {
+                        let idx = (y1 + 1) * tw + cx;
+                        if !tiles[idx] || visited[idx] {
+                            break 'grow;
+                        }
+                    }
+                    y1 += 1;
+                }
+                for yy in ty..=y1 {
+                    for xx in tx..=x1 {
+                        visited[yy * tw + xx] = true;
+                        covered += 1;
+                    }
+                }
+                rects.push((
+                    tx * tile,
+                    ty * tile,
+                    ((x1 + 1) * tile).min(w),
+                    ((y1 + 1) * tile).min(h),
+                ));
+            }
+        }
+        if rects.len() > 24 || covered * 100 > tw * th * 55 {
+            Some(vec![(min_x, min_y, max_x, max_y)])
+        } else {
+            Some(rects)
+        }
+    }
+
     pub fn render(&mut self, primitives: &[ClippedPrimitive], pixels_per_point: f32) {
+        self.render_inner(Background::Fill, primitives, pixels_per_point);
+    }
+
+    pub fn render_in_place(&mut self, primitives: &[ClippedPrimitive], pixels_per_point: f32) {
+        self.render_inner(Background::Keep, primitives, pixels_per_point);
+    }
+
+    pub fn restore_rects(&mut self, base: &[u8], rects: &[(usize, usize, usize, usize)]) {
+        if base.len() != self.rgb.len() {
+            return;
+        }
+        let w = self.w;
+        let h = self.h;
+        for &(x0, y0, x1, y1) in rects {
+            let x0 = x0.min(w);
+            let x1 = x1.min(w);
+            let y0 = y0.min(h);
+            let y1 = y1.min(h);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            for y in y0..y1 {
+                let a = (y * w + x0) * 3;
+                let b = (y * w + x1) * 3;
+                self.rgb[a..b].copy_from_slice(&base[a..b]);
+            }
+        }
+    }
+
+    fn render_inner(
+        &mut self,
+        background: Background,
+        primitives: &[ClippedPrimitive],
+        pixels_per_point: f32,
+    ) {
         let w = self.w;
         let h = self.h;
         if w == 0 || h == 0 {
             return;
         }
         let bg = self.bg;
-        for px in self.rgb.chunks_exact_mut(3) {
-            px[0] = bg[0];
-            px[1] = bg[1];
-            px[2] = bg[2];
+        match background {
+            Background::Keep => {}
+            Background::Fill => {
+                for px in self.rgb.as_chunks_mut::<3>().0 {
+                    px[0] = bg[0];
+                    px[1] = bg[1];
+                    px[2] = bg[2];
+                }
+            }
         }
         self.stat_tris = 0;
         self.stat_px = 0;
         self.stat_text_px = 0;
-        let bg_color = Color32::from_rgb(bg[0], bg[1], bg[2]);
         let ppp = pixels_per_point.max(0.1);
         let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(w as f32 / ppp, h as f32 / ppp));
 
@@ -238,7 +367,7 @@ impl Rasterizer {
             .map(|n| n.get())
             .unwrap_or(4);
         let nthreads = avail.clamp(1, 8).min(total.max(1)).min(h.max(1));
-        let single = nthreads <= 1 || total < 2500;
+        let single = nthreads <= 1 || total < 2500 || w.saturating_mul(h) <= 600_000;
 
         let Rasterizer {
             rgb, prep, uvpool, ..
@@ -247,7 +376,7 @@ impl Rasterizer {
         let texs_ref: &[&Texture] = &texs;
 
         if single {
-            prepare_range(entries_ref, 0, prep, uvpool, bg_color, ppp);
+            prepare_range(entries_ref, 0, prep, uvpool, ppp);
             let (px, text_px) = raster_band(rgb, w, 0, h as i32, prep, uvpool, texs_ref, bg);
             self.stat_px = px;
             self.stat_text_px = text_px;
@@ -266,9 +395,9 @@ impl Rasterizer {
             for t in 0..nthreads {
                 let left = nthreads - t;
                 let rem_t = total - tri_base;
-                let take_t = (rem_t + left - 1) / left;
+                let take_t = rem_t.div_ceil(left);
                 let rem_r = h - row_base;
-                let take_r = (rem_r + left - 1) / left;
+                let take_r = rem_r.div_ceil(left);
                 chunks.push((tri_base, tri_base + take_t, row_base, row_base + take_r));
                 tri_base += take_t;
                 row_base += take_r;
@@ -283,31 +412,36 @@ impl Rasterizer {
                 let total_c = total;
                 handles.push(scope.spawn(move || {
                     if te > ts {
+                        // SAFETY: prep_addr points to self.prep of length total; chunks own disjoint ranges and the barrier precedes reads.
                         let prep_chunk = unsafe {
                             std::slice::from_raw_parts_mut(prep_addr as *mut PTri, total_c)
                         };
                         let (_, prep_chunk) = prep_chunk.split_at_mut(ts);
                         let prep_chunk = &mut prep_chunk[..te - ts];
+                        // SAFETY: uv_addr points to self.uvpool of length total; chunks own disjoint ranges and the barrier precedes reads.
                         let uv_full = unsafe {
                             std::slice::from_raw_parts_mut(uv_addr as *mut [f32; 6], total_c)
                         };
                         let (_, uv_chunk) = uv_full.split_at_mut(ts);
                         let uv_chunk = &mut uv_chunk[..te - ts];
-                        prepare_range(entries_c, ts, prep_chunk, uv_chunk, bg_color, ppp);
+                        prepare_range(entries_c, ts, prep_chunk, uv_chunk, ppp);
                     }
                     b.wait();
                     if r1 > r0 {
                         let byte_start = r0 * w * 3;
                         let byte_len = (r1 - r0) * w * 3;
+                        // SAFETY: rgb_addr points to self.rgb of w*h*3 bytes; rows partition the buffer within bounds.
                         let fb = unsafe {
                             std::slice::from_raw_parts_mut(
                                 (rgb_addr as *mut u8).add(byte_start),
                                 byte_len,
                             )
                         };
+                        // SAFETY: prep is fully prepared behind the barrier and only read here for total entries.
                         let all_prep: &[PTri] = unsafe {
                             std::slice::from_raw_parts(prep_addr as *const PTri, total_c)
                         };
+                        // SAFETY: uvpool is fully prepared behind the barrier and only read here for total entries.
                         let all_uv: &[[f32; 6]] = unsafe {
                             std::slice::from_raw_parts(uv_addr as *const [f32; 6], total_c)
                         };
@@ -330,6 +464,12 @@ impl Rasterizer {
         self.stat_text_px = text_px;
         self.stat_tris = total as u64;
     }
+}
+
+#[derive(Clone, Copy)]
+enum Background {
+    Fill,
+    Keep,
 }
 
 struct Entry<'a> {
@@ -387,7 +527,6 @@ fn prepare_range(
     global_start: usize,
     prep_chunk: &mut [PTri],
     uv_chunk: &mut [[f32; 6]],
-    bg_color: Color32,
     ppp: f32,
 ) {
     let global_end = global_start + prep_chunk.len();
@@ -411,7 +550,6 @@ fn prepare_range(
                 entry.clip,
                 entry.tex,
                 g as u32,
-                bg_color,
                 ppp,
             );
             let pos = g - global_start;
@@ -423,6 +561,7 @@ fn prepare_range(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_triangle(
     a: &Vertex,
     b: &Vertex,
@@ -430,16 +569,14 @@ fn prepare_triangle(
     clip: [i32; 4],
     tex: u16,
     global_idx: u32,
-    bg_color: Color32,
     ppp: f32,
 ) -> (PTri, [f32; 6]) {
-    let mut out = PTri::default();
-    out.tex = tex;
+    let mut out = PTri {
+        tex,
+        ..PTri::default()
+    };
     let uvs = [a.uv.x, a.uv.y, b.uv.x, b.uv.y, c.uv.x, c.uv.y];
     let white_uv = a.uv == Pos2::ZERO && b.uv == Pos2::ZERO && c.uv == Pos2::ZERO;
-    if white_uv && a.color == bg_color && b.color == bg_color && c.color == bg_color {
-        return (out, uvs);
-    }
     let va = V::new(a, ppp);
     let mut vb = V::new(b, ppp);
     let mut vc = V::new(c, ppp);
@@ -724,4 +861,263 @@ fn raster_band(
     }
     let _ = bg_rgb;
     (px_total, text_total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{self, Color32, FontId, Stroke, Vec2};
+
+    const W: usize = 96;
+    const H: usize = 64;
+    const BG: [u8; 3] = [10, 14, 12];
+
+    fn draw_frame(ui: &mut egui::Ui, frame: usize) {
+        let painter = ui.painter();
+        let w = W as f32;
+        let h = H as f32;
+        painter.rect_filled(
+            eframe::egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h)),
+            0.0,
+            Color32::from_rgb(BG[0], BG[1], BG[2]),
+        );
+        let (ox, oy, zoom) = match frame {
+            0 => (0.0, 0.0, 1.0),
+            1 => (-5.0, -2.0, 1.35),
+            2 => (-12.0, 1.0, 1.35),
+            _ => (-12.0, 1.0, 1.35),
+        };
+        let trunk = Color32::from_rgb(220, 225, 215);
+        let leaf = Color32::from_rgb(150, 175, 160);
+        painter.rect_filled(
+            eframe::egui::Rect::from_center_size(
+                Pos2::new(44.0 + ox, 38.0 + oy),
+                Vec2::new(7.0 * zoom, 28.0 * zoom),
+            ),
+            0.0,
+            trunk,
+        );
+        for (dx, dy, r, tone) in [
+            (-18.0f32, -18.0f32, 11.0f32, 170u8),
+            (0.0, -24.0, 13.0, 190),
+            (18.0, -18.0, 11.0, 160),
+            (-8.0, -8.0, 8.0, 140),
+        ] {
+            painter.circle_filled(
+                Pos2::new(44.0 + ox + dx * zoom, 30.0 + oy + dy * zoom),
+                r * zoom,
+                Color32::from_rgb(tone, tone + 12, tone),
+            );
+        }
+        painter.line_segment(
+            [Pos2::new(10.0 + ox, 52.0 + oy), Pos2::new(44.0, 30.0 + oy)],
+            Stroke::new(1.4, leaf),
+        );
+        painter.text(
+            Pos2::new(4.0 + ox, 4.0 + oy),
+            eframe::egui::Align2::LEFT_TOP,
+            "feature/01",
+            FontId::monospace(8.0),
+            Color32::from_rgb(235, 235, 225),
+        );
+        if frame == 3 {
+            painter.circle_filled(Pos2::new(34.0, 18.0), 4.5, Color32::from_rgb(255, 190, 120));
+            painter.line_segment(
+                [Pos2::new(34.0, 18.0), Pos2::new(45.0, 12.0)],
+                Stroke::new(1.0, Color32::from_rgb(255, 210, 150)),
+            );
+        }
+        if frame >= 4 {
+            let mini =
+                eframe::egui::Rect::from_min_size(Pos2::new(72.0, 5.0), Vec2::new(19.0, 15.0));
+            painter.rect_filled(mini, 2.0, Color32::from_rgb(22, 28, 24));
+            painter.rect_filled(
+                eframe::egui::Rect::from_min_size(Pos2::new(77.0, 9.0), Vec2::new(9.0, 7.0)),
+                0.0,
+                Color32::from_rgb(170, 175, 165),
+            );
+            painter.line_segment(
+                [Pos2::new(72.0, 5.0), Pos2::new(91.0, 5.0)],
+                Stroke::new(1.0, Color32::from_rgb(255, 190, 120)),
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_render_matches_clean_buffer_for_zoom_pan_hover_minimap() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut raster = Rasterizer::new(BG);
+        raster.resize(W, H);
+        for frame in 0..5 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(W as f32, H as f32),
+                )),
+                time: Some(frame as f64 / 60.0),
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| draw_frame(ui, frame));
+            raster.apply_textures(&output.textures_delta);
+            output.textures_delta.clear();
+            let primitives = ctx.tessellate(output.shapes, 1.0);
+            raster.render(&primitives, 1.0);
+
+            let mut clean = Rasterizer::new(BG);
+            clean.resize(W, H);
+            for (id, tex) in &raster.textures {
+                clean.textures.insert(
+                    *id,
+                    Texture {
+                        w: tex.w,
+                        h: tex.h,
+                        px: tex.px.clone(),
+                    },
+                );
+            }
+            clean.render(&primitives, 1.0);
+            assert_eq!(
+                raster.rgb, clean.rgb,
+                "incremental raster differs from clean buffer at frame {frame}"
+            );
+            assert!(raster.rgb.as_chunks::<3>().0.iter().any(|p| p != &BG));
+        }
+    }
+
+    #[test]
+    fn later_background_coloured_rect_covers_earlier_shapes() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(W as f32, H as f32),
+            )),
+            time: Some(0.0),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter();
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(W as f32, H as f32)),
+                0.0,
+                Color32::from_rgb(220, 220, 220),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(20.0, 16.0), Vec2::new(30.0, 20.0)),
+                0.0,
+                Color32::from_rgb(BG[0], BG[1], BG[2]),
+            );
+        });
+        let mut raster = Rasterizer::new(BG);
+        raster.resize(W, H);
+        raster.apply_textures(&output.textures_delta);
+        output.textures_delta.clear();
+        let primitives = ctx.tessellate(output.shapes, 1.0);
+        raster.render(&primitives, 1.0);
+        for y in 18..34 {
+            for x in 22..48 {
+                let i = (y * W + x) * 3;
+                assert_eq!(
+                    &raster.rgb[i..i + 3],
+                    &BG,
+                    "background-coloured panel must cover earlier content at ({x},{y})"
+                );
+            }
+        }
+        let i = (4 * W + 4) * 3;
+        assert_eq!(&raster.rgb[i..i + 3], &[220, 220, 220]);
+    }
+
+    #[test]
+    fn dirty_rects_cover_scattered_changes_and_skip_clean_frames() {
+        let mut raster = Rasterizer::new([0, 0, 0]);
+        raster.resize(96, 64);
+        raster.has_prev = true;
+        raster.prev.fill(0);
+        raster.rgb.fill(0);
+        let mut changed = Vec::new();
+        for (ox, oy) in [(9usize, 11usize), (80, 50)] {
+            for y in oy..oy + 2 {
+                for x in ox..ox + 2 {
+                    let i = (y * 96 + x) * 3;
+                    raster.rgb[i..i + 3].copy_from_slice(&[220, 40, 20]);
+                    changed.push((x, y));
+                }
+            }
+        }
+        let rects = raster.dirty_rects(16).expect("changes detected");
+        assert!(rects.len() >= 2, "islands should stay separate: {rects:?}");
+        for (x, y) in changed {
+            assert!(
+                rects
+                    .iter()
+                    .any(|&(x0, y0, x1, y1)| x >= x0 && x < x1 && y >= y0 && y < y1),
+                "changed pixel ({x},{y}) uncovered by {rects:?}"
+            );
+        }
+        raster.mark_clean();
+        assert!(raster.dirty_rects(16).is_none());
+    }
+
+    #[test]
+    fn static_base_in_place_overlay_matches_clean_render() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let base_raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(W as f32, H as f32),
+            )),
+            time: Some(0.0),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(base_raw.clone(), |ui| draw_frame(ui, 0));
+        let mut raster = Rasterizer::new(BG);
+        raster.resize(W, H);
+        raster.apply_textures(&output.textures_delta);
+        output.textures_delta.clear();
+        let base_primitives = ctx.tessellate(output.shapes, 1.0);
+        raster.render(&base_primitives, 1.0);
+        let base = raster.rgb.clone();
+
+        let overlay = |ui: &mut egui::Ui, frame: usize| {
+            ui.painter().circle_filled(
+                Pos2::new(14.0 + frame as f32 * 19.0, 12.0 + (frame % 3) as f32 * 11.0),
+                5.0,
+                Color32::from_rgb(200, 80, 40),
+            );
+        };
+        let mut dirty = Vec::new();
+        for frame in 0..4 {
+            raster.restore_rects(&base, &dirty);
+            let mut raw = base_raw.clone();
+            raw.time = Some((frame + 1) as f64 / 12.0);
+            let mut output = ctx.run_ui(raw, |ui| overlay(ui, frame));
+            output.textures_delta.clear();
+            let primitives = ctx.tessellate(output.shapes, 1.0);
+            raster.render_in_place(&primitives, 1.0);
+            dirty = raster.dirty_rects(16).expect("overlay changed pixels");
+
+            let mut clean = Rasterizer::new(BG);
+            clean.resize(W, H);
+            for (id, tex) in &raster.textures {
+                clean.textures.insert(
+                    *id,
+                    Texture {
+                        w: tex.w,
+                        h: tex.h,
+                        px: tex.px.clone(),
+                    },
+                );
+            }
+            clean.render(&base_primitives, 1.0);
+            clean.render_in_place(&primitives, 1.0);
+            assert_eq!(raster.rgb, clean.rgb, "overlay differs at frame {frame}");
+        }
+    }
 }

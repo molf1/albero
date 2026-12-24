@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
 
 use super::geom::{GP, PI, hash_u};
@@ -68,28 +67,27 @@ impl Glyph {
     }
 }
 
-pub const FALL_GLYPHS: [Glyph; 5] = [
-    Glyph::Quote,
-    Glyph::Comma,
-    Glyph::Star,
-    Glyph::Tilde,
-    Glyph::Backtick,
-];
-
 fn a8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 pub fn branch_tint(branch: usize) -> [i16; 3] {
-    if branch == 0 {
-        return [3, 1, -2];
+    let cfg = crate::config::config();
+    if !cfg.theme.branch_tints {
+        return [0, 0, 0];
     }
-    let h = (branch as f32 * 0.618_034 + 0.18).fract() * std::f32::consts::TAU;
-    [
-        (h.cos() * 17.0).round() as i16,
-        ((h - 2.094_395).cos() * 17.0).round() as i16,
-        ((h - 4.188_79).cos() * 17.0).round() as i16,
-    ]
+    let raw = if branch == 0 {
+        [3, 1, -2]
+    } else {
+        let h = (branch as f32 * 0.618_034 + 0.18).fract() * std::f32::consts::TAU;
+        [
+            (h.cos() * 24.0).round() as i16,
+            ((h - 2.094_395).cos() * 24.0).round() as i16,
+            ((h - 4.188_79).cos() * 24.0).round() as i16,
+        ]
+    };
+    let scale = cfg.branch_tint_strength;
+    raw.map(|value| (value as f32 * scale).round() as i16)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,10 +120,27 @@ fn tone_color(role: GlyphRole, tone: f32, alpha: f32, tint: [i16; 3]) -> Color32
     )
 }
 
-/// Draws one terminal character as a small set of vector strokes/dots.
+pub trait GlyphSink {
+    fn line_segment(&mut self, points: [Pos2; 2], stroke: Stroke);
+    fn circle_filled(&mut self, center: Pos2, radius: f32, color: Color32);
+}
+
+pub struct PainterSink<'a>(pub &'a Painter);
+
+impl GlyphSink for PainterSink<'_> {
+    fn line_segment(&mut self, points: [Pos2; 2], stroke: Stroke) {
+        self.0.line_segment(points, stroke);
+    }
+
+    fn circle_filled(&mut self, center: Pos2, radius: f32, color: Color32) {
+        self.0.circle_filled(center, radius, color);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn draw_glyph(
+pub fn draw_glyph_role(
     painter: &Painter,
+    role: GlyphRole,
     glyph: Glyph,
     center: Pos2,
     w: f32,
@@ -134,10 +149,11 @@ pub fn draw_glyph(
     tone: f32,
     alpha: f32,
     thick: f32,
+    tint: [i16; 3],
 ) {
-    draw_glyph_role(
-        painter,
-        GlyphRole::Ink,
+    draw_glyph_role_to(
+        &mut PainterSink(painter),
+        role,
         glyph,
         center,
         w,
@@ -146,13 +162,13 @@ pub fn draw_glyph(
         tone,
         alpha,
         thick,
-        [0, 0, 0],
+        tint,
     );
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_glyph_role(
-    painter: &Painter,
+pub fn draw_glyph_role_to<S: GlyphSink>(
+    sink: &mut S,
     role: GlyphRole,
     glyph: Glyph,
     center: Pos2,
@@ -178,76 +194,138 @@ pub fn draw_glyph_role(
         let y = v * h;
         Pos2::new(center.x + x * cr - y * sr, center.y + x * sr + y * cr)
     };
-    let seg = |u1: f32, v1: f32, u2: f32, v2: f32| {
-        painter.line_segment([pt(u1, v1), pt(u2, v2)], Stroke::new(thick, col));
-    };
-    let dot = |u: f32, v: f32, r: f32| {
-        painter.circle_filled(pt(u, v), r, col);
-    };
+    macro_rules! seg {
+        ($u1:expr, $v1:expr, $u2:expr, $v2:expr) => {
+            sink.line_segment([pt($u1, $v1), pt($u2, $v2)], Stroke::new(thick, col))
+        };
+    }
+    macro_rules! dot {
+        ($u:expr, $v:expr, $r:expr) => {
+            sink.circle_filled(pt($u, $v), $r, col)
+        };
+    }
     let dot_r = (thick * 0.66).max(0.55);
-    let ring = |cy: f32, rad: f32, sides: usize| {
-        let mut prev = pt(rad, cy);
-        for i in 1..=sides {
-            let a = i as f32 / sides as f32 * 2.0 * PI + 0.26;
-            let p = pt(rad * a.cos(), cy + rad * a.sin());
-            painter.line_segment([prev, p], Stroke::new(thick, col));
-            prev = p;
-        }
-    };
+    macro_rules! ring {
+        ($cy:expr, $rad:expr, $sides:expr) => {{
+            let mut prev = pt($rad, $cy);
+            for i in 1..=$sides {
+                let a = i as f32 / $sides as f32 * 2.0 * PI + 0.26;
+                let p = pt($rad * a.cos(), $cy + $rad * a.sin());
+                sink.line_segment([prev, p], Stroke::new(thick, col));
+                prev = p;
+            }
+        }};
+    }
     match glyph {
-        Glyph::Dot => dot(-0.12, 0.30, dot_r),
+        Glyph::Dot => dot!(-0.12, 0.30, dot_r),
         Glyph::Comma => {
-            dot(-0.10, 0.24, dot_r);
-            seg(0.02, 0.28, -0.10, 0.49);
+            dot!(-0.10, 0.24, dot_r);
+            seg!(0.02, 0.28, -0.10, 0.49);
         }
-        Glyph::Quote => seg(0.10, -0.44, 0.04, -0.25),
-        Glyph::Backtick => seg(-0.22, -0.42, 0.03, -0.23),
+        Glyph::Quote => seg!(0.10, -0.44, 0.04, -0.25),
+        Glyph::Backtick => seg!(-0.22, -0.42, 0.03, -0.23),
         Glyph::Colon => {
-            dot(-0.08, -0.18, dot_r);
-            dot(-0.08, 0.20, dot_r);
+            dot!(-0.08, -0.18, dot_r);
+            dot!(-0.08, 0.20, dot_r);
         }
         Glyph::Semi => {
-            dot(-0.08, -0.18, dot_r);
-            dot(-0.08, 0.16, dot_r);
-            seg(-0.04, 0.24, -0.17, 0.46);
+            dot!(-0.08, -0.18, dot_r);
+            dot!(-0.08, 0.16, dot_r);
+            seg!(-0.04, 0.24, -0.17, 0.46);
         }
         Glyph::Star => {
-            seg(-0.29, 0.0, 0.29, 0.0);
-            seg(-0.15, -0.35, 0.15, 0.35);
-            seg(-0.15, 0.35, 0.15, -0.35);
+            seg!(-0.29, 0.0, 0.29, 0.0);
+            seg!(-0.15, -0.35, 0.15, 0.35);
+            seg!(-0.15, 0.35, 0.15, -0.35);
         }
         Glyph::Plus => {
-            seg(-0.29, 0.0, 0.29, 0.0);
-            seg(0.0, -0.42, 0.0, 0.42);
+            seg!(-0.29, 0.0, 0.29, 0.0);
+            seg!(0.0, -0.42, 0.0, 0.42);
         }
         Glyph::X => {
-            seg(-0.27, -0.36, 0.27, 0.36);
-            seg(-0.27, 0.36, 0.27, -0.36);
+            seg!(-0.27, -0.36, 0.27, 0.36);
+            seg!(-0.27, 0.36, 0.27, -0.36);
         }
-        Glyph::Slash => seg(-0.30, 0.41, 0.30, -0.41),
-        Glyph::Backslash => seg(-0.30, -0.41, 0.30, 0.41),
-        Glyph::Pipe => seg(0.0, -0.42, 0.0, 0.42),
-        Glyph::Underscore => seg(-0.36, 0.41, 0.36, 0.41),
-        Glyph::Dash => seg(-0.27, 0.02, 0.27, 0.02),
+        Glyph::Slash => seg!(-0.30, 0.41, 0.30, -0.41),
+        Glyph::Backslash => seg!(-0.30, -0.41, 0.30, 0.41),
+        Glyph::Pipe => seg!(0.0, -0.42, 0.0, 0.42),
+        Glyph::Underscore => seg!(-0.36, 0.41, 0.36, 0.41),
+        Glyph::Dash => seg!(-0.27, 0.02, 0.27, 0.02),
         Glyph::Tilde => {
-            seg(-0.35, 0.08, -0.17, -0.06);
-            seg(-0.17, -0.06, 0.02, 0.08);
-            seg(0.02, 0.08, 0.35, -0.05);
+            seg!(-0.35, 0.08, -0.17, -0.06);
+            seg!(-0.17, -0.06, 0.02, 0.08);
+            seg!(0.02, 0.08, 0.35, -0.05);
         }
-        Glyph::LowerO => ring(0.0, 0.23, 6),
-        Glyph::UpperO => ring(0.0, 0.36, 7),
+        Glyph::LowerO => ring!(0.0, 0.23, 6),
+        Glyph::UpperO => ring!(0.0, 0.36, 7),
         Glyph::At => {
-            ring(0.0, 0.37, 7);
-            dot(0.0, 0.0, dot_r * 1.05);
+            ring!(0.0, 0.37, 7);
+            dot!(0.0, 0.0, dot_r * 1.05);
         }
         Glyph::Caret => {
-            seg(-0.28, 0.22, 0.0, -0.27);
-            seg(0.0, -0.27, 0.28, 0.22);
+            seg!(-0.28, 0.22, 0.0, -0.27);
+            seg!(0.0, -0.27, 0.28, 0.22);
         }
         Glyph::Equals => {
-            seg(-0.26, -0.10, 0.26, -0.10);
-            seg(-0.26, 0.14, 0.26, 0.14);
+            seg!(-0.26, -0.10, 0.26, -0.10);
+            seg!(-0.26, 0.14, 0.26, 0.14);
         }
+    }
+}
+
+pub fn draw_leaf_shape_to<S: GlyphSink>(
+    sink: &mut S,
+    base: Pos2,
+    tip: Pos2,
+    width: f32,
+    tone: f32,
+    alpha: f32,
+    tint: [i16; 3],
+) {
+    if alpha <= 0.006 || width <= 0.4 {
+        return;
+    }
+    let axis = tip - base;
+    let len = axis.length();
+    if len < 6.0 {
+        return;
+    }
+    let dir = axis / len;
+    let normal = Vec2::new(-dir.y, dir.x);
+    let petiole = len * 0.27;
+    let blade_base = base + dir * petiole;
+    let blade_len = len - petiole;
+    let outline = tone_color(GlyphRole::Leaf, tone, alpha, tint);
+    let vein = tone_color(GlyphRole::Leaf, (tone - 0.16).max(0.0), alpha * 0.85, tint);
+    let outline_w = (width * 0.065).clamp(1.05, 1.8);
+    let vein_w = (width * 0.045).clamp(0.8, 1.3);
+    sink.line_segment([base, blade_base], Stroke::new(outline_w * 0.9, outline));
+    const STEPS: usize = 16;
+    let mut top: [Pos2; STEPS + 1] = [Pos2::ZERO; STEPS + 1];
+    let mut bottom: [Pos2; STEPS + 1] = [Pos2::ZERO; STEPS + 1];
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let profile = (std::f32::consts::PI * t.powf(0.85))
+            .sin()
+            .max(0.0)
+            .powf(0.85);
+        let center = blade_base + dir * (blade_len * t);
+        let half = width * profile;
+        top[i] = center + normal * half;
+        bottom[i] = center - normal * half;
+    }
+    for i in 0..STEPS {
+        sink.line_segment([top[i], top[i + 1]], Stroke::new(outline_w, outline));
+        sink.line_segment([bottom[i], bottom[i + 1]], Stroke::new(outline_w, outline));
+    }
+    let vein_end = tip;
+    sink.line_segment([blade_base, vein_end], Stroke::new(vein_w, vein));
+    for i in 1..=3 {
+        let t = i as f32 / 4.0;
+        let at = blade_base + dir * (blade_len * (t * 0.72 + 0.10));
+        let reach = width * (0.52 - 0.12 * i as f32);
+        sink.line_segment([at, at + normal * reach], Stroke::new(vein_w * 0.8, vein));
+        sink.line_segment([at, at - normal * reach], Stroke::new(vein_w * 0.8, vein));
     }
 }
 
@@ -260,14 +338,6 @@ struct Cell {
     tint: [i16; 3],
     dx: f32,
     dy: f32,
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct GlyphCounts {
-    pub total: usize,
-    pub canopy: usize,
-    pub wood: usize,
-    pub ground: usize,
 }
 
 struct Lobe {
@@ -318,7 +388,6 @@ pub struct GlyphGrid {
     field: Vec<f32>,
     field_pad: Vec<usize>,
     lobes: Vec<Lobe>,
-    counts: GlyphCounts,
 }
 
 impl Default for GlyphGrid {
@@ -335,7 +404,6 @@ impl Default for GlyphGrid {
             field: Vec::new(),
             field_pad: Vec::new(),
             lobes: Vec::new(),
-            counts: GlyphCounts::default(),
         }
     }
 }
@@ -395,12 +463,16 @@ const SET_F: [Glyph; 6] = [
     Glyph::LowerO,
     Glyph::Caret,
 ];
+const SET_SPROUT: [Glyph; 6] = [
+    Glyph::LowerO,
+    Glyph::Comma,
+    Glyph::UpperO,
+    Glyph::Star,
+    Glyph::Tilde,
+    Glyph::Semi,
+];
 
 impl GlyphGrid {
-    pub fn counts(&self) -> GlyphCounts {
-        self.counts
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn write_cell(
         &mut self,
@@ -848,9 +920,21 @@ impl GlyphGrid {
             }
             active.push(pi);
         }
+        let sprout_scene = scene.dag.commits.len() < 10;
         self.lobes.clear();
         for &pi in &active {
             let pad = &scene.pads[pi];
+            if sprout_scene {
+                for _ in 0..5 {
+                    self.lobes.push(Lobe {
+                        cx: pad.center.x,
+                        cy: pad.center.y,
+                        rx: pad.rx,
+                        ry: pad.ry,
+                    });
+                }
+                continue;
+            }
             for (li, &(bx, by, br)) in BASE_LOBES.iter().enumerate() {
                 let hx = hash_u(seed, 9000 + pi as u64 * 37 + li as u64);
                 let hy = hash_u(seed, 9500 + pi as u64 * 41 + li as u64);
@@ -919,11 +1003,21 @@ impl GlyphGrid {
                     for l in ls {
                         let dx = (wx - l.cx) / l.rx;
                         let dy = (wy - l.cy) / l.ry;
-                        let d2 = dx * dx + dy * dy;
-                        if d2 < 1.0 {
-                            let v = 1.0 - d2.sqrt();
-                            if v > f {
-                                f = v;
+                        if sprout_scene && l.rx > l.ry * 1.25 {
+                            let d = dx.abs().powf(1.6) + dy.abs().powf(1.6);
+                            if d < 1.0 {
+                                let v = 1.0 - d.powf(1.0 / 1.6);
+                                if v > f {
+                                    f = v;
+                                }
+                            }
+                        } else {
+                            let d2 = dx * dx + dy * dy;
+                            if d2 < 1.0 {
+                                let v = 1.0 - d2.sqrt();
+                                if v > f {
+                                    f = v;
+                                }
                             }
                         }
                     }
@@ -990,7 +1084,9 @@ impl GlyphGrid {
                     * leaf_bright;
                 let alpha = (0.82 + 0.16 * wnorm) - 0.06 * decor;
                 let tsel = ((t + 0.10 * (n3 - 0.5)).clamp(0.0, 1.0)) * (0.44 + 0.56 * decor);
-                let set: &[Glyph] = if tsel < 0.34 {
+                let set: &[Glyph] = if sprout_scene {
+                    &SET_SPROUT
+                } else if tsel < 0.34 {
                     &SET_A
                 } else if tsel < 0.46 {
                     &SET_B
@@ -1106,27 +1202,16 @@ impl GlyphGrid {
                 self.write_empty(col, row, PRIO_GROUND, glyph, blade_tone, a);
             }
         }
-
-        self.recount();
     }
 
-    fn recount(&mut self) {
-        let mut c = GlyphCounts::default();
-        for cell in &self.cells {
-            if cell.prio == 0 {
-                continue;
-            }
-            c.total += 1;
-            match cell.prio {
-                PRIO_CANOPY => c.canopy += 1,
-                PRIO_GROUND => c.ground += 1,
-                _ => c.wood += 1,
-            }
-        }
-        self.counts = c;
-    }
-
-    pub fn draw(&self, painter: &Painter, lod: &Lod, time: f32, reduced: bool, reveal: f32) {
+    pub fn draw_to<S: GlyphSink>(
+        &self,
+        sink: &mut S,
+        lod: &Lod,
+        time: f32,
+        reduced: bool,
+        reveal: f32,
+    ) {
         let reveal = reveal.clamp(0.0, 1.0);
         for row in 0..self.rows {
             let cy0 = self.oy + (row as f32 + 0.5) * self.ch;
@@ -1210,8 +1295,8 @@ impl GlyphGrid {
                     PRIO_GROUND => GlyphRole::Ground,
                     _ => GlyphRole::Wood,
                 };
-                draw_glyph_role(
-                    painter,
+                draw_glyph_role_to(
+                    sink,
                     role,
                     Glyph::from_u8(cell.glyph),
                     Pos2::new(px, py),

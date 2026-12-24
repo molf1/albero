@@ -45,8 +45,12 @@ jobs:
             assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)"
             if printf '%s\n' "$assets" | grep -qx 'albero-x86_64-unknown-linux-gnu.tar.xz' \
               && printf '%s\n' "$assets" | grep -qx 'albero-x86_64-unknown-linux-musl.tar.xz' \
-              && printf '%s\n' "$assets" | grep -qx 'albero-aarch64-unknown-linux-gnu.tar.xz'; then
-              echo "Release $RELEASE_TAG archives are ready"
+              && printf '%s\n' "$assets" | grep -qx 'albero-aarch64-unknown-linux-gnu.tar.xz' \
+              && printf '%s\n' "$assets" | grep -qx 'albero-x86_64-pc-windows-msvc.zip' \
+              && printf '%s\n' "$assets" | grep -qx 'albero-installer.sh' \
+              && printf '%s\n' "$assets" | grep -qx 'albero-installer.ps1' \
+              && printf '%s\n' "$assets" | grep -qx 'sha256.sum'; then
+              echo "Release $RELEASE_TAG archives and checksum are ready"
               exit 0
             fi
             sleep 5
@@ -54,19 +58,28 @@ jobs:
           echo "Timed out waiting for release $RELEASE_TAG archives" >&2
           exit 1
 
-      - name: Download release archives
+      - name: Download release artifacts
         run: |
           mkdir -p downloads dist
-          gh release download "$RELEASE_TAG" --dir downloads --pattern 'albero-*.tar.xz'
+          gh release download "$RELEASE_TAG" --dir downloads --pattern 'albero-*'
 
       - name: Build packages
         run: bash packaging/linux/build-packages.sh "$RELEASE_TAG" downloads dist
 
-      - name: Upload packages to release
+      - name: Generate and verify unified SHA-256 checksums
+        shell: bash
+        run: |
+          cp downloads/* dist/
+          bash scripts/make-sha256-sum.sh dist
+          (cd dist && sha256sum -c sha256.sum)
+
+      - name: Upload packages and checksum to release
         shell: bash
         run: |
           for attempt in 1 2 3; do
-            if gh release upload "$RELEASE_TAG" dist/* --clobber; then
+            if gh release upload "$RELEASE_TAG" \
+              dist/albero_*.deb dist/albero_*.rpm dist/albero_*.pkg.tar.zst dist/albero_*.apk dist/sha256.sum \
+              --clobber; then
               exit 0
             fi
             sleep 5

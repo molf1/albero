@@ -1,0 +1,10 @@
+[package]
+name = "albero-core"
+version = "0.1.4"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+repository = "https://github.com/molf1/albero"
+
+[dependencies]
+gix = { version = "0.91.0", default-features = false, features = ["sha1"] }

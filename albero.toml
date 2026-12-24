@@ -10,12 +10,19 @@
 # sections are written in [brackets]. Colours are quoted hex:
 # "#rrggbb" or "#rgb". Uncomment a line to change it.
 #
-# Built-in themes: default | moonlit | paper | sakura
-# Uncomment ONE line below to try a whole theme at once:
+# Built-in themes: default | classic | moonlit | paper | sakura
+#   default  — black-and-white terminal look (black, white and greys)
+#   classic  — previous colourful default (amber HEAD, green foliage, wood tones)
 #   moonlit  — night sky: deep blue canvas, silver-blue foliage, animated stars + comets
 #   paper    — light ivory canvas, ink wood, forest-green foliage, red sun rising above the tree
 #   sakura   — dark plum canvas, blossom-pink foliage, lakeside shore with falling leaves
+#
+# To restore the previous colourful default look, set:
+#   theme = "classic"
+# (or enable colours on the monochrome default with [tree] branch_tints = true and
+#  [window] / [tree] colour overrides below).
 theme = "default"
+# theme = "classic"
 # theme = "moonlit"
 # theme = "paper"
 # theme = "sakura"
@@ -24,25 +31,28 @@ theme = "default"
 [window]
 # width      = 900         # initial window width in pixels (320..7680)
 # height     = 600         # initial window height in pixels (320..7680)
-# background = "#0b0f0c"   # full window canvas (can be black, white or any colour)
-# surface    = "#0d110e"   # HUD, inspector and panel fill
-# border     = "#242b26"   # panel and HUD borders
-# text       = "#e8efe9"   # primary text and icons
-# muted      = "#68736b"   # secondary text, hints and inactive chrome
-# accent     = "#ffb87a"   # HEAD, highlights and selected refs
-# error      = "#e28676"   # error messages
-# addition   = "#84be8a"   # added lines in diffs
-# deletion   = "#d48480"   # removed lines in diffs
+# background = "#000000"   # full window canvas (black in default)
+# surface    = "#000000"   # panel fill (black in default)
+# border     = "#5a5a5a"   # TUI frame lines
+# text       = "#d0d0d0"   # primary text and icons (white in classic)
+# muted      = "#7a7a7a"   # secondary text, hints and inactive chrome
+# accent     = "#ffffff"   # HEAD, highlights and selected refs
+# error      = "#ffffff"   # error banners invert to light fill + dark text
+# addition   = "#a8a8a8"   # added lines in diffs
+# deletion   = "#787878"   # removed lines in diffs
 
 # ── Tree colours and shape ───────────────────────────────────────────────────
 [tree]
-# wood_dark  = "#707873"   # old / distant trunk, limbs and commit markers
-# wood_light = "#e8eee7"   # fresh trunk tips and new commits
-# leaf_dark  = "#4a554f"   # dim / old foliage
-# leaf_light = "#f6f9f6"   # bright / fresh foliage
-# ground     = "#8a968e"   # horizon, roots, grass and pebbles
+# wood_dark  = "#4a4a4a"   # old / distant trunk, limbs and commit markers
+# wood_light = "#f5f5f5"   # fresh trunk tips and new commits
+# leaf_dark  = "#353535"   # dim / old foliage
+# leaf_light = "#ffffff"   # bright / fresh foliage
+# ground     = "#808080"   # horizon, roots, grass and pebbles
 # shape_seed = 0           # 0 = stable repo-specific tree; any other integer reshapes it
-# branch_tints = true      # subtle per-branch foliage hue shifts
+# branch_tints = false     # subtle per-branch hue shifts (off in monochrome default)
+# branch_tint_strength = 1.0 # 0.0..=2.0; scales branch tint strength (0 turns tints off)
+# commit_size = 1.0        # 0.5..=2.0; scales every commit marker
+# commit_brightness = 1.0  # 0.2..=2.0; dims or brightens commit markers
 
 # ── Scene extras ─────────────────────────────────────────────────────────────
 [scene]
@@ -52,10 +62,20 @@ theme = "default"
 # stars      = false       # animated twinkling starfield (moonlit enables this)
 # comets     = false       # occasional slow comet trails across the sky (moonlit enables this)
 # lake       = false       # minimalist lake beside the tree with falling leaves and ripples (sakura enables this)
-# rising_sun = false       # red sun rises slowly from behind the horizon and stays above the tree (paper enables this)
+# rising_sun = false       # sun rises slowly from behind the horizon and stays above the tree (paper enables this)
+# idle_animation = "always" # always | stop; stop pauses background effects after 2 s without input
+# idle_fps = 12          # 1..=60; ambient/theme animation rate while idle
+# interaction_fps = 60   # 1..=60; zoom, pan and hover animation rate
+
+# ── Interface overlays ───────────────────────────────────────────────────────
+[ui]
+# minimap        = true         # show the minimap once zoomed in at least 3x
+# minimap_corner = "top-right"  # top-right | top-left | bottom-right | bottom-left
 
 # ── Example: warm paper custom palette ───────────────────────────────────────
-# Uncomment the whole block to start from a hand-tuned light theme.
+# Uncomment the whole block to start from a hand-tuned light theme. Colours are
+# opt-in: theme = "classic" restores the previous colourful default, while
+# moonlit, paper and sakura are coloured themes.
 # [window]
 # background = "#f3efe4"
 # surface    = "#ebe5d8"

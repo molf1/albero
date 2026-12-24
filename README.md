@@ -1,211 +1,205 @@
 <div align="center">
 
-<img src="assets/icon.png" alt="Albero bonsai icon" width="72">
+```text
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                 MOLF1⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣰⣆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣰⣿⣿⡆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      albero                          ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢿⡿⠁⢀⣾⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ──────────────────────────────  ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣄⠀⠀⢸⡇⠀⣾⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      history   every commit, one tree⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣼⣿⣆⠀⢸⡇⢠⣿⣿⠏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      trunk     the default branch    ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢻⣿⣟⠀⢸⣷⡿⠁⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      limbs     branches and merges   ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠏⢻⣦⢸⡟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      inspect   commit → file → diff  ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢻⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      runs in   Kitty · Sixel · window⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢹⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      access    read-only · offline   ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      "grown, not drawn"              ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣦⣶⣼⣧⣶⣴⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠉⠉⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
+```
 
-# Albero
+</div>
 
-**Git history, grown as a living bonsai.**
+> **A mirror, not a linter.** Albero shows your history as it is. The shape of
+> the tree is not a score of code quality or of anyone's work. Merges, side
+> branches and messy spots are a normal part of real projects. Please don't
+> rewrite useful history just to grow a prettier tree, and don't use it to judge
+> others.
 
-<sub>Read-only · local-first · terminal-native</sub>
+---
 
-<br>
+## ┌─ what you get
 
-<a href="https://molf1.github.io/albero/"><b>albero site ↗</b></a>
-&nbsp;·&nbsp;
-<a href="#demo">Demo</a>
-&nbsp;·&nbsp;
-<a href="#showcase">Showcase</a>
-&nbsp;·&nbsp;
-<a href="#themes">Themes</a>
-&nbsp;·&nbsp;
-<a href="#customize">Customize</a>
-&nbsp;·&nbsp;
-<a href="#install">Install</a>
-&nbsp;·&nbsp;
-<a href="#features">Features</a>
-&nbsp;·&nbsp;
-<a href="#build">Build</a>
+| | |
+|---|---|
+| **Living tree** | The default branch is the trunk, branches are limbs, merges arc between parents. |
+| **Every commit** | The full local history loads once. Zoom in to reach single commits. |
+| **Inspector** | Click a commit for details and changed files, click a file for its diff. |
+| **Terminal look** | Black and white by default, thin frames, text in the corners. |
+| **Tree only** | Press `F1` to hide everything except the tree and its effects. |
+| **Quiet** | Read-only and offline. Albero never writes to Git and never uses the network. |
 
-## Install
+## ┌─ install
 
-Linux
+**Linux**
 
 ```sh
 curl -fsSL https://molf1.github.io/albero/install.sh | sh
 ```
 
-The install script uses the system package manager when available (`apt`, `dnf`, `yum`, `zypper`, `pacman`, or `apk`) and falls back to a user-local install with `albero uninstall`.
-
-Package managers
-
-```sh
-# Debian / Ubuntu
-curl -fL -o albero.deb https://github.com/molf1/albero/releases/latest/download/albero_amd64.deb
-sudo apt install ./albero.deb
-sudo apt remove albero
-
-# Fedora / RHEL / openSUSE
-curl -fL -o albero.rpm https://github.com/molf1/albero/releases/latest/download/albero_x86_64.rpm
-sudo dnf install ./albero.rpm
-sudo dnf remove albero
-
-# Arch Linux
-curl -fL -o albero.pkg.tar.zst https://github.com/molf1/albero/releases/latest/download/albero_x86_64.pkg.tar.zst
-sudo pacman -U ./albero.pkg.tar.zst
-sudo pacman -R albero
-
-# Alpine Linux
-wget -qO /tmp/albero.apk https://github.com/molf1/albero/releases/latest/download/albero_x86_64.apk
-sudo apk add --allow-untrusted --force-non-repository /tmp/albero.apk
-sudo apk del albero
-```
-
-For `arm64` use the `albero_arm64.deb`, `albero_aarch64.rpm`, or `albero_aarch64.pkg.tar.zst` assets.
-
-Windows
+**Windows**
 
 ```powershell
 irm https://molf1.github.io/albero/install.ps1 | iex
 ```
 
-<sub>Installs the latest release, registers Albero in the system and adds a clean uninstaller.<br>
-Remove anytime with your package manager or <code>albero uninstall</code> (Windows also lists Albero in Settings → Apps).<br>
-Prebuilt binaries: Linux x86_64 (glibc + musl/Alpine) / arm64 · Windows x86_64. macOS builds are coming soon.</sub>
+<details>
+<summary><b>Manual packages</b> (deb, rpm, pacman, apk)</summary>
 
-<img src="assets/cover.png" alt="Albero — a single terminal-glyph bonsai centered on black" width="820">
+<br>
 
-<sub>◆</sub>
+```sh
+# Debian / Ubuntu
+curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_amd64.deb
+sudo apt install ./albero_amd64.deb
 
-*“Simplicity is the ultimate sophistication.”*
+# Fedora / RHEL
+curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_x86_64.rpm
+sudo dnf install ./albero_x86_64.rpm
 
-<sub>— attributed to Leonardo da Vinci</sub>
+# openSUSE
+curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_x86_64.rpm
+sudo zypper --non-interactive --no-gpg-checks install ./albero_x86_64.rpm
 
-</div>
+# Arch Linux
+curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_x86_64.pkg.tar.zst
+sudo pacman -U ./albero_x86_64.pkg.tar.zst
+
+# Alpine Linux
+wget https://github.com/molf1/albero/releases/latest/download/albero_x86_64.apk
+sudo apk add --allow-untrusted --force-non-repository ./albero_x86_64.apk
+```
+
+For arm64 use `albero_arm64.deb`, `albero_aarch64.rpm` or
+`albero_aarch64.pkg.tar.zst`. Checksums are in `sha256.sum` on the release page.
+
+</details>
+
+Prebuilt: Linux x86_64 (glibc, musl) and arm64, Windows x86_64.
+
+## ┌─ usage
+
+Run it inside any Git repository:
+
+```sh
+albero              # picks Kitty graphics if available, otherwise a window
+albero --window     # native window
+albero --sixel      # Sixel terminals, e.g. Windows Terminal
+```
+
+| Control | Action |
+|---|---|
+| drag | pan |
+| wheel | zoom |
+| click commit | open the inspector |
+| click file | show its diff |
+| `F1` | tree only, on and off |
+| `q` | quit (terminal mode) |
+| drag top bar | move the window |
+| double-click top bar | maximize the window |
+
+<details>
+<summary><b>All flags</b></summary>
+
+<br>
+
+| Flag / command | Meaning |
+|---|---|
+| `--window` | force the native window |
+| `--kitty` | use Kitty graphics |
+| `--sixel` | use Sixel |
+| `--config <path>` | use this config file |
+| `--screenshot <png>` | save a native-window screenshot and exit |
+| `--raster <png>` | render a 1280×800 frame without a terminal or window |
+| `--zoom <factor\|max>` | zoom for `--screenshot` and `--raster` |
+| `--focus <branch>` | center `--screenshot` or `--raster` on a branch |
+| `--debug-positions` | draw debug commit markers |
+| `register [--quiet\|-q]` | register desktop integration and uninstaller |
+| `uninstall [--quiet\|-q]` | remove Albero from this computer |
+| `--version`, `-V` | print the version |
+| `--help`, `-h` | print help |
+
+`--config`, `--screenshot`, `--raster`, `--zoom` and `--focus` also accept the
+`--flag=value` form. `ALBERO_SIXEL_FULL=1` sends every Sixel frame in full.
+
+</details>
+
+## ┌─ gallery
+
+One layout for every repository: from 69 commits to 20,000.
+
+| start view | max zoom |
+|:---:|:---:|
+| <img src="assets/showcase/01-small-default.png" width="400" alt="Small repository, start view"> | <img src="assets/showcase/03-small-max-default.png" width="400" alt="Small repository, max zoom"> |
+| <sub>69 commits · 20 branches</sub> | <sub>single commits</sub> |
+| <img src="assets/showcase/05-large-default.png" width="400" alt="Large repository, start view"> | <img src="assets/showcase/07-large-max-default.png" width="400" alt="Large repository, max zoom"> |
+| <sub>20,000 commits · 24 branches</sub> | <sub>single commits</sub> |
+
+<details>
+<summary><b>Themes</b></summary>
+
+<br>
+
+| default | moonlit |
+|:---:|:---:|
+| <img src="assets/themes/default.png" width="400" alt="default theme"> | <img src="assets/themes/moonlit.png" width="400" alt="moonlit theme"> |
+| **paper** | **sakura** |
+| <img src="assets/themes/paper.png" width="400" alt="paper theme"> | <img src="assets/themes/sakura.png" width="400" alt="sakura theme"> |
+
+</details>
+
+## ┌─ config
+
+Put `albero.toml` in your repository, or pass `--config <path>`. Every key is
+optional. Most changes apply while Albero is running; `[window] width`/`height`
+and `[tree] shape_seed` require a restart, and a config file that did not exist
+at startup is not watched.
+
+```toml
+theme = "default"   # default | classic | moonlit | paper | sakura
+
+[scene]
+idle_animation = "always"   # or "stop"
+idle_fps = 12
+leaves = true
+insects = true
+
+[ui]
+minimap = true
+minimap_corner = "top-right"
+```
+
+The default theme is black and white. Set `theme = "classic"` for the colourful
+look. All keys are described in [`albero.toml`](albero.toml).
+
+Lookup order: `--config`, `ALBERO_CONFIG`, `./albero.toml` or `./.albero.toml`,
+then the global file (`%APPDATA%\albero\config.toml` on Windows, or
+`$XDG_CONFIG_HOME/albero/config.toml` / `~/.config/albero/config.toml` on Linux).
+
+## ┌─ build
+
+Needs Rust 1.95+ and Kitty or an OpenGL desktop. Tests also need the Git CLI.
+
+```sh
+cargo build --release
+cargo test
+```
+
+The workspace has two crates: `albero-core` (Git, history, layout) and `albero`
+(the app). Performance notes are in [`docs/perf.md`](docs/perf.md), terminal
+checks in [`docs/terminal-check.md`](docs/terminal-check.md).
 
 ---
 
 <div align="center">
-
-## Demo
-
-<img src="assets/demo.gif" alt="Albero demo: inspect a commit, open a diff, zoom the tree and pan the canvas" width="780">
-
-<sub>Click a commit to inspect it, open a changed file for its diff, wheel-zoom into the foliage, then drag the canvas.</sub>
-
-## Showcase
-
-One universal layout pipeline — no per-repository presets. The same rules grow a five-commit seedling and a 20,000-commit tree; sparse or very large crowns receive procedural bonsai boughs scaled to height.
-
-<table align="center">
-<tr>
-<td align="center"><a href="assets/showcase/01-tiny.png"><img src="assets/showcase/01-tiny.png" width="150" alt="01-tiny"></a><br><b>01-tiny</b><br><sub>5 commits<br>2 branches</sub></td>
-<td align="center"><a href="assets/showcase/02-small.png"><img src="assets/showcase/02-small.png" width="150" alt="02-small"></a><br><b>02-small</b><br><sub>45 commits<br>5 branches</sub></td>
-<td align="center"><a href="assets/showcase/03-medium.png"><img src="assets/showcase/03-medium.png" width="150" alt="03-medium"></a><br><b>03-medium</b><br><sub>320 commits<br>10 branches</sub></td>
-<td align="center"><a href="assets/showcase/04-large.png"><img src="assets/showcase/04-large.png" width="150" alt="04-large"></a><br><b>04-large</b><br><sub>2,400 commits<br>23 branches</sub></td>
-<td align="center"><a href="assets/showcase/05-gigantic.png"><img src="assets/showcase/05-gigantic.png" width="150" alt="05-gigantic"></a><br><b>05-gigantic</b><br><sub>20,000 commits<br>56 branches</sub></td>
-</tr>
-</table>
-
-## Features
-
-**Living Git tree**<br>
-<sub>Real DAG layout: the default branch is always the trunk, branches grow as limbs, merges arc between parents, and refs sit on the commits they actually point to.</sub>
-
-<br>
-
-**Universal scale**<br>
-<sub>Tiny seeds stay small; giant repositories compact to a readable skeleton while the crown widens and grows with tree height and commit age.</sub>
-
-<br>
-
-**Terminal-glyph art**<br>
-<sub>Monochrome glyphs, an age gradient, subtle branch tints, sparse falling leaves, tiny insects, and a single warm amber light for HEAD.</sub>
-
-<br>
-
-**Inspection on demand**<br>
-<sub>Click a commit for metadata, parents and changed files; click a file for its unified diff. The inspector glides between docks as you pan.</sub>
-
-<br>
-
-**Quiet and local**<br>
-<sub>Read-only, offline, SHA-1 repositories only. History loads in 100-commit pages with explicit <b>Load more</b>; zooming never reloads the tree.</sub>
-
-## Themes
-
-Four built-in palettes, each with its own quiet scene. Switch with one line in <a href="albero.toml"><code>albero.toml</code></a>.
-
-<table align="center">
-<tr>
-<td align="center"><a href="assets/themes/default.png"><img src="assets/themes/default.png" width="360" alt="Albero default theme"></a><br><b>default</b><br><sub>deep black · silver glyphs · amber HEAD</sub></td>
-<td align="center"><a href="assets/themes/moonlit.png"><img src="assets/themes/moonlit.png" width="360" alt="Albero moonlit theme"></a><br><b>moonlit</b><br><sub>night sky · silver-blue foliage · animated stars + comets</sub></td>
-</tr>
-<tr>
-<td align="center"><a href="assets/themes/paper.png"><img src="assets/themes/paper.png" width="360" alt="Albero paper theme"></a><br><b>paper</b><br><sub>light ivory · ink wood · red sun rising above the tree</sub></td>
-<td align="center"><a href="assets/themes/sakura.png"><img src="assets/themes/sakura.png" width="360" alt="Albero sakura theme"></a><br><b>sakura</b><br><sub>plum night · blossom foliage · lakeside with falling leaves</sub></td>
-</tr>
-</table>
-
-## Customize
-
-Every colour, tree palette and scene toggle lives in a plain, commented config file — see <a href="albero.toml"><code>albero.toml</code></a> for the full reference with commented themes and a custom light palette. Copy it into any repository, or pass <code>--config path</code>.
-
-<sub>
-Load order: <code>--config &lt;path&gt;</code> → <code>ALBERO_CONFIG</code> → <code>./albero.toml</code> → global config.<br>
-Syntax: <code>key = value</code>, <code># comments</code>, sections <code>[window]</code>, <code>[tree]</code>, <code>[scene]</code>.<br>
-Colours: quoted hex <code>"#rrggbb"</code> or <code>"#rgb"</code>. Every key is optional.
-</sub>
-
-<br>
-
-`theme = "chosen-theme"`<br>
-<sub>
-Built-in themes: <b>default</b> · <b>moonlit</b> (night sky) · <b>paper</b> (light ivory) · <b>sakura</b> (plum blossom)
-</sub>
-
-<br>
-
-<sub>
-Change window size with <code>[window] width / height</code> (320–7680 px).<br>
-Changing only <code>[window] background</code> to a light colour automatically switches unspecified colours to a readable light baseline.<br>
-Tune the tree with <code>[tree] wood_dark / wood_light / leaf_dark / leaf_light / ground</code>, <code>shape_seed</code> to reshape it.<br>
-Scene toggles: <code>stars</code>, <code>comets</code>, <code>lake</code>, <code>rising_sun</code>, <code>leaves</code>, <code>insects</code>, <code>motion</code>.<br>
-<b>moonlit</b> enables stars + comets · <b>paper</b> enables the red sun that rises slowly and stays above the tree · <b>sakura</b> enables the lakeside shore with falling leaves.<br>
-Config mistakes show a clear line-numbered banner.
-</sub>
-
-## Specs
-
-<sub>
-Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
-Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
-Rendering: terminal glyphs · Kitty graphics / OpenGL window fallback (Windows Terminal falls back to the window)<br>
-Stack: Rust 1.95+ · eframe/glow · gix
-</sub>
-
-## Controls
-
-<sub>
-<b>Drag</b> pan &nbsp;·&nbsp; <b>Wheel</b> zoom &nbsp;·&nbsp; <b>Click commit</b> inspect &nbsp;·&nbsp; <b>Click file</b> diff<br>
-<b>Drag top bar</b> move window &nbsp;·&nbsp; <b>Double-click top bar</b> maximize
-</sub>
-
-## Build
-
-`cargo build --release`<br>
-`./target/release/albero`<br>
-`./target/release/albero --window`
-
-<br>
-
-<sub>
-Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code> · <code>--config &lt;path&gt;</code>.<br>
-Tests: <code>cargo test</code> · <code>cargo fmt --check</code>.<br>
-Needs Rust 1.95+, Git CLI for tests, and Kitty or an OpenGL desktop.
-</sub>
-
-<br><br>
-
-<sub>Early development · read-only by design — Albero never writes to Git state and never touches the network.</sub>
-
+<sub>Early development · SHA-1 repositories only · read-only by design</sub>
 </div>
