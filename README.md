@@ -1,36 +1,21 @@
 <div align="center">
 
 ```text
-                                                                                                                            MOLF1
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        albero                         
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⣰⣆⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        ────────────────────────────
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⣰⣿⣿⡆⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        history   every commit, one tree
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠈⢿⡿⠁⢀⣾⡄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        trunk     the default branch
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⣄⠄⠄⢸⡇⠄⣾⣿⣿⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        limbs     branches and merges
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⣼⣿⣆⠄⢸⡇⢠⣿⣿⠏⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        inspect   commit → file → diff
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠈⢻⣿⣟⠄⢸⣷⡿⠁⠈⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        runs in   Kitty · Sixel · window
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠈⠏⢻⣦⢸⡟⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                        access    read-only · offline
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⢻⣿⡇⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⢹⡇⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⢸⡇⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                                        
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⢸⡇⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⣦⣶⣼⣧⣶⣴⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠉⠉⠉⠉⠉⠉⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                                                              
-⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄⠄                                                                       "grown, not drawn"
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                 MOLF1⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣰⣆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣰⣿⣿⡆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      albero                          ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢿⡿⠁⢀⣾⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ──────────────────────────────  ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣄⠀⠀⢸⡇⠀⣾⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      history   every commit, one tree⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣼⣿⣆⠀⢸⡇⢠⣿⣿⠏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      trunk     the default branch    ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢻⣿⣟⠀⢸⣷⡿⠁⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      limbs     branches and merges   ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠏⢻⣦⢸⡟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      inspect   commit → file → diff  ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢻⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      runs in   Kitty · Sixel · window⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢹⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      access    read-only · offline   ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      "grown, not drawn"              ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣦⣶⣼⣧⣶⣴⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠉⠉⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
 ```
-
-**Git history, grown as a living bonsai.**
-
-`read-only` · `local-first` · `terminal-native`
-
-[site](https://molf1.github.io/albero/) ·
-[install](#-install) ·
-[usage](#-usage) ·
-[gallery](#-gallery) ·
-[config](#-config) ·
-[build](#-build)
-
-<img src="assets/demo.gif" alt="Albero demo: zoom the tree, inspect a commit and open a diff" width="780">
 
 </div>
 
