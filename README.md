@@ -130,7 +130,7 @@ One universal layout pipeline — no per-repository presets. The same rules grow
 <br>
 
 **Quiet and local**<br>
-<sub>Read-only, offline, SHA-1 repositories only. History loads in 100-commit pages with explicit <b>Load more</b>; zooming never reloads the tree.</sub>
+<sub>Read-only, offline, SHA-1 repositories only. Full local history loads once; zooming never reloads the tree.</sub>
 
 <br>
 
@@ -145,7 +145,7 @@ One universal layout pipeline — no per-repository presets. The same rules grow
 <br>
 
 **Alive at rest, smooth in motion**<br>
-<sub>Falling leaves, insects and theme effects keep moving at a configurable idle rate (12 fps by default) while zoom, pan and hover run up to 60 fps. An <code>idle_animation = "stop"</code> option pauses background effects after inactivity, and terminal focus reporting pauses work while unfocused.</sub>
+<sub>Falling leaves, insects and theme effects keep moving at a configurable idle rate (12 fps by default) while zoom, pan and hover run up to 60 fps. An <code>idle_animation = "stop"</code> option pauses background effects after inactivity; terminal focus reporting and native window focus loss pause work while unfocused.</sub>
 
 ## Themes
 
@@ -195,9 +195,10 @@ Config mistakes show a clear line-numbered banner; idle CPU/bytes measurements a
 ## Specs
 
 <sub>
-Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: 100 commits per page<br>
+Scale: 5 → 20,000+ commits &nbsp;·&nbsp; History: full local walk<br>
 Display skeleton: up to ~12 chains / ~170 nodes &nbsp;·&nbsp; Git: local, SHA-1, read-only, offline<br>
 Rendering: terminal glyphs · Kitty graphics (probed, zlib, partial rectangles, cached idle static layer, <code>?2026</code>, focus reporting pause) · Sixel with <code>--sixel</code> · native OpenGL window (cached idle static texture, focus pause) · start frame fits roots and rising sun<br>
+Workspace: <code>albero-core</code> (git, history, layout, scale; no egui) + <code>albero</code> app<br>
 Config: TOML with hot reload, four themes, scene effects, minimap, branch tints, commit markers and animation controls<br>
 Stack: Rust 1.95+ · eframe/egui · gix · flate2 (zlib-rs) · toml · serde · notify · png
 </sub>
@@ -218,7 +219,7 @@ Stack: Rust 1.95+ · eframe/egui · gix · flate2 (zlib-rs) · toml · serde · 
 <br>
 
 <sub>
-Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code> · <code>--config &lt;path&gt;</code> · <code>--zoom &lt;factor|max&gt;</code> · <code>--focus &lt;branch&gt;</code> · <code>--raster &lt;png&gt;</code>.<br>
+Run inside any Git repository. Flags: <code>--window</code> · <code>--sixel</code> · <code>--kitty</code> · <code>--config &lt;path&gt;</code> · <code>--zoom &lt;factor|max&gt;</code> · <code>--focus &lt;branch&gt;</code> · <code>--screenshot &lt;png&gt;</code> · <code>--raster &lt;png&gt;</code>.<br>
 Terminal backend is chosen by querying the terminal (Kitty <code>a=q</code> + DA1, max 200 ms), not by terminal name; unsupported terminals, pipes and redirected output fall back to the native window cleanly. Sixel is enabled only by <code>--sixel</code>.<br>
 <code>--raster &lt;png&gt;</code> saves a 1280×800 CPU-rasterizer frame with no terminal or window (use <code>--zoom</code>/<code>--focus</code> as with screenshots).<br>
 Set <code>ALBERO_SIXEL_FULL=1</code> to send every Sixel frame as a full opaque frame (no partial updates).<br>
