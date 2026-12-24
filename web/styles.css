@@ -96,6 +96,16 @@ body {
   justify-self: start;
 }
 
+.brand-mark {
+  display: block;
+  width: 64px;
+  height: 64px;
+  margin: 0 0 18px;
+  border: 1px solid var(--ice-line);
+  border-radius: 2px;
+  background: #000000;
+}
+
 .title {
   margin: 0;
   font-family: var(--font-mono);
@@ -410,6 +420,10 @@ body {
     max-width: 420px;
     padding: 14px 14px 10px;
     background: radial-gradient(circle at center, rgba(0, 0, 0, 0.88) 48%, rgba(0, 0, 0, 0.52) 100%);
+  }
+
+  .brand-mark {
+    margin: 0 auto 14px;
   }
 
   .cta-row {
