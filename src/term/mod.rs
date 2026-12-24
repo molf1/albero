@@ -135,6 +135,7 @@ pub fn probe_capabilities() -> TerminalCaps {
 #[derive(Debug)]
 enum TermEvent {
     Key(u8),
+    F1,
     MousePress { x: u32, y: u32, button: u8 },
     MouseRelease { x: u32, y: u32 },
     MouseMove { x: u32, y: u32 },
@@ -204,6 +205,16 @@ impl Parser {
                             self.handle_csi(&seq);
                         } else {
                             break;
+                        }
+                    }
+                    b'O' => {
+                        if self.buf.len() < 3 {
+                            break;
+                        }
+                        let final_b = self.buf[2];
+                        self.buf.drain(..3);
+                        if final_b == b'P' {
+                            self.events.push(TermEvent::F1);
                         }
                     }
                     b']' => {
@@ -297,6 +308,15 @@ impl Parser {
         match final_b {
             b'I' => self.events.push(TermEvent::Focus(true)),
             b'O' => self.events.push(TermEvent::Focus(false)),
+            b'~' if text.split(';').next() == Some("11") => {
+                self.events.push(TermEvent::F1);
+            }
+            b'P' if text.split(';').next() == Some("1") => {
+                self.events.push(TermEvent::F1);
+            }
+            b'u' if text.split(';').next() == Some("57364") => {
+                self.events.push(TermEvent::F1);
+            }
             b'c' if text.starts_with('?') => {
                 self.events.push(TermEvent::Da1(text[1..].to_owned()));
             }
@@ -953,6 +973,15 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                         quit = true;
                     }
                 }
+                TermEvent::F1 => {
+                    raw_events.push(Event::Key {
+                        key: Key::F1,
+                        physical_key: Some(Key::F1),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::default(),
+                    });
+                }
                 TermEvent::MousePress { x, y, button } => {
                     let pos = metrics.map_mouse(backend, x, y);
                     raw_events.push(Event::PointerMoved(pos));
@@ -1324,6 +1353,26 @@ mod tests {
         let mut parser = Parser::new();
         parser.feed(b"\x1b_Gi=31;ENOENT:unknown\x1b\\");
         assert!(parser.events.is_empty());
+    }
+
+    #[test]
+    fn parser_maps_f1_in_every_terminal_escape_sequence() {
+        for sequence in [
+            b"\x1b[11~".as_slice(),
+            b"\x1bOP".as_slice(),
+            b"\x1b[57364u".as_slice(),
+            b"\x1b[1;2P".as_slice(),
+        ] {
+            let mut parser = Parser::new();
+            parser.feed(sequence);
+            assert!(
+                parser
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, TermEvent::F1)),
+                "sequence {sequence:?} did not emit F1"
+            );
+        }
     }
 
     #[test]

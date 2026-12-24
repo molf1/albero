@@ -256,7 +256,7 @@ impl AlberoApp {
         if had_actions || submitted_inspector {
             self.ctx.request_repaint();
         }
-        if self.window_chrome {
+        if self.window_chrome && !self.cache.tree_only {
             self.window_chrome_ui(ui.ctx(), viewport);
         }
         self.maybe_capture_screenshot();

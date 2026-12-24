@@ -118,6 +118,7 @@ pub(crate) struct DrawnCommit {
 #[derive(Default)]
 pub(crate) struct RenderCache {
     pub(crate) static_only: bool,
+    pub(crate) tree_only: bool,
     tree_key: Option<TreeKey>,
     tree_mesh: Option<Arc<Mesh>>,
     silhouette_mesh: Option<Arc<Mesh>>,
@@ -171,6 +172,16 @@ impl RenderCache {
             .iter()
             .find(|(rect, _)| rect.contains(pos))
             .map(|(_, id)| id.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label_hit_count(&self) -> usize {
+        self.label_hits.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_tree_mesh(&self) -> bool {
+        self.tree_mesh.as_ref().is_some_and(|mesh| !mesh.is_empty())
     }
 }
 
@@ -326,6 +337,15 @@ pub(crate) fn paint(
         );
     }
 
+    if cache.tree_only {
+        cache.commit_key = None;
+        cache.commit_layer = None;
+        cache.markers.clear();
+        cache.label_hits.clear();
+        cache.label_camera = None;
+        cache.label_viewport = None;
+        return;
+    }
     let commit_key = commits::CommitKey::new(
         generation,
         camera,

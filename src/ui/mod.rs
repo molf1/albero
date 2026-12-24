@@ -92,6 +92,7 @@ pub(crate) struct HistoryCache {
     pub(crate) layout: Option<std::sync::Arc<TreeLayout>>,
     min_neighbor: Option<f32>,
     inspector_revealed: bool,
+    pub(crate) tree_only: bool,
     pending_clear_selection: bool,
     revealed_generation: Option<u64>,
     banner_error: Option<String>,
@@ -419,6 +420,11 @@ fn canvas_screen(
 ) {
     let viewport = ui.available_rect_before_wrap();
     let ctx = ui.ctx().clone();
+    if ui.input(|input| input.key_pressed(egui::Key::F1)) {
+        cache.tree_only = !cache.tree_only;
+        ctx.request_repaint();
+    }
+    let tree_only = cache.tree_only;
 
     cache.ensure_layout(state);
     let layout = cache
@@ -505,105 +511,109 @@ fn canvas_screen(
         let interval = 1.0 / f64::from(cfg.scene.idle_fps.max(1));
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(interval));
     }
-    let desired_inspector_open = cache.inspector_revealed && selected_id.is_some();
-    let open_t = ctx.animate_bool_with_time(
-        egui::Id::unique("albero-inspector-open"),
-        desired_inspector_open,
-        motion_time(&ctx, 0.26),
-    );
-    if open_t > 0.001 && !desired_inspector_open {
-        ctx.request_repaint();
-    }
-
-    let hud_in = ctx.animate_bool_with_time(
-        egui::Id::unique("albero-top-hud-in"),
-        true,
-        motion_time(&ctx, 0.4),
-    );
-    let hud_rect = top_hud_overlay(&ctx, viewport, state, hud_in);
-    let banner_rect = banners_overlay(
-        &ctx,
-        viewport,
-        hud_rect,
-        state,
-        actions,
-        &mut cache.banner_error,
-        &mut cache.banner_notice,
-    );
-    let inspector_rects = if open_t > 0.001 && state.selected_commit_id().is_some() {
-        inspector_overlay(
-            &ctx,
-            viewport,
-            state,
-            actions,
-            inspector_screen,
-            open_t,
-            dt,
-            &mut cache.inspector_motion,
-            &mut cache.diff_motion,
-        )
-    } else {
-        if open_t <= 0.001 {
-            cache.inspector_motion.reset();
-            cache.diff_motion.reset();
-        }
-        None
-    };
-    let inspector_rect = inspector_rects.map(|(panel, _)| panel);
-    if cache.pending_clear_selection && !cache.inspector_revealed && open_t <= 0.001 {
-        cache.pending_clear_selection = false;
-        cache.inspector_motion.reset();
-        cache.diff_motion.reset();
-        if state.selected_commit_id().is_some() && state.clear_selection() {
+    let mut overlays = Vec::with_capacity(6);
+    let mut minimap_rect = None;
+    if !tree_only {
+        let desired_inspector_open = cache.inspector_revealed && selected_id.is_some();
+        let open_t = ctx.animate_bool_with_time(
+            egui::Id::unique("albero-inspector-open"),
+            desired_inspector_open,
+            motion_time(&ctx, 0.26),
+        );
+        if open_t > 0.001 && !desired_inspector_open {
             ctx.request_repaint();
         }
-    }
-    let status_in = ctx.animate_bool_with_time(
-        egui::Id::unique("albero-status-hud-in"),
-        true,
-        motion_time(&ctx, 0.4),
-    );
-    let status_rect = status_hud_overlay(
-        &ctx,
-        viewport,
-        inspector_rect,
-        state,
-        cache.canvas.camera.zoom,
-        status_in,
-    );
-    let minimap_rect = {
-        let cfg = crate::config::config();
-        let rel_zoom = cache.canvas.camera.zoom / cache.canvas.initial_zoom().max(1e-6);
-        (cfg.minimap && minimap::should_show(rel_zoom)).then(|| {
-            minimap::layout_rect(viewport, inspector_rect, status_rect, cfg.minimap_corner)
-        })
-    };
-    let mut overlays = Vec::with_capacity(6);
-    overlays.push(hud_rect);
-    if let Some(rect) = banner_rect {
-        overlays.push(rect);
-    }
-    overlays.push(status_rect);
-    if let Some(rect) = minimap_rect {
-        overlays.push(rect);
-    }
-    if let Some((panel, diff)) = inspector_rects {
-        overlays.push(panel);
-        overlays.push(diff);
+        let hud_in = ctx.animate_bool_with_time(
+            egui::Id::unique("albero-top-hud-in"),
+            true,
+            motion_time(&ctx, 0.4),
+        );
+        let hud_rect = top_hud_overlay(&ctx, viewport, state, hud_in);
+        let banner_rect = banners_overlay(
+            &ctx,
+            viewport,
+            hud_rect,
+            state,
+            actions,
+            &mut cache.banner_error,
+            &mut cache.banner_notice,
+        );
+        let inspector_rects = if open_t > 0.001 && state.selected_commit_id().is_some() {
+            inspector_overlay(
+                &ctx,
+                viewport,
+                state,
+                actions,
+                inspector_screen,
+                open_t,
+                dt,
+                &mut cache.inspector_motion,
+                &mut cache.diff_motion,
+            )
+        } else {
+            if open_t <= 0.001 {
+                cache.inspector_motion.reset();
+                cache.diff_motion.reset();
+            }
+            None
+        };
+        let inspector_rect = inspector_rects.map(|(panel, _)| panel);
+        if cache.pending_clear_selection && !cache.inspector_revealed && open_t <= 0.001 {
+            cache.pending_clear_selection = false;
+            cache.inspector_motion.reset();
+            cache.diff_motion.reset();
+            if state.selected_commit_id().is_some() && state.clear_selection() {
+                ctx.request_repaint();
+            }
+        }
+        let status_in = ctx.animate_bool_with_time(
+            egui::Id::unique("albero-status-hud-in"),
+            true,
+            motion_time(&ctx, 0.4),
+        );
+        let status_rect = status_hud_overlay(
+            &ctx,
+            viewport,
+            inspector_rect,
+            state,
+            cache.canvas.camera.zoom,
+            status_in,
+        );
+        minimap_rect = {
+            let cfg = crate::config::config();
+            let rel_zoom = cache.canvas.camera.zoom / cache.canvas.initial_zoom().max(1e-6);
+            (cfg.minimap && minimap::should_show(rel_zoom)).then(|| {
+                minimap::layout_rect(viewport, inspector_rect, status_rect, cfg.minimap_corner)
+            })
+        };
+        overlays.push(hud_rect);
+        if let Some(rect) = banner_rect {
+            overlays.push(rect);
+        }
+        overlays.push(status_rect);
+        if let Some(rect) = minimap_rect {
+            overlays.push(rect);
+        }
+        if let Some((panel, diff)) = inspector_rects {
+            overlays.push(panel);
+            overlays.push(diff);
+        }
     }
 
     let (canvas_rect, response) =
         ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let pointer_pos = ui.input(|input| input.pointer.interact_pos());
-    let pointer_in_overlay = pointer_pos.is_some_and(|pos| pointer_overlay(pos, &overlays));
-    let title_gesture = window_chrome
+    let pointer_in_overlay =
+        !tree_only && pointer_pos.is_some_and(|pos| pointer_overlay(pos, &overlays));
+    let title_gesture = !tree_only
+        && window_chrome
         && ui
             .input(|input| input.pointer.press_origin())
             .is_some_and(|pos| {
                 pos.y - canvas_rect.top() < 24.0 && pos.x < canvas_rect.right() - 60.0
             });
     let hover_pos = response.hover_pos();
-    let hovered_id = if pointer_in_overlay {
+    let hovered_id = if tree_only || pointer_in_overlay {
         None
     } else {
         hover_pos
@@ -646,7 +656,8 @@ fn canvas_screen(
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    if !title_gesture
+    if !tree_only
+        && !title_gesture
         && (response.double_clicked() || response.clicked())
         && let Some(pointer) = response.interact_pointer_pos().or(pointer_pos)
     {
@@ -721,6 +732,7 @@ fn canvas_screen(
     } else {
         0.0
     };
+    cache.render.tree_only = tree_only;
     tree_renderer::paint_scene(
         ui,
         layout,
@@ -3101,6 +3113,65 @@ mod tests {
             hover_alpha > 140,
             "hover ring should be visible immediately, got alpha {hover_alpha}"
         );
+    }
+
+    #[test]
+    fn tree_only_hides_annotations_and_f1_toggles_it() {
+        let mut state = synthetic_state(300, 6, 7);
+        let mut cache = initialized_cache(&state);
+        let viewport = viewport();
+        let camera = cache.canvas.camera;
+        paint_cache(&mut cache, &state, camera, viewport);
+        assert!(!cache.render.markers.is_empty());
+        assert!(cache.render.label_hit_count() > 0);
+        let marker = cache.render.markers[0].clone();
+
+        cache.render.tree_only = true;
+        paint_cache(&mut cache, &state, camera, viewport);
+        assert!(cache.render.markers.is_empty());
+        assert_eq!(cache.render.label_hit_count(), 0);
+        assert!(
+            cache
+                .render
+                .marker_hit(&camera, viewport, marker.pos)
+                .is_none()
+        );
+        assert!(
+            cache
+                .render
+                .label_hit(&camera, viewport, marker.pos)
+                .is_none()
+        );
+        assert!(cache.render.has_tree_mesh(), "tree must stay visible");
+
+        cache.render.tree_only = false;
+        paint_cache(&mut cache, &state, camera, viewport);
+        assert!(!cache.render.markers.is_empty());
+        assert!(cache.render.label_hit_count() > 0);
+
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(viewport),
+            time: Some(0.0),
+            focused: true,
+            events: vec![egui::Event::Key {
+                key: egui::Key::F1,
+                physical_key: Some(egui::Key::F1),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let _ = crate::ui::render(ui, &mut state, &mut cache, false, false);
+        });
+        output.textures_delta.clear();
+        assert!(cache.tree_only);
+        assert!(cache.render.markers.is_empty());
+        assert_eq!(cache.render.label_hit_count(), 0);
+        assert!(cache.render.has_tree_mesh());
     }
 
     #[test]

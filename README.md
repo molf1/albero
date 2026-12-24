@@ -207,7 +207,8 @@ Stack: Rust 1.95+ · eframe/egui · gix · flate2 (zlib-rs) · toml · serde · 
 
 <sub>
 <b>Drag</b> pan &nbsp;·&nbsp; <b>Wheel</b> zoom &nbsp;·&nbsp; <b>Click commit</b> inspect &nbsp;·&nbsp; <b>Click file</b> diff<br>
-<b>Drag top bar</b> move window &nbsp;·&nbsp; <b>Double-click top bar</b> maximize
+<b>F1</b> toggle tree only &nbsp;·&nbsp; <b>Drag top bar</b> move window &nbsp;·&nbsp; <b>Double-click top bar</b> maximize<br>
+Tree-only mode hides the HUD, zoom readout, banners, minimap, inspector, window buttons, all labels, HEAD and commit markers; the tree, roots, leaves and effects stay. Hidden controls ignore the mouse. Works in the native window and in Kitty and Sixel (both F1 escape sequences).
 </sub>
 
 ## Build
