@@ -108,6 +108,13 @@ struct TreeKey {
     revision: u64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DrawnCommit {
+    pub id: String,
+    pub pos: Pos2,
+    pub radius: f32,
+}
+
 #[derive(Default)]
 pub(crate) struct RenderCache {
     pub(crate) static_only: bool,
@@ -119,11 +126,38 @@ pub(crate) struct RenderCache {
     commit_layer: Option<commits::CommitLayer>,
     subjects: commits::SubjectStore,
     label_hits: Vec<(Rect, String)>,
+    pub(crate) markers: Vec<DrawnCommit>,
     label_camera: Option<CanvasCamera>,
     label_viewport: Option<Rect>,
 }
 
 impl RenderCache {
+    pub(crate) fn marker_hit(
+        &self,
+        camera: &CanvasCamera,
+        viewport: Rect,
+        pos: Pos2,
+    ) -> Option<&DrawnCommit> {
+        if self.label_camera != Some(*camera) || self.label_viewport != Some(viewport) {
+            return None;
+        }
+        let mut best: Option<(f32, usize)> = None;
+        for (index, marker) in self.markers.iter().enumerate() {
+            let dx = pos.x - marker.pos.x;
+            let dy = pos.y - marker.pos.y;
+            let d2 = dx * dx + dy * dy;
+            if d2 > marker.radius * marker.radius {
+                continue;
+            }
+            if best.is_none_or(|(best_d2, best_index)| {
+                d2 < best_d2 || (d2 == best_d2 && index > best_index)
+            }) {
+                best = Some((d2, index));
+            }
+        }
+        best.map(|(_, index)| &self.markers[index])
+    }
+
     pub(crate) fn label_hit(
         &self,
         camera: &CanvasCamera,
@@ -317,23 +351,13 @@ pub(crate) fn paint(
         cache.label_camera = None;
         cache.label_viewport = None;
     }
-    if let Some(layer) = cache.commit_layer.as_ref()
-        && !layer.mesh.is_empty()
-    {
-        painter.add(Shape::mesh(layer.mesh.clone()));
-    }
-
+    let mut markers: Vec<DrawnCommit> = Vec::new();
     if let Some(layer) = cache.commit_layer.as_ref() {
-        commits::paint_overlay(
-            painter,
-            layout,
-            scene,
-            layer,
-            selected_id,
-            hovered_id,
-            marker_reveal,
-            time,
-        );
+        markers.extend(layer.markers.iter().cloned());
+        if !layer.mesh.is_empty() {
+            painter.add(Shape::mesh(layer.mesh.clone()));
+        }
+        commits::paint_overlay(painter, layer, selected_id, hovered_id, marker_reveal, time);
     }
     let mut reserved_rects: Vec<Rect> = Vec::new();
     if let Some(rect) = minimap_rect {
@@ -358,6 +382,7 @@ pub(crate) fn paint(
         &mut reserved_rects,
         &mut label_hits,
         &mut symbol_rects,
+        &mut markers,
     );
     labels::paint_labels(
         painter,
@@ -390,6 +415,7 @@ pub(crate) fn paint(
         );
     }
     cache.label_hits = label_hits;
+    cache.markers = markers;
     cache.label_camera = Some(*camera);
     cache.label_viewport = Some(viewport);
 

@@ -15,6 +15,7 @@ use crate::git::Repository;
 use crate::ui::canvas::CanvasCamera;
 use crate::ui::tree_layout::{TreeBounds, TreeLayout, TreePoint};
 
+use super::DrawnCommit;
 use super::mesh::MeshBuilder;
 
 pub(super) const COMMIT_CELL_PX: f32 = 3.0;
@@ -146,6 +147,7 @@ pub(super) struct CommitCell {
 pub(super) struct CommitLayer {
     pub mesh: Arc<Mesh>,
     pub cells: Vec<CommitCell>,
+    pub markers: Vec<DrawnCommit>,
     pub lod: CommitLod,
     pub camera: CanvasCamera,
     pub viewport: Rect,
@@ -169,10 +171,12 @@ pub(super) fn build_layer(
     let brightness = crate::config::config().commit_brightness;
     let mut mesh = MeshBuilder::new();
     let mut cells = Vec::new();
+    let mut markers = Vec::new();
     if lod.appear <= 0.001 {
         return CommitLayer {
             mesh: mesh.finish(),
             cells,
+            markers,
             lod,
             camera: *camera,
             viewport,
@@ -250,9 +254,11 @@ pub(super) fn build_layer(
         }
         alpha0 = alpha0.clamp(0.0, 1.0);
         alpha0 = (alpha0 * brightness).clamp(0.0, 1.0);
+        let mut marker_radius = 0.0f32;
         if lod.dot > 0.01 {
             let r =
                 (1.12 + 0.24 * (count as f32).ln_1p()) * if is_head { 1.25 } else { 1.0 } * size;
+            marker_radius = marker_radius.max(r);
             let dot_base = if is_head {
                 base
             } else {
@@ -262,6 +268,7 @@ pub(super) fn build_layer(
         }
         if lod.diamond > 0.01 {
             let r = CommitLod::diamond_radius(count) + if is_head { 0.7 * size } else { 0.0 };
+            marker_radius = marker_radius.max(r + 2.0 * size);
             mesh.diamond(
                 screen,
                 r + 2.0 * size,
@@ -275,6 +282,7 @@ pub(super) fn build_layer(
         let label_a = lod.label_alpha();
         if label_a > 0.01 {
             let r = CommitLod::label_marker_radius(count);
+            marker_radius = marker_radius.max(r + 1.4 * size);
             mesh.diamond(
                 screen,
                 r + 1.4 * size,
@@ -285,11 +293,19 @@ pub(super) fn build_layer(
                 cells.push(CommitCell { index: rep, agg });
             }
         }
+        if marker_radius > 0.0 {
+            markers.push(DrawnCommit {
+                id: node.commit_id.clone(),
+                pos: screen,
+                radius: marker_radius,
+            });
+        }
         let _ = node;
     }
     CommitLayer {
         mesh: mesh.finish(),
         cells,
+        markers,
         lod,
         camera: *camera,
         viewport,
@@ -300,8 +316,6 @@ pub(super) fn build_layer(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_overlay(
     painter: &Painter,
-    layout: &TreeLayout,
-    scene: &Scene,
     layer: &CommitLayer,
     selected_id: Option<&str>,
     hovered_id: Option<&str>,
@@ -311,41 +325,25 @@ pub(super) fn paint_overlay(
     if marker_reveal <= 0.001 || layer.lod.appear <= 0.01 {
         return;
     }
-    let viewport = layer.viewport;
     let pulse = (time * 2.6).sin();
-    let is_normal = |id: &str| {
-        layout
-            .nodes
-            .iter()
-            .position(|node| node.commit_id == id)
-            .is_some_and(|index| scene.chain_of.get(index).copied() == Some(usize::MAX))
-    };
     if let Some(id) = selected_id
-        && is_normal(id)
-        && let Some(node) = layout.node(id)
+        && let Some(marker) = layer.markers.iter().find(|marker| marker.id == id)
     {
-        let s = layer.camera.world_to_screen(node.position, viewport);
-        if viewport.expand(40.0).contains(s) {
-            painter.circle_stroke(
-                s,
-                9.2 + pulse * 0.6,
-                Stroke::new(1.2, with_alpha(ink(), 0.92 * marker_reveal)),
-            );
-        }
+        painter.circle_stroke(
+            marker.pos,
+            9.2 + pulse * 0.6,
+            Stroke::new(1.2, with_alpha(ink(), 0.92 * marker_reveal)),
+        );
     }
     if let Some(id) = hovered_id
         && selected_id != Some(id)
-        && is_normal(id)
-        && let Some(node) = layout.node(id)
+        && let Some(marker) = layer.markers.iter().find(|marker| marker.id == id)
     {
-        let s = layer.camera.world_to_screen(node.position, viewport);
-        if viewport.expand(40.0).contains(s) {
-            painter.circle_stroke(
-                s,
-                8.2 + pulse * 0.45,
-                Stroke::new(1.0, with_alpha(text(), 0.72 * marker_reveal)),
-            );
-        }
+        painter.circle_stroke(
+            marker.pos,
+            8.2 + pulse * 0.45,
+            Stroke::new(1.0, with_alpha(text(), 0.72 * marker_reveal)),
+        );
     }
 }
 
@@ -606,6 +604,7 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
     reserved_rects: &mut Vec<Rect>,
     label_hits: &mut Vec<(Rect, String)>,
     symbol_rects: &mut Vec<(usize, Rect)>,
+    markers: &mut Vec<DrawnCommit>,
 ) {
     // Commit markers.
     let far = lod.marker_t < 0.04;
@@ -802,6 +801,11 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
         }) * size;
         let reach = (r + halo).max(r * 1.35 + size).max(r + ring) + 1.5 * size;
         symbol_rects.push((idx, Rect::from_center_size(s, Vec2::splat(reach * 2.0))));
+        markers.push(DrawnCommit {
+            id: node.commit_id.clone(),
+            pos: s,
+            radius: reach,
+        });
         let pulse = (time * 2.6 + idx as f32 * 0.7).sin();
         if selected {
             painter.circle_stroke(
@@ -923,10 +927,13 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
 mod tests {
     use super::*;
     use crate::git::{CompactCommit, FullHistory};
-    use crate::ui::bonsai::lod::Lod;
+    use crate::ui::bonsai::geom::GP;
+    use crate::ui::bonsai::render::{RenderCache, paint};
     use crate::ui::bonsai::scale::tree_maturity;
+    use crate::ui::bonsai::spatial::SpatialGrid;
     use crate::ui::canvas::{min_neighbor_distance, zoom_limits};
     use crate::ui::tree_layout::{TreeLayout, TreePoint};
+    use eframe::egui;
 
     fn oid(n: usize) -> gix::ObjectId {
         gix::ObjectId::from_hex(format!("{:040x}", n + 1).as_bytes()).unwrap()
@@ -995,61 +1002,89 @@ mod tests {
                 count,
                 min_neighbor,
             );
-            let rel_zoom = max_zoom / initial.zoom.max(1e-6);
-            let commit_lod = CommitLod::from_relative_zoom(rel_zoom);
-            let fit = {
-                let bw = (layout.bounds.max_x - layout.bounds.min_x).max(1.0);
-                let bh = (layout.bounds.max_y - layout.bounds.min_y).max(1.0);
-                ((viewport.width() - 112.0).max(40.0) / bw)
-                    .min((viewport.height() - 112.0).max(40.0) / bh)
-                    .max(1e-4)
-            };
-            let zoom_rel = (max_zoom / fit).clamp(0.15, 12.0);
-            let lod = Lod::from_zoom(zoom_rel, 1.0);
-            let zscale = (max_zoom / 0.72).clamp(0.35, 1.0);
-            let zoom_scale = 1.0 + 0.14 * lod.marker_t + 0.28 * lod.close_t;
-            let radius = 5.6 * zoom_scale * zscale;
-            let halo = (2.4 + 0.7 * lod.marker_t + 0.8 * lod.close_t)
-                * (0.95 + 0.05 * 1.0)
-                * (1.0 + 0.18 * lod.close_t)
-                * zscale;
-            let tick = radius + 2.0 * zscale + (1.5 + 0.7 * lod.marker_t) * zscale;
-            let layer_radius = [
-                (commit_lod.dot > 0.01).then_some((1.12 + 0.24 * 2.0f32.ln_1p()) * 1.25 * zscale),
-                (commit_lod.diamond > 0.01).then_some(CommitLod::diamond_radius(2) + 2.0),
-                (commit_lod.label_alpha() > 0.01)
-                    .then_some(CommitLod::label_marker_radius(2) + 1.4),
-            ]
-            .into_iter()
-            .flatten()
-            .fold(0.0f32, f32::max);
-            let reach = (radius + halo).max(tick).max(layer_radius);
             let head_pos = layout
                 .node(&head_id)
                 .map(|node| node.position)
                 .unwrap_or(points[0]);
             let camera = CanvasCamera::new(head_pos, max_zoom);
-            let mut worst = f32::INFINITY;
+            let scene = layout.bonsai.as_ref().expect("bonsai scene");
+            let mut normal_indices = Vec::new();
+            let mut normal_points = Vec::new();
+            for (index, node) in layout.nodes.iter().enumerate() {
+                if scene.chain_of.get(index).copied() == Some(usize::MAX) {
+                    normal_indices.push(index);
+                    normal_points.push(GP::new(node.position.x, node.position.y));
+                }
+            }
+            let normal_spatial = SpatialGrid::build_with_meta(&normal_points, &[], &[]);
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let raw = egui::RawInput {
+                screen_rect: Some(viewport),
+                time: Some(0.0),
+                focused: true,
+                ..Default::default()
+            };
+            let mut cache = RenderCache::default();
+            let mut output = ctx.run_ui(raw, |ui| {
+                let painter = ui.painter().with_clip_rect(viewport);
+                paint(
+                    &painter,
+                    &layout,
+                    &normal_spatial,
+                    &normal_indices,
+                    &mut cache,
+                    1,
+                    "repo",
+                    &camera,
+                    viewport,
+                    None,
+                    None,
+                    Some(head_id.as_str()),
+                    None,
+                    1.0,
+                    0.0,
+                    false,
+                    0.0,
+                    initial.zoom,
+                );
+            });
+            output.textures_delta.clear();
+            let markers = &cache.markers;
+            assert!(!markers.is_empty(), "{name}: expected drawn markers");
+            let mut worst_overlap = f32::NEG_INFINITY;
             let mut worst_pair = (0usize, 0usize);
-            for (i, &pi) in points.iter().enumerate() {
-                let a = camera.world_to_screen(pi, viewport);
-                for (j, &pj) in points.iter().enumerate().skip(i + 1) {
-                    let b = camera.world_to_screen(pj, viewport);
-                    let dist = a.distance(b);
-                    if dist < worst {
-                        worst = dist;
+            let mut worst_dist = f32::INFINITY;
+            for (i, a) in markers.iter().enumerate() {
+                for (j, b) in markers.iter().enumerate().skip(i + 1) {
+                    let dist = a.pos.distance(b.pos);
+                    let overlap = a.radius + b.radius - dist;
+                    if overlap > worst_overlap {
+                        worst_overlap = overlap;
+                        worst_dist = dist;
                         worst_pair = (i, j);
                     }
                 }
             }
             eprintln!(
-                "MAXZOOM {name}: n={count} zoom={max_zoom:.3} rel={rel_zoom:.2} reach={reach:.2} min_dist={worst:.2} pair={worst_pair:?} pos_i={:?} pos_j={:?}",
-                layout.nodes[worst_pair.0].position, layout.nodes[worst_pair.1].position
+                "MAXZOOM {name}: n={count} zoom={max_zoom:.3} rel={:.2} markers={} pair={:?} ids={:?}/{:?} dist={worst_dist:.2} radii={:.2}/{:.2} overlap={worst_overlap:.2}",
+                max_zoom / initial.zoom.max(1e-6),
+                markers.len(),
+                worst_pair,
+                &markers[worst_pair.0].id[..7.min(markers[worst_pair.0].id.len())],
+                &markers[worst_pair.1].id[..7.min(markers[worst_pair.1].id.len())],
+                markers[worst_pair.0].radius,
+                markers[worst_pair.1].radius
             );
             assert!(
-                worst + 1e-3 >= reach * 2.0,
-                "{name}: commit markers overlap at max zoom: min distance {worst:.2}px < 2*reach {:.2}px (pair {worst_pair:?})",
-                reach * 2.0
+                worst_overlap <= 1e-3,
+                "{name}: drawn commit markers overlap at max zoom: dist {worst_dist:.2}px < radii+radii {:.2}px (pair {:?} ids {:?}/{:?} pos {:?}/{:?})",
+                markers[worst_pair.0].radius + markers[worst_pair.1].radius,
+                worst_pair,
+                markers[worst_pair.0].id,
+                markers[worst_pair.1].id,
+                markers[worst_pair.0].pos,
+                markers[worst_pair.1].pos
             );
         }
     }

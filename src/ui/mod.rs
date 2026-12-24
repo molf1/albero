@@ -79,7 +79,6 @@ const NARROW_LAYOUT_MIN_WIDTH: f32 = 700.0;
 const INSPECTOR_MIN_WIDTH: f32 = 280.0;
 const INSPECTOR_MAX_WIDTH: f32 = 380.0;
 const INSPECTOR_MAX_HEIGHT: f32 = 620.0;
-const COMMIT_HIT_RADIUS_SCREEN: f32 = 16.0;
 
 pub(crate) enum UiAction {
     Retry,
@@ -105,7 +104,6 @@ pub(crate) struct HistoryCache {
     pub(crate) reveal_ready: bool,
     pub(crate) canvas: CanvasState,
     pub(crate) render: RenderCache,
-    spatial: Option<SpatialGrid>,
     normal_spatial: Option<SpatialGrid>,
     normal_indices: Vec<usize>,
     #[cfg(test)]
@@ -133,32 +131,6 @@ impl HistoryCache {
             self.min_neighbor = layout.as_ref().and_then(|layout| {
                 let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
                 canvas::min_neighbor_distance(&points)
-            });
-            self.spatial = layout.as_ref().map(|layout| {
-                let points: Vec<GP> = layout
-                    .nodes
-                    .iter()
-                    .map(|node| GP::new(node.position.x, node.position.y))
-                    .collect();
-                let times: Vec<i64> = state
-                    .history()
-                    .map(|history| {
-                        layout
-                            .nodes
-                            .iter()
-                            .enumerate()
-                            .map(|(index, _)| {
-                                history.commits.get(index).map(|c| c.time).unwrap_or(0)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let branches: Vec<u32> = layout
-                    .nodes
-                    .iter()
-                    .map(|node| node.branch_index as u32)
-                    .collect();
-                SpatialGrid::build_with_meta(&points, &times, &branches)
             });
             let (normal_spatial, normal_indices) = layout
                 .as_deref()
@@ -451,10 +423,6 @@ fn canvas_screen(
         .layout
         .as_ref()
         .expect("layout built for non-empty history");
-    let spatial = cache
-        .spatial
-        .as_ref()
-        .expect("spatial grid built with layout");
     let normal_spatial = cache
         .normal_spatial
         .as_ref()
@@ -636,16 +604,8 @@ fn canvas_screen(
     let hovered_id = if pointer_in_overlay {
         None
     } else {
-        hover_pos.and_then(|pos| {
-            hit_test_commit(
-                layout,
-                spatial,
-                &cache.render,
-                &cache.canvas.camera,
-                canvas_rect,
-                pos,
-            )
-        })
+        hover_pos
+            .and_then(|pos| hit_test_commit(&cache.render, &cache.canvas.camera, canvas_rect, pos))
     };
 
     if !pointer_in_overlay && !title_gesture {
@@ -703,14 +663,7 @@ fn canvas_screen(
             let hit = if pointer_overlay(pointer, &overlays) {
                 None
             } else {
-                hit_test_commit(
-                    layout,
-                    spatial,
-                    &cache.render,
-                    &cache.canvas.camera,
-                    canvas_rect,
-                    pointer,
-                )
+                hit_test_commit(&cache.render, &cache.canvas.camera, canvas_rect, pointer)
             };
             match (double_clicked, hit) {
                 (_, Some(commit_id)) if double_clicked => {
@@ -836,23 +789,17 @@ fn pointer_overlay(pointer: Pos2, overlays: &[Rect]) -> bool {
 }
 
 fn hit_test_commit(
-    layout: &TreeLayout,
-    spatial: &SpatialGrid,
     render: &RenderCache,
     camera: &canvas::CanvasCamera,
     viewport: Rect,
     pointer: Pos2,
 ) -> Option<String> {
-    if let Some(id) = render.label_hit(camera, viewport, pointer) {
-        return Some(id.to_owned());
+    if let Some(marker) = render.marker_hit(camera, viewport, pointer) {
+        return Some(marker.id.clone());
     }
-    let world = camera.screen_to_world(pointer, viewport);
-    let radius =
-        COMMIT_HIT_RADIUS_SCREEN * crate::config::config().commit_size / camera.zoom.max(1e-6);
-    spatial
-        .nearest(GP::new(world.x, world.y), radius)
-        .and_then(|index| layout.nodes.get(index))
-        .map(|node| node.commit_id.clone())
+    render
+        .label_hit(camera, viewport, pointer)
+        .map(ToOwned::to_owned)
 }
 
 #[cfg(test)]
@@ -2195,11 +2142,143 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 mod tests {
     use std::path::PathBuf;
 
+    use super::tree_layout::TreePoint;
     use super::*;
     use crate::git::{
-        ChangedFile, CommitChanges, CompactCommit, DiffComparison, FullHistory, TextDiff,
+        Branch, BranchKind, ChangedFile, CommitChanges, CompactCommit, DiffComparison, FullHistory,
+        TextDiff,
     };
     use crate::history_state::{HistoryPayload, LoadOutcome, RepositoryInfo, WorkerResponse};
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
+        }
+
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn range(&mut self, bound: usize) -> usize {
+            if bound == 0 {
+                0
+            } else {
+                (self.next() % bound as u64) as usize
+            }
+        }
+    }
+
+    fn allocate(rng: &mut Rng, total: usize, buckets: usize) -> Vec<usize> {
+        if buckets == 0 {
+            return Vec::new();
+        }
+        let weights: Vec<u64> = (0..buckets).map(|_| 1 + rng.next() % 5).collect();
+        let sum: u64 = weights.iter().sum();
+        let mut out = Vec::with_capacity(buckets);
+        let mut assigned = 0usize;
+        for (i, &weight) in weights.iter().enumerate() {
+            let share = if i + 1 == buckets {
+                total - assigned
+            } else {
+                ((total as u64 * weight / sum) as usize).min(total - assigned)
+            };
+            out.push(share);
+            assigned += share;
+        }
+        out
+    }
+
+    fn synth_dag(commits: usize, branches: usize, seed: u64) -> (Vec<Vec<usize>>, Vec<usize>) {
+        if commits == 0 {
+            return (Vec::new(), Vec::new());
+        }
+        let branch_count = branches.max(1).min(commits);
+        let max_side = (commits - 1) / 2;
+        let side_count = (branch_count - 1).min(max_side);
+        let extra = commits - 1 - 2 * side_count;
+        let mut rng = Rng::new(seed);
+        let (side_extra, main_extra) = if side_count == 0 {
+            (0, extra)
+        } else {
+            let side_share = (extra as u64 * (30 + rng.range(31)) as u64 / 100) as usize;
+            (side_share, extra - side_share)
+        };
+        let side_lengths: Vec<usize> = allocate(&mut rng, side_extra, side_count)
+            .into_iter()
+            .map(|extra| 1 + extra)
+            .collect();
+        let main_slots = 2 * side_count + 1;
+        let main_alloc = allocate(&mut rng, main_extra, main_slots);
+
+        let mut chrono: Vec<Vec<usize>> = Vec::with_capacity(commits);
+        chrono.push(Vec::new());
+        let mut main_head = 0usize;
+        let mut side_tips = Vec::with_capacity(side_count);
+        for i in 0..side_count {
+            for _ in 0..main_alloc[2 * i] {
+                let idx = chrono.len();
+                chrono.push(vec![main_head]);
+                main_head = idx;
+            }
+            let mut side_head = main_head;
+            for _ in 0..side_lengths[i] {
+                let idx = chrono.len();
+                chrono.push(vec![side_head]);
+                side_head = idx;
+            }
+            side_tips.push(side_head);
+            for _ in 0..main_alloc[2 * i + 1] {
+                let idx = chrono.len();
+                chrono.push(vec![main_head]);
+                main_head = idx;
+            }
+            let idx = chrono.len();
+            chrono.push(vec![main_head, side_head]);
+            main_head = idx;
+        }
+        for _ in 0..main_alloc[main_slots - 1] {
+            let idx = chrono.len();
+            chrono.push(vec![main_head]);
+            main_head = idx;
+        }
+        debug_assert_eq!(chrono.len(), commits);
+
+        let mut tips_chrono = Vec::with_capacity(branch_count);
+        tips_chrono.push(main_head);
+        tips_chrono.extend(side_tips);
+        if tips_chrono.len() < branch_count {
+            let mut used = vec![false; commits];
+            for &tip in &tips_chrono {
+                used[tip] = true;
+            }
+            for commit in (0..commits).rev() {
+                if tips_chrono.len() == branch_count {
+                    break;
+                }
+                if !used[commit] {
+                    used[commit] = true;
+                    tips_chrono.push(commit);
+                }
+            }
+        }
+
+        let mut parents = vec![Vec::new(); commits];
+        for (old, ps) in chrono.into_iter().enumerate() {
+            let new = commits - 1 - old;
+            parents[new] = ps.into_iter().map(|p| commits - 1 - p).collect();
+        }
+        let branch_tips = tips_chrono
+            .into_iter()
+            .map(|tip| commits - 1 - tip)
+            .collect();
+        (parents, branch_tips)
+    }
 
     fn hex_id(byte: u8) -> String {
         format!("{:040x}", byte)
@@ -2288,6 +2367,137 @@ mod tests {
 
     fn viewport() -> Rect {
         Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(900.0, 600.0))
+    }
+
+    fn synthetic_state(n: usize, branches: usize, seed: u64) -> HistoryState {
+        let (parents, tips) = synth_dag(n, branches, seed);
+        let ids: Vec<String> = (0..n).map(|i| format!("{:040x}", i + 1)).collect();
+        let mut flat = Vec::new();
+        let mut commits = Vec::with_capacity(n);
+        for (i, ps) in parents.iter().enumerate() {
+            let first_parent = flat.len() as u32;
+            flat.extend(ps.iter().map(|&parent| parent as u32));
+            commits.push(CompactCommit {
+                id: gix::ObjectId::from_hex(ids[i].as_bytes()).unwrap(),
+                time: (n - i) as i64,
+                author: 0,
+                first_parent,
+                parent_count: ps.len() as u16,
+            });
+        }
+        let mut branch_list = Vec::with_capacity(tips.len());
+        let mut refs = Vec::with_capacity(tips.len());
+        for (i, &tip) in tips.iter().enumerate() {
+            let name = if i == 0 {
+                "main".to_owned()
+            } else {
+                format!("branch-{i}")
+            };
+            branch_list.push(Branch {
+                name: name.clone(),
+                kind: BranchKind::Local,
+                commit: ids[tip].clone(),
+            });
+            refs.push((name, tip as u32));
+        }
+        let head_id = ids[tips[0]].clone();
+        let payload = HistoryPayload {
+            repository: RepositoryInfo {
+                input_path: "repo".to_owned(),
+                worktree: Some(PathBuf::from("repo")),
+                git_dir: PathBuf::from("repo/.git"),
+                is_bare: false,
+                head: Head::Branch {
+                    name: "main".to_owned(),
+                    commit: head_id,
+                },
+                branches: branch_list,
+                tags: Vec::new(),
+            },
+            history: FullHistory {
+                commits,
+                parents: flat,
+                authors: vec!["Author <author@example.com>".to_owned()],
+                refs,
+            },
+            layout: None,
+        };
+        let mut state = HistoryState::new();
+        let request = state.start_open("repo").unwrap();
+        state.apply_response(WorkerResponse {
+            generation: request.generation,
+            request_id: request.request_id,
+            outcome: LoadOutcome::First(Ok(payload)),
+        });
+        state
+    }
+
+    fn initialized_cache(state: &HistoryState) -> HistoryCache {
+        let mut cache = HistoryCache::default();
+        cache.ensure_layout(state);
+        let viewport = viewport();
+        let bounds = cache.layout.as_ref().unwrap().bounds;
+        cache.canvas.ensure_initialized(
+            state.generation(),
+            state.commit_count(),
+            &bounds,
+            viewport,
+            None,
+            crate::ui::bonsai::scale::tree_maturity(state.commit_count()),
+            cache.min_neighbor,
+        );
+        cache
+    }
+
+    fn paint_cache(
+        cache: &mut HistoryCache,
+        state: &HistoryState,
+        camera: canvas::CanvasCamera,
+        viewport: Rect,
+    ) {
+        let generation = state.generation();
+        let initial_zoom = cache.canvas.initial_zoom();
+        let HistoryCache {
+            layout,
+            normal_spatial,
+            normal_indices,
+            render,
+            ..
+        } = cache;
+        let layout = layout.as_deref().unwrap();
+        let normal_spatial = normal_spatial.as_ref().unwrap();
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(viewport),
+            time: Some(0.0),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter().with_clip_rect(viewport);
+            crate::ui::bonsai::render::paint(
+                &painter,
+                layout,
+                normal_spatial,
+                normal_indices,
+                render,
+                generation,
+                "repo",
+                &camera,
+                viewport,
+                None,
+                None,
+                None,
+                None,
+                1.0,
+                0.0,
+                false,
+                0.0,
+                initial_zoom,
+            );
+        });
+        output.textures_delta.clear();
     }
 
     #[test]
@@ -2505,31 +2715,276 @@ mod tests {
     }
 
     #[test]
-    fn spatial_hit_test_selects_visible_commit_and_rejects_empty_canvas() {
-        let p1 = hex_id(0xb1);
-        let state = loaded_state();
-        let mut cache = HistoryCache::default();
-        cache.ensure_layout(&state);
-        let layout = cache.layout.as_deref().unwrap();
-        let spatial = cache.spatial.as_ref().unwrap();
+    fn side_branch_drawn_marker_hits_itself_at_painted_position() {
+        let state = synthetic_state(300, 6, 7);
+        let mut cache = initialized_cache(&state);
         let viewport = viewport();
-        let camera = canvas::initial_camera(&layout.bounds, viewport, None, 1.0);
-        let on_p1 = camera.world_to_screen(layout.node(&p1).unwrap().position, viewport);
-        assert_eq!(
-            hit_test_commit(layout, spatial, &cache.render, &camera, viewport, on_p1).as_deref(),
-            Some(p1.as_str())
+        let initial = cache.canvas.camera;
+        let layout = cache.layout.as_deref().unwrap();
+        let scene = layout.bonsai.as_ref().unwrap();
+        let mut chosen = None;
+        for (idx, node) in layout.nodes.iter().enumerate() {
+            let Some(cid) = scene.chain_of.get(idx).copied() else {
+                continue;
+            };
+            if cid == usize::MAX || cid == 0 {
+                continue;
+            }
+            let p = node.position;
+            let cp = scene.commit_pos[idx];
+            let delta = ((p.x - cp.x).powi(2) + (p.y - cp.y).powi(2)).sqrt();
+            if delta > 2.0 {
+                chosen = Some((idx, node.commit_id.clone(), p, cp));
+                break;
+            }
+        }
+        let (idx, id, node_pos, painted_world) = chosen.expect("side branch commit");
+        let bounds = layout.bounds;
+        let bw = (bounds.max_x - bounds.min_x).max(1.0);
+        let bh = (bounds.max_y - bounds.min_y).max(1.0);
+        let fit = ((viewport.width() - 112.0).max(40.0) / bw)
+            .min((viewport.height() - 112.0).max(40.0) / bh)
+            .max(1e-4);
+        let zoom = (fit * 2.0).max(initial.zoom * 2.0);
+        let center = TreePoint {
+            x: (node_pos.x + painted_world.x) * 0.5,
+            y: (node_pos.y + painted_world.y) * 0.5,
+        };
+        let camera = canvas::CanvasCamera::new(center, zoom);
+        let painted = camera.world_to_screen(
+            TreePoint {
+                x: painted_world.x,
+                y: painted_world.y,
+            },
+            viewport,
         );
-        let empty = Pos2::new(viewport.left() + 2.0, viewport.top() + 2.0);
         assert!(
-            hit_test_commit(layout, spatial, &cache.render, &camera, viewport, empty).is_none()
+            viewport.expand(-8.0).contains(painted),
+            "painted marker offscreen"
+        );
+        assert!(
+            painted.distance(camera.world_to_screen(node_pos, viewport)) > 4.0,
+            "expected side-branch marker displacement"
+        );
+        paint_cache(&mut cache, &state, camera, viewport);
+        assert!(
+            viewport.expand(-8.0).contains(painted),
+            "side marker {idx} should be drawn"
+        );
+        assert!(
+            cache
+                .render
+                .markers
+                .iter()
+                .any(|marker| marker.id == id && marker.pos.distance(painted) < 0.01),
+            "side-branch marker should be in the drawn marker list"
+        );
+        let hit = hit_test_commit(&cache.render, &camera, viewport, painted);
+        assert_eq!(hit.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
+    fn hidden_commit_is_not_clickable() {
+        let state = synthetic_state(300, 6, 7);
+        let mut cache = initialized_cache(&state);
+        let viewport = viewport();
+        let camera = cache.canvas.camera;
+        paint_cache(&mut cache, &state, camera, viewport);
+        let layout = cache.layout.as_deref().unwrap();
+        let scene = layout.bonsai.as_ref().unwrap();
+        let mut checked = 0usize;
+        for (idx, node) in layout.nodes.iter().enumerate() {
+            let Some(cid) = scene.chain_of.get(idx).copied() else {
+                continue;
+            };
+            if cid == usize::MAX || cid == 0 || idx == scene.dag.head {
+                continue;
+            }
+            if scene.dag.commits.get(idx).map(|c| c.kind) != Some(Kind::Normal) {
+                continue;
+            }
+            let point = camera.world_to_screen(node.position, viewport);
+            if !viewport.contains(point) {
+                continue;
+            }
+            if cache.render.label_hit(&camera, viewport, point).is_some() {
+                continue;
+            }
+            let hit = hit_test_commit(&cache.render, &camera, viewport, point);
+            assert_ne!(
+                hit.as_deref(),
+                Some(node.commit_id.as_str()),
+                "hidden side-branch commit {idx} should not be clickable"
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "expected hidden side-branch commits");
+        for point in [
+            Pos2::new(viewport.left() + 2.0, viewport.top() + 2.0),
+            Pos2::new(viewport.right() - 2.0, viewport.top() + 2.0),
+            Pos2::new(viewport.left() + 2.0, viewport.bottom() - 2.0),
+            Pos2::new(viewport.right() - 2.0, viewport.bottom() - 2.0),
+        ] {
+            assert!(
+                hit_test_commit(&cache.render, &camera, viewport, point).is_none(),
+                "empty canvas point should not hit"
+            );
+        }
+    }
+
+    #[test]
+    fn aggregated_marker_center_hits_representative_at_drawn_center() {
+        let state = synthetic_state(5000, 6, 7);
+        let mut cache = initialized_cache(&state);
+        let viewport = viewport();
+        let initial = cache.canvas.camera;
+        let bounds = cache.layout.as_ref().unwrap().bounds;
+        let camera = canvas::CanvasCamera::new(bounds.center(), initial.zoom * 2.1);
+        paint_cache(&mut cache, &state, camera, viewport);
+        let layout = cache.layout.as_deref().unwrap();
+        let zoom = camera.zoom.max(1e-6);
+        let half_w = viewport.width() * 0.5 / zoom;
+        let half_h = viewport.height() * 0.5 / zoom;
+        let view = tree_layout::TreeBounds {
+            min_x: camera.center.x - half_w,
+            min_y: camera.center.y - half_h,
+            max_x: camera.center.x + half_w,
+            max_y: camera.center.y + half_h,
+        };
+        let normal_indices = cache.normal_indices.clone();
+        let items = cache
+            .normal_spatial
+            .as_ref()
+            .unwrap()
+            .visible_cells_indexed(view, 3.0, zoom);
+        let mut checked = 0usize;
+        for (agg, sub_rep) in items {
+            if agg.count < 2 {
+                continue;
+            }
+            let Some(&rep) = normal_indices.get(sub_rep) else {
+                continue;
+            };
+            let screen = camera.world_to_screen(
+                TreePoint {
+                    x: agg.center.x,
+                    y: agg.center.y,
+                },
+                viewport,
+            );
+            if !viewport.expand(-4.0).contains(screen) {
+                continue;
+            }
+            let expected = layout.nodes[rep].commit_id.as_str();
+            assert!(
+                cache
+                    .render
+                    .markers
+                    .iter()
+                    .any(|marker| marker.id == expected && marker.pos.distance(screen) < 0.01),
+                "aggregated marker should be listed at agg.center"
+            );
+            let hit = hit_test_commit(&cache.render, &camera, viewport, screen);
+            assert_eq!(
+                hit.as_deref(),
+                Some(expected),
+                "aggregated cell center should hit its representative"
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "expected aggregated markers");
+    }
+
+    fn assert_all_markers_centers_hit(
+        cache: &HistoryCache,
+        camera: canvas::CanvasCamera,
+        viewport: Rect,
+    ) {
+        let markers = cache.render.markers.clone();
+        assert!(!markers.is_empty(), "expected drawn markers");
+        for marker in &markers {
+            let hit = hit_test_commit(&cache.render, &camera, viewport, marker.pos);
+            assert_eq!(
+                hit.as_deref(),
+                Some(marker.id.as_str()),
+                "marker center {:?} should hit its own id",
+                marker.pos
+            );
+        }
+        let mut empty_checked = 0usize;
+        for ix in 0..=24 {
+            for iy in 0..=16 {
+                let point = Pos2::new(
+                    viewport.left() + viewport.width() * ix as f32 / 24.0,
+                    viewport.top() + viewport.height() * iy as f32 / 16.0,
+                );
+                if cache.render.marker_hit(&camera, viewport, point).is_some()
+                    || cache.render.label_hit(&camera, viewport, point).is_some()
+                {
+                    continue;
+                }
+                assert!(
+                    hit_test_commit(&cache.render, &camera, viewport, point).is_none(),
+                    "nothing drawn at {point:?} should not hit"
+                );
+                empty_checked += 1;
+            }
+        }
+        assert!(empty_checked > 0, "expected empty canvas points");
+    }
+
+    #[test]
+    fn every_drawn_marker_center_hits_itself_and_empty_space_misses() {
+        let state = synthetic_state(5000, 6, 7);
+        let mut cache = initialized_cache(&state);
+        let viewport = viewport();
+        let initial = cache.canvas.camera;
+        paint_cache(&mut cache, &state, initial, viewport);
+        assert_all_markers_centers_hit(&cache, initial, viewport);
+
+        let bounds = cache.layout.as_ref().unwrap().bounds;
+        let zoomed = canvas::CanvasCamera::new(bounds.center(), initial.zoom * 2.1);
+        paint_cache(&mut cache, &state, zoomed, viewport);
+        assert_all_markers_centers_hit(&cache, zoomed, viewport);
+    }
+
+    #[test]
+    fn idle_frames_keep_drawn_markers_and_labels() {
+        let state = synthetic_state(300, 6, 7);
+        let mut cache = initialized_cache(&state);
+        let viewport = viewport();
+        let camera = cache.canvas.camera;
+        cache.render.static_only = true;
+        paint_cache(&mut cache, &state, camera, viewport);
+        cache.render.static_only = false;
+        let markers = cache.render.markers.clone();
+        assert!(
+            !markers.is_empty(),
+            "static idle frame should collect markers"
+        );
+        let marker = markers[0].clone();
+        assert_eq!(
+            hit_test_commit(&cache.render, &camera, viewport, marker.pos).as_deref(),
+            Some(marker.id.as_str())
         );
 
-        let focused = canvas::CanvasCamera::new(layout.node(&p1).unwrap().position, 12.0);
-        let center = focused.world_to_screen(layout.node(&p1).unwrap().position, viewport);
-        let near = Pos2::new(center.x + 15.0, center.y);
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(viewport),
+            time: Some(1.0),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            assert!(paint_idle_particles(ui, &cache, viewport, 1.0));
+        });
+        output.textures_delta.clear();
+        assert_eq!(cache.render.markers, markers);
         assert_eq!(
-            hit_test_commit(layout, spatial, &cache.render, &focused, viewport, near).as_deref(),
-            Some(p1.as_str())
+            hit_test_commit(&cache.render, &camera, viewport, marker.pos).as_deref(),
+            Some(marker.id.as_str()),
+            "idle frames must keep the cached drawn-marker list"
         );
     }
 

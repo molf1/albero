@@ -332,6 +332,7 @@ impl SpatialGrid {
         }
     }
 
+    #[cfg(test)]
     pub fn nearest(&self, p: GP, radius: f32) -> Option<usize> {
         if !radius.is_finite() || radius < 0.0 {
             return None;
@@ -343,6 +344,7 @@ impl SpatialGrid {
         best.map(|(_, idx)| idx)
     }
 
+    #[cfg(test)]
     fn nearest_node(&self, node_idx: u32, p: GP, max_d2: f32, best: &mut Option<(f32, usize)>) {
         let node = &self.nodes[node_idx as usize];
         let dx = if p.x < node.min_x {
@@ -393,6 +395,7 @@ impl SpatialGrid {
     }
 }
 
+#[cfg(test)]
 fn box_distance_sq(node: &Node, p: GP) -> f32 {
     let dx = if p.x < node.min_x {
         node.min_x - p.x
