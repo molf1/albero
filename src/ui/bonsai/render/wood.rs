@@ -144,6 +144,18 @@ pub(super) fn build_legacy_tree_mesh(
     shapes.tessellate(ctx, viewport, ppp)
 }
 
+fn ribbon_silhouette_style(
+    theme: &crate::config::Theme,
+    color: Color32,
+    alpha: f32,
+) -> (Color32, f32, f32) {
+    if theme.is_monochrome() {
+        (theme.muted, (alpha * 6.0).min(0.62), 1.2)
+    } else {
+        (color, alpha, 1.1)
+    }
+}
+
 fn add_ribbon_silhouette(
     mesh: &mut MeshBuilder,
     ribbon: &WoodRibbon,
@@ -151,6 +163,7 @@ fn add_ribbon_silhouette(
     viewport: Rect,
     color: Color32,
     alpha: f32,
+    width: f32,
 ) {
     let pts = &ribbon.pts;
     if pts.len() < 2 {
@@ -180,7 +193,7 @@ fn add_ribbon_silhouette(
         {
             continue;
         }
-        mesh.line_segment([a, b], eframe::egui::Stroke::new(1.1, color));
+        mesh.line_segment([a, b], eframe::egui::Stroke::new(width, color));
     }
 }
 
@@ -225,8 +238,39 @@ pub(super) fn build_silhouette_mesh(
         }
     }
     let color = crate::config::mix(theme.wood_dark, theme.wood_light, 0.40);
+    let (ribbon_color, ribbon_alpha, ribbon_width) = ribbon_silhouette_style(theme, color, alpha);
     for ribbon in scene.ribbons.iter().chain(scene.roots.iter()) {
-        add_ribbon_silhouette(&mut mesh, ribbon, camera, viewport, color, alpha);
+        add_ribbon_silhouette(
+            &mut mesh,
+            ribbon,
+            camera,
+            viewport,
+            ribbon_color,
+            ribbon_alpha,
+            ribbon_width,
+        );
     }
     mesh.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monochrome_skeleton_ribbons_use_visible_muted_grey() {
+        let mono = crate::config::theme_by_name("default").expect("default theme");
+        let base = crate::config::rgb(140, 140, 140);
+        let (color, alpha, width) = ribbon_silhouette_style(&mono, base, 0.10);
+        assert_eq!(color, mono.muted);
+        assert_eq!(color.r(), color.g());
+        assert_eq!(color.g(), color.b());
+        assert!(alpha > 0.10 && alpha <= 0.62);
+        assert!(width >= 1.2);
+        let classic = crate::config::theme_by_name("classic").expect("classic theme");
+        let (color, alpha, width) = ribbon_silhouette_style(&classic, base, 0.10);
+        assert_eq!(color, base);
+        assert_eq!(alpha, 0.10);
+        assert_eq!(width, 1.1);
+    }
 }
