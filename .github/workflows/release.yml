@@ -266,8 +266,15 @@ jobs:
         run: |
           # Remove the granular manifests
           rm -f artifacts/*-dist-manifest.json
-      # Custom step: cargo-dist 0.34 cannot emit only a unified checksum and its
-      # sha256.sum cannot include Linux packages built outside cargo-dist.
+      # Custom steps: cargo-dist 0.34's PowerShell installer has no checksum
+      # verification; its per-archive .sha256 files are folded into one
+      # sha256.sum covering installers, archives, and later Linux packages.
+      - name: Prepare installers with SHA-256 verification
+        shell: bash
+        run: python3 scripts/prepare-installers.py artifacts
+      - name: Remove per-archive .sha256 files
+        shell: bash
+        run: rm -f artifacts/*.sha256
       - name: Generate single SHA-256 checksum file
         shell: bash
         run: bash scripts/make-sha256-sum.sh artifacts
@@ -277,11 +284,13 @@ jobs:
           ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
           ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
           RELEASE_COMMIT: "${{ github.sha }}"
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          # Write and read notes from a file to avoid quoting breaking things
-          echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
+          # Write and read notes from a file to avoid quoting breaking things.
+          # Per-archive .sha256 assets are removed, so point checksum links at sha256.sum.
+          printf '%s\n' "$ANNOUNCEMENT_BODY" | sed -E "s|\[checksum\]\([^)]*\.sha256\)|[sha256.sum](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/sha256.sum)|g" > $RUNNER_TEMP/notes.txt
 
-          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
+          gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
 
   announce:
     needs:

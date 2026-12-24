@@ -13,11 +13,14 @@ installers = ["shell", "powershell"]
 targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
 # No source tarball in the release asset list.
 source-tarball = false
-# cargo-dist 0.34 can only emit both per-archive .sha256 files and sha256.sum,
-# or neither; it cannot emit a single unified checksum. Disable its checksums and
-# generate one release-wide sha256.sum in CI (scripts/make-sha256-sum.sh), which
-# also covers the Linux packages built outside cargo-dist.
-checksum = "false"
-# release.yml carries the explicit post-artifact sha256.sum step and the
-# Linux-packages merge step because of the cargo-dist limitation above.
+# cargo-dist 0.34 requires checksum = "sha256" so the generated shell installer
+# embeds and verifies the archive SHA-256. The setting also emits per-archive
+# .sha256 files and its own sha256.sum; release CI drops the per-archive files
+# before publishing and rewrites one sha256.sum covering all release files,
+# including the Linux packages built outside cargo-dist. cargo-dist's generated
+# PowerShell installer has no checksum support in 0.34, so release CI patches it
+# to verify the same SHA-256 values before unpacking.
+checksum = "sha256"
+# release.yml carries the explicit installer patch, checksum cleanup, unified
+# sha256.sum generation, and the Linux-packages merge step.
 allow-dirty = ["ci"]
