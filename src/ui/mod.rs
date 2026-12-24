@@ -1,13 +1,14 @@
 mod bonsai;
 mod canvas;
 mod minimap;
+mod tui;
 pub(crate) use albero_core::tree_layout;
 mod tree_renderer;
 
 pub use bonsai::layout::{Kind, build_bonsai};
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    self, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 
 use crate::git::{
@@ -45,33 +46,11 @@ fn error_color() -> Color32 {
 fn notice_color() -> Color32 {
     crate::config::theme().notice()
 }
-fn error_bg() -> Color32 {
-    crate::config::theme().error_bg()
-}
-fn notice_bg() -> Color32 {
-    crate::config::theme().notice_bg()
-}
 fn addition() -> Color32 {
     crate::config::theme().addition
 }
 fn deletion() -> Color32 {
     crate::config::theme().deletion
-}
-fn hud_bg() -> Color32 {
-    crate::config::theme().surface
-}
-fn hud_border() -> Color32 {
-    crate::config::theme().border
-}
-fn inspector_bg() -> Color32 {
-    crate::config::theme().surface
-}
-fn inspector_border() -> Color32 {
-    mix_theme_border(crate::config::theme().border)
-}
-fn mix_theme_border(border: Color32) -> Color32 {
-    let t = crate::config::theme();
-    crate::config::mix(border, t.text, 0.14)
 }
 const CANVAS_MARGIN: f32 = 12.0;
 const INSPECTOR_MARGIN: f32 = 16.0;
@@ -202,6 +181,19 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
     ctx.all_styles_mut(|style| {
         style.animation_time = 0.18;
+        style.visuals.window_corner_radius = egui::CornerRadius::ZERO;
+        style.visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+        style.visuals.window_shadow = egui::epaint::Shadow::NONE;
+        style.visuals.popup_shadow = egui::epaint::Shadow::NONE;
+        for widget in [
+            &mut style.visuals.widgets.noninteractive,
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+            &mut style.visuals.widgets.open,
+        ] {
+            widget.corner_radius = egui::CornerRadius::ZERO;
+        }
         style
             .text_styles
             .insert(egui::TextStyle::Body, FontId::monospace(11.5));
@@ -248,21 +240,24 @@ pub(crate) fn render(
     actions
 }
 
+fn error_frame_colors() -> (Color32, Color32, Color32) {
+    let theme = crate::config::theme();
+    (theme.error_bg(), theme.error, theme.error)
+}
+
+fn notice_frame_colors() -> (Color32, Color32, Color32) {
+    let theme = crate::config::theme();
+    (theme.notice_bg(), theme.border, theme.notice())
+}
+
 fn config_warning_banner(ui: &mut Ui) {
     if let Some(warning) = crate::config::warning() {
-        egui::Frame::default()
-            .fill(error_bg())
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(warning)
-                            .monospace()
-                            .size(11.5)
-                            .color(error_color()),
-                    );
-                });
-            });
+        let (fill, border, color) = error_frame_colors();
+        tui::panel_colors(ui, Some("config"), fill, border, color, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(warning).monospace().size(11.0).color(color)).wrap(),
+            );
+        });
         ui.add_space(4.0);
     }
 }
@@ -270,47 +265,49 @@ fn config_warning_banner(ui: &mut Ui) {
 fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
     config_warning_banner(ui);
     if let Some(error) = state.error().cloned() {
-        egui::Frame::default()
-            .fill(error_bg())
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
+        let (fill, border, color) = error_frame_colors();
+        let mut retry = false;
+        tui::panel_colors(ui, Some("error"), fill, border, color, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Label::new(
                         RichText::new(&error.message)
                             .monospace()
-                            .size(11.5)
-                            .color(error_color()),
-                    );
-                    match error.recovery {
-                        ErrorRecovery::Retry => {
-                            if ui.button("Retry").clicked() {
-                                actions.push(UiAction::Retry);
-                            }
-                        }
-                        ErrorRecovery::None => {}
-                    }
-                });
+                            .size(11.0)
+                            .color(color),
+                    )
+                    .wrap(),
+                );
+                if matches!(error.recovery, ErrorRecovery::Retry)
+                    && tui::action(ui, "Retry", color, primary())
+                {
+                    retry = true;
+                }
             });
+        });
+        if retry {
+            actions.push(UiAction::Retry);
+        }
         ui.add_space(4.0);
     }
 
     if let Some(notice) = state.notice().map(ToOwned::to_owned) {
-        egui::Frame::default()
-            .fill(notice_bg())
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(notice)
-                            .monospace()
-                            .size(11.5)
-                            .color(notice_color()),
-                    );
-                    if ui.small_button("Dismiss").clicked() {
-                        state.dismiss_notice();
-                    }
-                });
+        let (fill, border, color) = notice_frame_colors();
+        let mut dismiss = false;
+        tui::panel_colors(ui, Some("hint"), fill, border, color, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(&notice).monospace().size(11.0).color(color))
+                        .wrap(),
+                );
+                if tui::action(ui, "Dismiss", muted(), primary()) {
+                    dismiss = true;
+                }
             });
+        });
+        if dismiss {
+            state.dismiss_notice();
+        }
         ui.add_space(4.0);
     }
 }
@@ -323,47 +320,56 @@ fn welcome(ui: &mut Ui, state: &HistoryState) {
             motion_time(ui.ctx(), 0.45),
         );
         ui.set_opacity(appear);
-        ui.add_space((ui.available_height() * 0.28).max(24.0) + (1.0 - appear) * 16.0);
-        ui.label(
-            RichText::new("albero~$")
-                .monospace()
-                .size(11.0)
-                .color(muted()),
-        );
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Hello World")
-                .monospace()
-                .size(38.0)
-                .strong()
-                .color(primary()),
-        );
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new("Open Albero inside a Git repository.")
-                .monospace()
-                .size(13.0)
-                .color(secondary()),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("cd into a repository directory and run albero.")
-                .monospace()
-                .size(11.0)
-                .color(muted()),
-        );
-        if state.loading() == LoadingState::Initial {
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0).color(muted()));
+        ui.add_space((ui.available_height() * 0.24).max(24.0) + (1.0 - appear) * 16.0);
+        let max_w = (ui.available_width() - 32.0).max(160.0);
+        ui.set_max_width(max_w);
+        tui::panel(ui, Some("albero"), |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
                 ui.label(
-                    RichText::new("Opening repository…")
+                    RichText::new("albero~$")
                         .monospace()
-                        .size(11.5)
-                        .color(secondary()),
+                        .size(11.0)
+                        .color(muted()),
                 );
+                ui.label(
+                    RichText::new("Hello World")
+                        .monospace()
+                        .size(32.0)
+                        .strong()
+                        .color(primary()),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Open Albero inside a Git repository.")
+                            .monospace()
+                            .size(12.0)
+                            .color(secondary()),
+                    )
+                    .wrap(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("cd into a repository directory and run albero.")
+                            .monospace()
+                            .size(10.5)
+                            .color(muted()),
+                    )
+                    .wrap(),
+                );
+                if state.loading() == LoadingState::Initial {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0).color(muted()));
+                        ui.label(
+                            RichText::new("Opening repository…")
+                                .monospace()
+                                .size(11.0)
+                                .color(secondary()),
+                        );
+                    });
+                }
             });
-        }
+        });
     });
 }
 
@@ -375,38 +381,46 @@ fn loading_or_empty(ui: &mut Ui, state: &HistoryState) {
             motion_time(ui.ctx(), 0.4),
         );
         ui.set_opacity(appear);
-        ui.add_space((ui.available_height() * 0.26).max(24.0) + (1.0 - appear) * 12.0);
-        if state.loading() == LoadingState::Initial {
-            ui.add(egui::Spinner::new().size(16.0).color(muted()));
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Loading history…")
-                    .monospace()
-                    .size(12.5)
-                    .color(secondary()),
-            );
-        } else if state.error().is_some() {
-            ui.label(
-                RichText::new("History is unavailable.")
-                    .monospace()
-                    .size(14.0)
-                    .color(secondary()),
-            );
-        } else {
-            ui.label(
-                RichText::new("No commits yet")
-                    .monospace()
-                    .size(18.0)
-                    .color(primary()),
-            );
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("This repository has no commits to show.")
-                    .monospace()
-                    .size(12.0)
-                    .color(muted()),
-            );
-        }
+        ui.add_space((ui.available_height() * 0.22).max(24.0) + (1.0 - appear) * 12.0);
+        let max_w = (ui.available_width() - 32.0).max(160.0);
+        ui.set_max_width(max_w);
+        tui::panel(ui, Some("history"), |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if state.loading() == LoadingState::Initial {
+                    ui.add(egui::Spinner::new().size(16.0).color(muted()));
+                    ui.label(
+                        RichText::new("Loading history…")
+                            .monospace()
+                            .size(12.0)
+                            .color(secondary()),
+                    );
+                } else if state.error().is_some() {
+                    ui.label(
+                        RichText::new("History is unavailable.")
+                            .monospace()
+                            .size(13.0)
+                            .color(secondary()),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("No commits yet")
+                            .monospace()
+                            .size(16.0)
+                            .color(primary()),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("This repository has no commits to show.")
+                                .monospace()
+                                .size(11.0)
+                                .color(muted()),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
+        });
     });
 }
 
@@ -528,7 +542,7 @@ fn canvas_screen(
             true,
             motion_time(&ctx, 0.4),
         );
-        let hud_rect = top_hud_overlay(&ctx, viewport, state, hud_in);
+        let hud_rect = top_hud_overlay(&ctx, viewport, state, hud_in, window_chrome);
         let banner_rect = banners_overlay(
             &ctx,
             viewport,
@@ -571,19 +585,19 @@ fn canvas_screen(
             true,
             motion_time(&ctx, 0.4),
         );
-        let status_rect = status_hud_overlay(
-            &ctx,
-            viewport,
-            inspector_rect,
-            state,
-            cache.canvas.camera.zoom,
-            status_in,
-        );
+        let status_rect = status_hud_overlay(&ctx, cache.canvas.camera.zoom, status_in);
+        let hint_rect = hint_overlay(&ctx, viewport, status_in);
+        let bottom_reserved = status_rect.union(hint_rect);
         minimap_rect = {
             let cfg = crate::config::config();
             let rel_zoom = cache.canvas.camera.zoom / cache.canvas.initial_zoom().max(1e-6);
             (cfg.minimap && minimap::should_show(rel_zoom)).then(|| {
-                minimap::layout_rect(viewport, inspector_rect, status_rect, cfg.minimap_corner)
+                minimap::layout_rect(
+                    viewport,
+                    inspector_rect,
+                    bottom_reserved,
+                    cfg.minimap_corner,
+                )
             })
         };
         overlays.push(hud_rect);
@@ -591,6 +605,7 @@ fn canvas_screen(
             overlays.push(rect);
         }
         overlays.push(status_rect);
+        overlays.push(hint_rect);
         if let Some(rect) = minimap_rect {
             overlays.push(rect);
         }
@@ -885,7 +900,7 @@ fn inspector_layout(viewport: Rect, selected_screen: Option<Pos2>) -> (Rect, Ins
     let narrow = viewport.width() < NARROW_LAYOUT_MIN_WIDTH;
     let width = if narrow {
         let max_for_tree = (viewport.width() - 220.0).max(150.0);
-        (viewport.width() * 0.44)
+        (viewport.width() * 0.47)
             .clamp(200.0, 340.0)
             .min(max_for_tree)
             .min(viewport.width() - CANVAS_MARGIN * 2.0)
@@ -895,7 +910,7 @@ fn inspector_layout(viewport: Rect, selected_screen: Option<Pos2>) -> (Rect, Ins
             .min((viewport.width() * 0.42).max(220.0))
     };
     let top = viewport.top() + if narrow { 56.0 } else { 52.0 };
-    let max_height = (viewport.bottom() - INSPECTOR_MARGIN - top).max(80.0);
+    let max_height = (viewport.bottom() - 42.0 - top).max(80.0);
     let height = max_height.min(INSPECTOR_MAX_HEIGHT);
     let dock = if selected_screen.is_some_and(|point| point.x > viewport.center().x) {
         InspectorDock::Left
@@ -912,44 +927,42 @@ fn inspector_layout(viewport: Rect, selected_screen: Option<Pos2>) -> (Rect, Ins
     )
 }
 
-fn top_hud_overlay(ctx: &egui::Context, viewport: Rect, state: &HistoryState, appear: f32) -> Rect {
+fn corner_label(repo_name: &str, head: &Head) -> String {
+    match head {
+        Head::Branch { name, commit } => format!("{repo_name}:{name}@{}", short_id(commit)),
+        Head::Detached { commit } => format!("{repo_name}:@{}", short_id(commit)),
+        Head::Unborn { branch } => format!("{repo_name}:{branch}"),
+    }
+}
+
+fn top_hud_overlay(
+    ctx: &egui::Context,
+    viewport: Rect,
+    state: &HistoryState,
+    appear: f32,
+    window_chrome: bool,
+) -> Rect {
     let appear = appear.clamp(0.0, 1.0);
-    let inner_max = (viewport.width() - CANVAS_MARGIN * 2.0 - 16.0).clamp(120.0, 560.0);
+    let Some(repo) = state.repository() else {
+        return Rect::NOTHING;
+    };
+    let text = corner_label(&repo.display_name(), &repo.head);
+    let right_reserve = if window_chrome { 68.0 } else { 0.0 };
+    let max_width = (viewport.width() - CANVAS_MARGIN * 2.0 - right_reserve).max(80.0);
     let area = egui::Area::new(egui::Id::unique("albero-top-hud"))
         .order(egui::Order::Middle)
         .fixed_pos(Pos2::new(
             viewport.left() + CANVAS_MARGIN,
-            viewport.top() + CANVAS_MARGIN - (1.0 - appear) * 12.0,
+            viewport.top() + CANVAS_MARGIN - (1.0 - appear) * 6.0,
         ))
         .constrain(false)
         .show(ctx, |ui| {
             ui.set_opacity(appear);
-            egui::Frame::default()
-                .fill(hud_bg())
-                .stroke(Stroke::new(1.0, hud_border()))
-                .corner_radius(5)
-                .inner_margin(Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.set_max_width(inner_max);
-                    ui.horizontal_wrapped(|ui| {
-                        let Some(repo) = state.repository() else {
-                            return;
-                        };
-                        ui.label(
-                            RichText::new(repo.display_name())
-                                .monospace()
-                                .strong()
-                                .size(12.0)
-                                .color(primary()),
-                        );
-                        ui.label(
-                            RichText::new(head_summary(&repo.head))
-                                .monospace()
-                                .size(10.5)
-                                .color(secondary()),
-                        );
-                    });
-                });
+            ui.set_max_width(max_width);
+            ui.add(
+                egui::Label::new(RichText::new(text).monospace().size(11.0).color(primary()))
+                    .wrap(),
+            );
         });
     area.response.rect
 }
@@ -1008,120 +1021,69 @@ fn banners_overlay(
 fn static_banners(ui: &mut Ui, error: Option<&str>, notice: Option<&str>) {
     config_warning_banner(ui);
     if let Some(message) = error {
-        egui::Frame::default()
-            .fill(error_bg())
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(message)
-                        .monospace()
-                        .size(11.5)
-                        .color(error_color()),
-                );
-            });
+        let (fill, border, color) = error_frame_colors();
+        tui::panel_colors(ui, Some("error"), fill, border, color, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(message).monospace().size(11.0).color(color)).wrap(),
+            );
+        });
         ui.add_space(4.0);
     }
     if let Some(message) = notice {
-        egui::Frame::default()
-            .fill(notice_bg())
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(message)
-                        .monospace()
-                        .size(11.5)
-                        .color(notice_color()),
-                );
-            });
+        let (fill, border, color) = notice_frame_colors();
+        tui::panel_colors(ui, Some("hint"), fill, border, color, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(message).monospace().size(11.0).color(color)).wrap(),
+            );
+        });
         ui.add_space(4.0);
     }
 }
 
-fn status_hud_overlay(
-    ctx: &egui::Context,
-    viewport: Rect,
-    inspector_rect: Option<Rect>,
-    state: &HistoryState,
-    zoom: f32,
-    appear: f32,
-) -> Rect {
+fn status_hud_overlay(ctx: &egui::Context, zoom: f32, appear: f32) -> Rect {
     let appear = appear.clamp(0.0, 1.0);
-    let status_tag = if state.loading() == LoadingState::Initial {
-        "loading"
-    } else if state.error().is_some() {
-        "paused"
-    } else {
-        "loaded"
-    };
     let content_in = ctx.animate_bool_with_time(
-        egui::Id::unique(("albero-status-content", status_tag)),
+        egui::Id::unique("albero-status-content"),
         true,
         motion_time(ctx, 0.22),
     );
-    let (align, mut offset) = match inspector_rect {
-        Some(rect) if rect.left() < viewport.left() + 40.0 => (
-            Align2::RIGHT_BOTTOM,
-            Vec2::new(-CANVAS_MARGIN, -CANVAS_MARGIN),
-        ),
-        Some(_) => (
-            Align2::LEFT_BOTTOM,
-            Vec2::new(CANVAS_MARGIN, -CANVAS_MARGIN),
-        ),
-        None => (Align2::CENTER_BOTTOM, Vec2::new(0.0, -CANVAS_MARGIN)),
-    };
-    offset.y += (1.0 - appear) * 10.0;
     let area = egui::Area::new(egui::Id::unique("albero-status-hud"))
         .order(egui::Order::Middle)
-        .anchor(align, offset)
+        .anchor(
+            Align2::LEFT_BOTTOM,
+            Vec2::new(CANVAS_MARGIN, -CANVAS_MARGIN + (1.0 - appear) * 6.0),
+        )
         .constrain(false)
         .show(ctx, |ui| {
             ui.set_opacity(appear * (0.55 + 0.45 * content_in));
-            egui::Frame::default()
-                .fill(hud_bg())
-                .stroke(Stroke::new(1.0, hud_border()))
-                .corner_radius(5)
-                .inner_margin(Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let loading_initial = state.loading() == LoadingState::Initial;
-                        let has_error = state.error().is_some();
-                        if loading_initial {
-                            ui.add(egui::Spinner::new().size(10.0).color(muted()));
-                            ui.label(
-                                RichText::new(format!(
-                                    "loading history… {} commits",
-                                    state.commit_count()
-                                ))
-                                .monospace()
-                                .size(10.0)
-                                .color(secondary()),
-                            );
-                        } else if has_error {
-                            ui.label(
-                                RichText::new("history paused")
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(muted()),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(format!("zoom {:.0}%", zoom * 100.0))
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(muted()),
-                            );
-                        }
-                        if loading_initial || has_error {
-                            ui.label(RichText::new("·").monospace().size(10.0).color(muted()));
-                            ui.label(
-                                RichText::new(format!("{:.0}%", zoom * 100.0))
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(muted()),
-                            );
-                        }
-                    });
-                });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("[{:.0}%]", zoom * 100.0))
+                        .monospace()
+                        .size(10.5)
+                        .color(muted()),
+                )
+                .extend(),
+            );
+        });
+    area.response.rect
+}
+
+fn hint_overlay(ctx: &egui::Context, _viewport: Rect, appear: f32) -> Rect {
+    let appear = appear.clamp(0.0, 1.0);
+    let area = egui::Area::new(egui::Id::unique("albero-f1-hint"))
+        .order(egui::Order::Middle)
+        .anchor(
+            Align2::RIGHT_BOTTOM,
+            Vec2::new(-CANVAS_MARGIN, -CANVAS_MARGIN + (1.0 - appear) * 6.0),
+        )
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_opacity(appear);
+            ui.add(
+                egui::Label::new(RichText::new("[F1]").monospace().size(10.5).color(muted()))
+                    .extend(),
+            );
         });
     area.response.rect
 }
@@ -1156,12 +1118,19 @@ fn inspector_overlay(
         InspectorDock::Right => slide,
     };
     let total_h = rect.height().max(200.0);
-    let top_h = (total_h * 0.46)
-        .max(140.0)
-        .min((total_h - 80.0).max(80.0))
-        .min(total_h);
-    let gap = 2.0_f32.min((total_h - top_h).max(0.0));
-    let diff_h = (total_h - top_h - gap).max(0.0);
+    let compact = total_h < 360.0 || viewport.width() < NARROW_LAYOUT_MIN_WIDTH;
+    let gap = 2.0_f32.min(total_h);
+    let (top_h, diff_h) = if compact && state.selected_file_path().is_none() {
+        let diff_h = 72.0_f32.min((total_h - gap - 120.0).max(40.0));
+        ((total_h - gap - diff_h).max(40.0), diff_h)
+    } else {
+        let top_h = (total_h * 0.46)
+            .max(if compact { 150.0 } else { 140.0 })
+            .min((total_h - gap - 80.0).max(80.0))
+            .min(total_h);
+        let diff_h = (total_h - top_h - gap).max(0.0);
+        (top_h, diff_h)
+    };
     let max_diff_w = (viewport.width() - CANVAS_MARGIN * 2.0).max(rect.width());
     let max_wide = (viewport.width() * 0.84)
         .max(rect.width() + 140.0)
@@ -1185,46 +1154,43 @@ fn inspector_overlay(
     };
     let diff_pos = Pos2::new(diff_base_x + slide_dx, rect.top() + top_h + gap);
 
-    let inner_width = (rect.width() - 20.0).max(120.0);
-    let inner_height = (top_h - 16.0).max(60.0);
+    let inner_width = (rect.width() - tui::PANEL_EXTRA_W).max(120.0);
+    let inner_height = (top_h - tui::PANEL_EXTRA_H).max(60.0);
     let top_area = egui::Area::new(egui::Id::unique("albero-inspector"))
         .order(egui::Order::Foreground)
         .fixed_pos(top_pos)
         .constrain(false)
         .show(ctx, |ui| {
             ui.set_opacity(open_t.clamp(0.0, 1.0));
-            egui::Frame::default()
-                .fill(inspector_bg())
-                .stroke(Stroke::new(1.0, inspector_border()))
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.multiply_opacity(content_in);
-                    ui.set_min_size(Vec2::new(inner_width, inner_height));
-                    ui.set_max_size(Vec2::new(inner_width, inner_height));
+            tui::panel(ui, Some("commit"), |ui| {
+                ui.multiply_opacity(content_in);
+                ui.set_min_size(Vec2::new(inner_width, inner_height));
+                ui.set_max_size(Vec2::new(inner_width, inner_height));
+                if compact {
+                    egui::ScrollArea::vertical()
+                        .id_salt("albero-inspector-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| inspector_panel(ui, state, actions));
+                } else {
                     inspector_panel(ui, state, actions);
-                });
+                }
+            });
         });
 
-    let diff_inner_w = (diff_width - 20.0).max(120.0);
-    let diff_inner_h = (diff_h - 16.0).max(50.0);
+    let diff_inner_w = (diff_width - tui::PANEL_EXTRA_W).max(120.0);
+    let diff_inner_h = (diff_h - tui::PANEL_EXTRA_H).max(50.0);
     let diff_area = egui::Area::new(egui::Id::unique("albero-diff-panel"))
         .order(egui::Order::Foreground)
         .fixed_pos(diff_pos)
         .constrain(false)
         .show(ctx, |ui| {
             ui.set_opacity(open_t.clamp(0.0, 1.0));
-            egui::Frame::default()
-                .fill(inspector_bg())
-                .stroke(Stroke::new(1.0, inspector_border()))
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.multiply_opacity(content_in);
-                    ui.set_min_size(Vec2::new(diff_inner_w, diff_inner_h));
-                    ui.set_max_size(Vec2::new(diff_inner_w, diff_inner_h));
-                    diff_panel(ui, state, actions);
-                });
+            tui::panel(ui, Some("diff"), |ui| {
+                ui.multiply_opacity(content_in);
+                ui.set_min_size(Vec2::new(diff_inner_w, diff_inner_h));
+                ui.set_max_size(Vec2::new(diff_inner_w, diff_inner_h));
+                diff_panel(ui, state, actions);
+            });
         });
     Some((top_area.response.rect, diff_area.response.rect))
 }
@@ -1549,11 +1515,21 @@ fn paint_changed_file_row(
 
     let meta = changed_file_meta(file);
     let right = rect.right() - 4.0;
-    let meta_width = if meta.is_empty() {
+    let path_left = rect.left() + 18.0;
+    let display = display_path_bytes(&file.path);
+    let mut meta_width = if meta.is_empty() {
         0.0
     } else {
         (meta.chars().count() as f32 * 5.8).min(rect.width() * 0.35)
     };
+    let natural_path = ui
+        .painter()
+        .layout_no_wrap(display.clone(), font_path.clone(), path_color)
+        .size()
+        .x;
+    if !meta.is_empty() && path_left + natural_path + 6.0 + meta_width > right {
+        meta_width = 0.0;
+    }
     if !meta.is_empty() && meta_width > 0.0 {
         let meta_text = elide_text(ui, &meta, &font_meta, muted(), meta_width);
         painter.text(
@@ -1564,10 +1540,8 @@ fn paint_changed_file_row(
             muted(),
         );
     }
-    let path_left = rect.left() + 18.0;
     let path_right = (right - meta_width - 6.0).max(path_left);
     if path_right > path_left {
-        let display = display_path_bytes(&file.path);
         let elided = elide_text(ui, &display, &font_path, path_color, path_right - path_left);
         painter.text(
             Pos2::new(path_left, rect.center().y),
@@ -1980,13 +1954,16 @@ fn error_with_retry(
     actions: &mut Vec<UiAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(message)
-                .monospace()
-                .size(11.0)
-                .color(error_color()),
+        ui.add(
+            egui::Label::new(
+                RichText::new(message)
+                    .monospace()
+                    .size(11.0)
+                    .color(error_color()),
+            )
+            .wrap(),
         );
-        if ui.button(button_label).clicked() {
+        if tui::action(ui, button_label, error_color(), primary()) {
             actions.push(action);
         }
     });
@@ -2108,14 +2085,6 @@ fn head_commit_id(head: &Head) -> Option<&str> {
     match head {
         Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit),
         Head::Unborn { .. } => None,
-    }
-}
-
-fn head_summary(head: &Head) -> String {
-    match head {
-        Head::Branch { name, commit } => format!("branch {name} at {}", short_id(commit)),
-        Head::Detached { commit } => format!("detached at {}", short_id(commit)),
-        Head::Unborn { branch } => format!("unborn {branch}"),
     }
 }
 
@@ -3172,6 +3141,59 @@ mod tests {
         assert!(cache.render.markers.is_empty());
         assert_eq!(cache.render.label_hit_count(), 0);
         assert!(cache.render.has_tree_mesh());
+    }
+
+    #[test]
+    fn corner_label_formats_repo_branch_and_short_hash() {
+        assert_eq!(
+            corner_label(
+                "albero",
+                &Head::Branch {
+                    name: "develop/M5".to_owned(),
+                    commit: "de84237abcdef".to_owned(),
+                }
+            ),
+            "albero:develop/M5@de84237"
+        );
+        assert_eq!(
+            corner_label(
+                "albero",
+                &Head::Detached {
+                    commit: "abcdef123456".to_owned(),
+                }
+            ),
+            "albero:@abcdef1"
+        );
+        assert_eq!(
+            corner_label(
+                "albero",
+                &Head::Unborn {
+                    branch: "main".to_owned(),
+                }
+            ),
+            "albero:main"
+        );
+    }
+
+    #[test]
+    fn theme_uses_square_tui_frames_without_shadows() {
+        let ctx = egui::Context::default();
+        crate::ui::apply_theme(&ctx);
+        let style = ctx.global_style();
+        let visuals = &style.visuals;
+        assert_eq!(visuals.window_corner_radius, egui::CornerRadius::ZERO);
+        assert_eq!(visuals.menu_corner_radius, egui::CornerRadius::ZERO);
+        assert_eq!(visuals.window_shadow, egui::epaint::Shadow::NONE);
+        assert_eq!(visuals.popup_shadow, egui::epaint::Shadow::NONE);
+        for widget in [
+            &visuals.widgets.noninteractive,
+            &visuals.widgets.inactive,
+            &visuals.widgets.hovered,
+            &visuals.widgets.active,
+            &visuals.widgets.open,
+        ] {
+            assert_eq!(widget.corner_radius, egui::CornerRadius::ZERO);
+        }
     }
 
     #[test]

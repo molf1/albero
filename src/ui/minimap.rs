@@ -93,7 +93,7 @@ struct MiniMapTransform {
 
 impl MiniMapTransform {
     fn new(bounds: (f32, f32, f32, f32), rect: Rect) -> Self {
-        let inner = rect.shrink(8.0);
+        let inner = rect.shrink(10.0);
         let (min_x, min_y, max_x, max_y) = bounds;
         let bw = (max_x - min_x).max(1.0);
         let bh = (max_y - min_y).max(1.0);
@@ -138,12 +138,13 @@ pub(crate) fn paint(
     rect: Rect,
 ) {
     let theme = crate::config::theme();
-    painter.rect_filled(rect, 5.0, with_alpha(theme.surface, 0.90));
-    painter.rect_stroke(
+    super::tui::paint_frame(
+        painter,
         rect,
-        5.0,
-        Stroke::new(1.0, with_alpha(theme.border, 0.95)),
-        StrokeKind::Inside,
+        None,
+        Some(with_alpha(theme.background, 0.96)),
+        theme.border,
+        theme.secondary(),
     );
     let transform = MiniMapTransform::new(scene.bounds, rect);
     let leaf = crate::config::mix(theme.leaf_dark, theme.leaf_light, 0.55);
@@ -183,13 +184,13 @@ pub(crate) fn paint(
         camera.center.x + half_w,
         camera.center.y + half_h,
     ));
-    let frame = Rect::from_two_pos(view_min, view_max).intersect(rect.shrink(5.0));
+    let frame = Rect::from_two_pos(view_min, view_max).intersect(rect.shrink(6.0));
     if frame.is_positive() {
-        let clipped = painter.with_clip_rect(rect.shrink(1.0));
+        let clipped = painter.with_clip_rect(rect.shrink(5.0));
         clipped.rect_stroke(
             frame,
-            1.0,
-            Stroke::new(1.35, with_alpha(theme.accent_soft(), 0.96)),
+            0.0,
+            Stroke::new(1.0, with_alpha(theme.accent_soft(), 0.96)),
             StrokeKind::Inside,
         );
     }

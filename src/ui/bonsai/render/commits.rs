@@ -532,22 +532,6 @@ pub(super) fn paint_labels(
         let Some(bg) = chosen else {
             continue;
         };
-        painter.rect_filled(
-            bg,
-            3.0,
-            with_alpha(
-                th().surface,
-                (if selected || hovered { 0.90 } else { 0.82 }) * alpha,
-            ),
-        );
-        if selected || hovered {
-            painter.rect_stroke(
-                bg,
-                3.0,
-                Stroke::new(1.0, with_alpha(ink(), 0.55 * alpha)),
-                eframe::egui::StrokeKind::Inside,
-            );
-        }
         painter.galley(bg.min + pad, galley, color);
         reserved_rects.push(bg.expand2(Vec2::new(2.0, 1.5)));
         let hit_w = bg.width().max(16.0) + 2.0;
@@ -862,11 +846,6 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             let bx = (s.x + r + 10.0).min(viewport.right() - 12.0 - w);
             let by = s.y - h * 0.5 - 1.0 + (1.0 - marker_reveal) * 4.0;
             let bg = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(w, h));
-            painter.rect_filled(
-                bg,
-                3.0,
-                with_alpha(th().surface, 0.78 * marker_reveal * focus_min),
-            );
             let g1h = g.size().y;
             painter.galley(
                 Pos2::new(bx + (w - g.size().x) * 0.5, by + 1.5),
@@ -898,11 +877,6 @@ pub(super) fn paint_skeleton_commits<F: Fn(GP) -> Pos2>(
             let bx = (s.x + r + 11.0).min(viewport.right() - bw - 6.0);
             let by = s.y - bh - 2.0;
             let bg = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
-            painter.rect_filled(
-                bg,
-                3.0,
-                with_alpha(th().surface, 0.78 * close * marker_reveal),
-            );
             painter.galley(
                 Pos2::new(bx + 5.0, by + 2.0),
                 g,

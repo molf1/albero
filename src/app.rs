@@ -339,74 +339,43 @@ impl AlberoApp {
         let theme = crate::config::theme();
         let idle = theme.muted;
         let hot_color = theme.text;
+        let font = egui::FontId::monospace(11.0);
         egui::Area::new(egui::Id::unique("albero-window-chrome"))
             .order(egui::Order::Foreground)
             .fixed_pos(egui::Pos2::new(
-                viewport.right() - 52.0,
-                viewport.top() + 4.0,
+                (viewport.right() - 62.0).max(viewport.left()),
+                viewport.top() + 8.0,
             ))
             .constrain(false)
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 0.0);
                 ui.horizontal(|ui| {
-                    for minimize in [true, false] {
-                        let (rect, response) =
-                            ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+                    for (minimize, label) in [(true, "[-]"), (false, "[x]")] {
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(label.to_owned(), font.clone(), idle);
+                        let size = galley.size();
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::Vec2::new(size.x + 2.0, size.y + 2.0),
+                            egui::Sense::click(),
+                        );
                         let hot = response.hovered();
                         let hover = ui.ctx().animate_bool_with_time(
                             egui::Id::unique(("albero-chrome-hover", minimize)),
                             hot,
-                            ui::motion_time(ui.ctx(), 0.16),
+                            0.16,
                         );
-                        let color = egui::Color32::from_rgb(
-                            (idle.r() as f32 + (hot_color.r() as f32 - idle.r() as f32) * hover)
-                                .round() as u8,
-                            (idle.g() as f32 + (hot_color.g() as f32 - idle.g() as f32) * hover)
-                                .round() as u8,
-                            (idle.b() as f32 + (hot_color.b() as f32 - idle.b() as f32) * hover)
-                                .round() as u8,
-                        );
-                        let center = rect.center();
-                        if hover > 0.01 {
-                            ui.painter().rect_filled(rect.shrink(2.0), 4.0, {
-                                let c = theme.text;
-                                egui::Color32::from_rgba_unmultiplied(
-                                    c.r(),
-                                    c.g(),
-                                    c.b(),
-                                    (hover * 12.0).round() as u8,
-                                )
-                            });
-                        }
-                        let grow = 0.94 + 0.10 * hover;
-                        let stroke = egui::Stroke::new(1.15 + 0.15 * hover, color);
-                        if minimize {
-                            ui.painter().line_segment(
-                                [
-                                    egui::Pos2::new(center.x - 3.8 * grow, center.y + 0.8),
-                                    egui::Pos2::new(center.x + 3.8 * grow, center.y + 0.8),
-                                ],
-                                stroke,
-                            );
-                        } else {
-                            ui.painter().line_segment(
-                                [
-                                    egui::Pos2::new(center.x - 3.6 * grow, center.y - 3.6 * grow),
-                                    egui::Pos2::new(center.x + 3.6 * grow, center.y + 3.6 * grow),
-                                ],
-                                stroke,
-                            );
-                            ui.painter().line_segment(
-                                [
-                                    egui::Pos2::new(center.x + 3.6 * grow, center.y - 3.6 * grow),
-                                    egui::Pos2::new(center.x - 3.6 * grow, center.y + 3.6 * grow),
-                                ],
-                                stroke,
-                            );
-                        }
+                        let color = crate::config::mix(idle, hot_color, hover);
                         if hot {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            font.clone(),
+                            color,
+                        );
                         if response.clicked() {
                             let command = if minimize {
                                 egui::ViewportCommand::Minimized(true)

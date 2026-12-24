@@ -1,7 +1,7 @@
 use eframe::egui::{FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
 use super::super::geom::GP;
-use super::{accent_soft, ink, mix_color, muted, text, th, tint_color, with_alpha};
+use super::{accent_soft, ink, mix_color, muted, text, tint_color, with_alpha};
 use crate::ui::tree_layout::{LABEL_DEFAULT, LABEL_TAG, TreeLayout};
 
 #[allow(clippy::too_many_arguments)]
@@ -121,22 +121,6 @@ pub(super) fn paint_labels<F: Fn(GP) -> Pos2>(
             Stroke::new(if is_default { 1.0 } else { 0.85 }, leader),
         );
         painter.circle_filled(anchor, if is_default { 1.8 } else { 1.4 }, leader);
-        painter.rect_filled(
-            bg,
-            3.0,
-            with_alpha(
-                th().surface,
-                (if is_default { 0.78 } else { 0.72 }) * marker_reveal * branch_focus,
-            ),
-        );
-        if hot {
-            painter.rect_stroke(
-                bg,
-                3.0,
-                Stroke::new(1.0, with_alpha(colored, 0.52 * marker_reveal)),
-                eframe::egui::StrokeKind::Inside,
-            );
-        }
         painter.galley(lp, galley, col);
         reserved_rects.push(bg.expand2(Vec2::new(2.0, 1.5)));
         let hit_w = bg.width().max(16.0) + 2.0;

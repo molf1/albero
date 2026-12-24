@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Barrier;
 
 use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive, Vertex};
-use eframe::egui::{Color32, Pos2, Rect, TextureId};
+use eframe::egui::{Pos2, Rect, TextureId};
 
 const F_VALID: u16 = 1;
 const F_TL0: u16 = 2;
@@ -312,7 +312,6 @@ impl Rasterizer {
         self.stat_tris = 0;
         self.stat_px = 0;
         self.stat_text_px = 0;
-        let bg_color = Color32::from_rgb(bg[0], bg[1], bg[2]);
         let ppp = pixels_per_point.max(0.1);
         let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(w as f32 / ppp, h as f32 / ppp));
 
@@ -377,7 +376,7 @@ impl Rasterizer {
         let texs_ref: &[&Texture] = &texs;
 
         if single {
-            prepare_range(entries_ref, 0, prep, uvpool, bg_color, ppp);
+            prepare_range(entries_ref, 0, prep, uvpool, ppp);
             let (px, text_px) = raster_band(rgb, w, 0, h as i32, prep, uvpool, texs_ref, bg);
             self.stat_px = px;
             self.stat_text_px = text_px;
@@ -425,7 +424,7 @@ impl Rasterizer {
                         };
                         let (_, uv_chunk) = uv_full.split_at_mut(ts);
                         let uv_chunk = &mut uv_chunk[..te - ts];
-                        prepare_range(entries_c, ts, prep_chunk, uv_chunk, bg_color, ppp);
+                        prepare_range(entries_c, ts, prep_chunk, uv_chunk, ppp);
                     }
                     b.wait();
                     if r1 > r0 {
@@ -528,7 +527,6 @@ fn prepare_range(
     global_start: usize,
     prep_chunk: &mut [PTri],
     uv_chunk: &mut [[f32; 6]],
-    bg_color: Color32,
     ppp: f32,
 ) {
     let global_end = global_start + prep_chunk.len();
@@ -552,7 +550,6 @@ fn prepare_range(
                 entry.clip,
                 entry.tex,
                 g as u32,
-                bg_color,
                 ppp,
             );
             let pos = g - global_start;
@@ -572,7 +569,6 @@ fn prepare_triangle(
     clip: [i32; 4],
     tex: u16,
     global_idx: u32,
-    bg_color: Color32,
     ppp: f32,
 ) -> (PTri, [f32; 6]) {
     let mut out = PTri {
@@ -581,9 +577,6 @@ fn prepare_triangle(
     };
     let uvs = [a.uv.x, a.uv.y, b.uv.x, b.uv.y, c.uv.x, c.uv.y];
     let white_uv = a.uv == Pos2::ZERO && b.uv == Pos2::ZERO && c.uv == Pos2::ZERO;
-    if white_uv && a.color == bg_color && b.color == bg_color && c.color == bg_color {
-        return (out, uvs);
-    }
     let va = V::new(a, ppp);
     let mut vb = V::new(b, ppp);
     let mut vc = V::new(c, ppp);
@@ -873,7 +866,7 @@ fn raster_band(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{self, FontId, Stroke, Vec2};
+    use eframe::egui::{self, Color32, FontId, Stroke, Vec2};
 
     const W: usize = 96;
     const H: usize = 64;
@@ -991,6 +984,52 @@ mod tests {
             );
             assert!(raster.rgb.as_chunks::<3>().0.iter().any(|p| p != &BG));
         }
+    }
+
+    #[test]
+    fn later_background_coloured_rect_covers_earlier_shapes() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(W as f32, H as f32),
+            )),
+            time: Some(0.0),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter();
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(W as f32, H as f32)),
+                0.0,
+                Color32::from_rgb(220, 220, 220),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(20.0, 16.0), Vec2::new(30.0, 20.0)),
+                0.0,
+                Color32::from_rgb(BG[0], BG[1], BG[2]),
+            );
+        });
+        let mut raster = Rasterizer::new(BG);
+        raster.resize(W, H);
+        raster.apply_textures(&output.textures_delta);
+        output.textures_delta.clear();
+        let primitives = ctx.tessellate(output.shapes, 1.0);
+        raster.render(&primitives, 1.0);
+        for y in 18..34 {
+            for x in 22..48 {
+                let i = (y * W + x) * 3;
+                assert_eq!(
+                    &raster.rgb[i..i + 3],
+                    &BG,
+                    "background-coloured panel must cover earlier content at ({x},{y})"
+                );
+            }
+        }
+        let i = (4 * W + 4) * 3;
+        assert_eq!(&raster.rgb[i..i + 3], &[220, 220, 220]);
     }
 
     #[test]
