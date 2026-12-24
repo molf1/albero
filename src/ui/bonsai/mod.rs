@@ -1,7 +1,7 @@
-pub(super) mod geom;
+pub(super) use albero_core::geom;
 mod glyph;
-pub(super) mod layout;
+pub(super) use albero_core::layout;
 mod lod;
 pub(super) mod render;
-pub(super) mod scale;
-pub(super) mod spatial;
+pub(super) use albero_core::scale;
+pub(super) use albero_core::spatial;

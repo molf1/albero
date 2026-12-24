@@ -1,6 +1,6 @@
-use super::super::geom::{GP, hash_u};
 use super::Dag;
 use super::Kind;
+use crate::geom::{GP, hash_u};
 
 #[derive(Clone)]
 pub(super) struct Chain {

@@ -112,7 +112,12 @@ impl AlberoApp {
         let (sender, receiver) = mpsc::channel();
         let mut state = HistoryState::new();
         let initial_request = start_session(&mut state, std::env::current_dir());
-        let loader = HistoryLoader::new(sender, ctx.clone());
+        let repaint_ctx = ctx.clone();
+        let loader = HistoryLoader::new(
+            sender,
+            move || repaint_ctx.request_repaint(),
+            crate::config::config().shape_seed,
+        );
         if let Some(request) = initial_request {
             loader.submit(request);
         }
@@ -760,7 +765,7 @@ mod tests {
         }
 
         let (sender, receiver) = mpsc::channel();
-        let loader = HistoryLoader::new(sender, egui::Context::default());
+        let loader = HistoryLoader::new(sender, || {}, 0);
         loader.submit(request);
         let response = receiver
             .recv_timeout(Duration::from_secs(5))
@@ -791,7 +796,7 @@ mod tests {
         let request = start_session(&mut state, Ok(dir.path.clone())).expect("startup request");
 
         let (sender, receiver) = mpsc::channel();
-        let loader = HistoryLoader::new(sender, egui::Context::default());
+        let loader = HistoryLoader::new(sender, || {}, 0);
         loader.submit(request);
         let response = receiver
             .recv_timeout(Duration::from_secs(5))

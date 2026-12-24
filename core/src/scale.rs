@@ -9,7 +9,7 @@ pub struct TreeScale {
     pub pad_radius: f32,
 }
 
-pub(crate) fn tree_maturity(commits: usize) -> f32 {
+pub fn tree_maturity(commits: usize) -> f32 {
     let n = commits.max(1) as f64;
     quantize((n.ln() / 300.0f64.ln()).clamp(0.0, 1.0), 1.0 / 4096.0)
 }

@@ -1,6 +1,6 @@
-use super::super::geom::{GP, gnarl_path, hash_key, sample_path};
 use super::ribbons::ribbon;
 use super::{Pad, WoodRibbon, WoodRole};
+use crate::geom::{GP, gnarl_path, hash_key, sample_path};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_roots(

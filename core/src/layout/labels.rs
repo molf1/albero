@@ -1,6 +1,6 @@
-use super::super::geom::GP;
 use super::chains::Chain;
 use super::{BranchLabel, Kind, Scene};
+use crate::geom::GP;
 
 pub(super) fn build_branch_labels(
     scene: &Scene,

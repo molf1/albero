@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::super::geom::{GP, cubic_path, hash_key, hash_u};
 use super::chains::Chain;
 use super::{COMMIT_SEP, MIN_SEP};
+use crate::geom::{GP, cubic_path, hash_key, hash_u};
 
 pub(super) fn trunk_shape(t: f32, seed: u64) -> f32 {
     let ph1 = -0.30 + 0.10 * (hash_u(seed, 40) - 0.5);

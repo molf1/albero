@@ -90,7 +90,7 @@ impl Repository {
         })
     }
 
-    pub(crate) fn commit_subject(&self, commit_id: &str) -> Result<String, GitError> {
+    pub fn commit_subject(&self, commit_id: &str) -> Result<String, GitError> {
         let commit_oid = parse_commit_id(commit_id)?;
         let commit = self
             .inner

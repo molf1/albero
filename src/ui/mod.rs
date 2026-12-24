@@ -1,7 +1,7 @@
 mod bonsai;
 mod canvas;
 mod minimap;
-pub(crate) mod tree_layout;
+pub(crate) use albero_core::tree_layout;
 mod tree_renderer;
 
 pub use bonsai::layout::{Kind, build_bonsai};
@@ -125,7 +125,9 @@ impl HistoryCache {
                     let history = state.history()?;
                     let repository = state.repository()?;
                     Some(std::sync::Arc::new(TreeLayout::build_from_repository(
-                        repository, history,
+                        repository,
+                        history,
+                        crate::config::config().shape_seed,
                     )))
                 });
             self.min_neighbor = layout.as_ref().and_then(|layout| {

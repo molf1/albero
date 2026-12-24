@@ -1,19 +1,18 @@
 use std::collections::HashMap;
 
 use crate::git::{BranchKind, FullHistory, GraphEdgeKind, GraphNodeKind, GraphPosition, Head};
-use crate::history_state::RepositoryInfo;
+use crate::history::state::RepositoryInfo;
 
-#[cfg(test)]
-pub(crate) const NODE_RADIUS: f32 = 8.5;
+pub const NODE_RADIUS: f32 = 8.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TreePoint {
+pub struct TreePoint {
     pub x: f32,
     pub y: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TreeBounds {
+pub struct TreeBounds {
     pub min_x: f32,
     pub min_y: f32,
     pub max_x: f32,
@@ -21,7 +20,7 @@ pub(crate) struct TreeBounds {
 }
 
 impl TreeBounds {
-    pub(crate) fn point(point: TreePoint) -> Self {
+    pub fn point(point: TreePoint) -> Self {
         Self {
             min_x: point.x,
             min_y: point.y,
@@ -30,31 +29,31 @@ impl TreeBounds {
         }
     }
 
-    pub(crate) fn include_point(&mut self, point: TreePoint) {
+    pub fn include_point(&mut self, point: TreePoint) {
         self.min_x = self.min_x.min(point.x);
         self.min_y = self.min_y.min(point.y);
         self.max_x = self.max_x.max(point.x);
         self.max_y = self.max_y.max(point.y);
     }
 
-    pub(crate) fn center(&self) -> TreePoint {
+    pub fn center(&self) -> TreePoint {
         TreePoint {
             x: (self.min_x + self.max_x) * 0.5,
             y: (self.min_y + self.max_y) * 0.5,
         }
     }
 
-    pub(crate) fn width(&self) -> f32 {
+    pub fn width(&self) -> f32 {
         self.max_x - self.min_x
     }
 
-    pub(crate) fn height(&self) -> f32 {
+    pub fn height(&self) -> f32 {
         self.max_y - self.min_y
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TreeLayoutNode {
+pub struct TreeLayoutNode {
     pub commit_id: String,
     pub subject: String,
     pub position: TreePoint,
@@ -65,7 +64,7 @@ pub(crate) struct TreeLayoutNode {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TreeBranch {
+pub struct TreeBranch {
     pub source_commit_id: String,
     pub target_parent_id: String,
     pub from_position: GraphPosition,
@@ -83,7 +82,7 @@ pub(crate) struct TreeBranch {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Limb {
+pub struct Limb {
     pub name: Option<String>,
     pub parent: Option<usize>,
     pub depth: usize,
@@ -96,19 +95,19 @@ pub(crate) struct Limb {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TreeBoundaryIndicator {
+pub struct TreeBoundaryIndicator {
     pub parent_commit_id: String,
     pub lane: usize,
     pub point: TreePoint,
 }
 
-pub(crate) const LABEL_DEFAULT: u8 = 1;
-pub(crate) const LABEL_LOCAL: u8 = 2;
-pub(crate) const LABEL_REMOTE: u8 = 3;
-pub(crate) const LABEL_TAG: u8 = 4;
+pub const LABEL_DEFAULT: u8 = 1;
+pub const LABEL_LOCAL: u8 = 2;
+pub const LABEL_REMOTE: u8 = 3;
+pub const LABEL_TAG: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TreeLabel {
+pub struct TreeLabel {
     pub name: String,
     pub commit_id: String,
     pub position: TreePoint,
@@ -118,8 +117,8 @@ pub(crate) struct TreeLabel {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TreeLayout {
-    pub bonsai: Option<crate::ui::bonsai::layout::Scene>,
+pub struct TreeLayout {
+    pub bonsai: Option<crate::layout::Scene>,
     pub nodes: Vec<TreeLayoutNode>,
     pub branches: Vec<TreeBranch>,
     pub limbs: Vec<Limb>,
@@ -139,9 +138,10 @@ fn stable_hash(text: &str) -> u64 {
 }
 
 impl TreeLayout {
-    pub(crate) fn build_from_repository(
+    pub fn build_from_repository(
         repository: &RepositoryInfo,
         history: &FullHistory,
+        shape_seed: u64,
     ) -> Self {
         let head_sha = match &repository.head {
             Head::Branch { commit, .. } | Head::Detached { commit } => commit.clone(),
@@ -243,11 +243,11 @@ impl TreeLayout {
             &branch_pairs,
             &branch_priorities,
             &tags,
+            shape_seed,
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn build_from_history(
+    pub fn build_from_history(
         history: &FullHistory,
         head_id: &str,
         branches: &[(String, String)],
@@ -261,7 +261,7 @@ impl TreeLayout {
                 }
             })
             .collect();
-        Self::build_from_history_with_labels(history, head_id, branches, &priorities, &[])
+        Self::build_from_history_with_labels(history, head_id, branches, &priorities, &[], 0)
     }
 
     fn build_from_history_with_labels(
@@ -270,6 +270,7 @@ impl TreeLayout {
         branches: &[(String, String)],
         branch_priorities: &[u8],
         tags: &[(String, String)],
+        shape_seed: u64,
     ) -> Self {
         let n = history.commits.len();
         if n == 0 {
@@ -284,7 +285,7 @@ impl TreeLayout {
                 node_index: HashMap::new(),
             };
         }
-        use crate::ui::bonsai::layout::Kind as BKind;
+        use crate::layout::Kind as BKind;
         let ids: Vec<String> = history
             .commits
             .iter()
@@ -316,7 +317,6 @@ impl TreeLayout {
             })
             .collect();
         let head_index = id_to_index.get(head_id).copied().unwrap_or(0);
-        let shape_seed = crate::config::config().shape_seed;
         let root_idx = parents
             .iter()
             .enumerate()
@@ -357,7 +357,7 @@ impl TreeLayout {
             }
         }
         let keys: Vec<u64> = ids.iter().map(|id| stable_hash(id)).collect();
-        let scene = crate::ui::bonsai::layout::build_bonsai_with_keys(
+        let scene = crate::layout::build_bonsai_with_keys(
             seed,
             head_index,
             &parents,
@@ -366,8 +366,8 @@ impl TreeLayout {
             branch_tips,
             &keys,
         );
-        let all_positions = crate::ui::bonsai::layout::place_all::place_all(history, &scene, seed);
-        let tp = |p: crate::ui::bonsai::geom::GP| TreePoint { x: p.x, y: p.y };
+        let all_positions = crate::layout::place_all::place_all(history, &scene, seed);
+        let tp = |p: crate::geom::GP| TreePoint { x: p.x, y: p.y };
         let pos_of = |i: usize| {
             all_positions
                 .get(i)
@@ -384,7 +384,7 @@ impl TreeLayout {
             .collect();
         let graph_positions: Vec<GraphPosition> =
             (0..n).map(|row| GraphPosition { row, lane: 0 }).collect();
-        let commit_branches = crate::ui::bonsai::layout::commit_branch_indices(&scene);
+        let commit_branches = crate::layout::commit_branch_indices(&scene);
         let nodes: Vec<TreeLayoutNode> = (0..n)
             .map(|i| TreeLayoutNode {
                 commit_id: ids[i].clone(),
@@ -530,18 +530,13 @@ impl TreeLayout {
         }
     }
 
-    pub(crate) fn node(&self, commit_id: &str) -> Option<&TreeLayoutNode> {
+    pub fn node(&self, commit_id: &str) -> Option<&TreeLayoutNode> {
         self.node_index
             .get(commit_id)
             .and_then(|&index| self.nodes.get(index))
     }
 
-    #[cfg(test)]
-    pub(crate) fn nearest_node(
-        &self,
-        point: TreePoint,
-        max_distance: f32,
-    ) -> Option<&TreeLayoutNode> {
+    pub fn nearest_node(&self, point: TreePoint, max_distance: f32) -> Option<&TreeLayoutNode> {
         if max_distance <= 0.0 {
             return None;
         }
@@ -720,6 +715,7 @@ mod tests {
             &branches,
             &priorities,
             &tags,
+            0,
         );
         let names: Vec<&str> = layout
             .labels

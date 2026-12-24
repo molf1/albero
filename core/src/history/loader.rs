@@ -4,45 +4,50 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-
 use crate::git::{CommitChanges, FileDiff, GitError, Repository};
-use crate::history_state::{
+use crate::history::state::{
     ErrorKind, HistoryPayload, LoadFailure, LoadOutcome, RepositoryInfo, WorkerRequest,
     WorkerRequestKind, WorkerResponse,
 };
-use crate::ui::tree_layout::TreeLayout;
+use crate::tree_layout::TreeLayout;
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct HistoryLoader {
     shared: Option<Arc<SharedState>>,
     worker: Option<JoinHandle<()>>,
     response_sender: Sender<WorkerResponse>,
-    ctx: egui::Context,
+    wake: Wake,
     spawn_error: Option<String>,
 }
 
 impl HistoryLoader {
-    pub fn new(response_sender: Sender<WorkerResponse>, ctx: egui::Context) -> Self {
+    pub fn new(
+        response_sender: Sender<WorkerResponse>,
+        wake: impl Fn() + Send + Sync + 'static,
+        shape_seed: u64,
+    ) -> Self {
         let shared = Arc::new(SharedState::default());
         let worker_shared = Arc::clone(&shared);
         let worker_sender = response_sender.clone();
-        let worker_ctx = ctx.clone();
+        let wake: Wake = Arc::new(wake);
+        let worker_wake = Arc::clone(&wake);
         match std::thread::Builder::new()
             .name("albero-history-loader".to_owned())
-            .spawn(move || worker_loop(worker_shared, worker_sender, worker_ctx))
+            .spawn(move || worker_loop(worker_shared, worker_sender, worker_wake, shape_seed))
         {
             Ok(worker) => Self {
                 shared: Some(shared),
                 worker: Some(worker),
                 response_sender,
-                ctx,
+                wake,
                 spawn_error: None,
             },
             Err(err) => Self {
                 shared: None,
                 worker: None,
                 response_sender,
-                ctx,
+                wake,
                 spawn_error: Some(format!("could not start history loader: {err}")),
             },
         }
@@ -72,7 +77,7 @@ impl HistoryLoader {
             request_id: request.request_id,
             outcome,
         });
-        self.ctx.request_repaint();
+        (self.wake)();
     }
 }
 
@@ -263,7 +268,12 @@ impl SharedState {
     }
 }
 
-fn worker_loop(shared: Arc<SharedState>, sender: Sender<WorkerResponse>, ctx: egui::Context) {
+fn worker_loop(
+    shared: Arc<SharedState>,
+    sender: Sender<WorkerResponse>,
+    wake: Wake,
+    shape_seed: u64,
+) {
     let mut fair_cursor = FairCursor::default();
     loop {
         let request = {
@@ -290,12 +300,12 @@ fn worker_loop(shared: Arc<SharedState>, sender: Sender<WorkerResponse>, ctx: eg
         if shared.shutdown.load(Ordering::Acquire) {
             break;
         }
-        if let Some(response) = execute(request, &shared, &sender, &ctx) {
+        if let Some(response) = execute(request, &shared, &sender, &wake, shape_seed) {
             if shared.shutdown.load(Ordering::Acquire) {
                 break;
             }
             let _ = sender.send(response);
-            ctx.request_repaint();
+            wake();
         }
     }
 }
@@ -309,7 +319,8 @@ fn execute(
     request: WorkerRequest,
     shared: &SharedState,
     sender: &Sender<WorkerResponse>,
-    ctx: &egui::Context,
+    wake: &Wake,
+    shape_seed: u64,
 ) -> Option<WorkerResponse> {
     let generation = request.generation;
     let request_id = request.request_id;
@@ -320,7 +331,9 @@ fn execute(
 
     let outcome = match request.kind {
         WorkerRequestKind::First { path } => {
-            match load_first_history(&path, shared, generation, request_id, category, sender, ctx) {
+            match load_first_history(
+                &path, shared, generation, request_id, category, sender, wake, shape_seed,
+            ) {
                 Ok(payload) => LoadOutcome::First(Ok(payload)),
                 Err(StepError::Failed(failure)) => LoadOutcome::First(Err(failure)),
                 Err(StepError::Canceled) => return None,
@@ -381,6 +394,7 @@ fn execute(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_first_history(
     path: &str,
     shared: &SharedState,
@@ -388,7 +402,8 @@ fn load_first_history(
     request_id: u64,
     category: RequestCategory,
     sender: &Sender<WorkerResponse>,
-    ctx: &egui::Context,
+    wake: &Wake,
+    shape_seed: u64,
 ) -> Result<HistoryPayload, StepError> {
     ensure_current(shared, generation, request_id, category)?;
     let repository = Repository::open(path).map_err(git_step)?;
@@ -419,7 +434,8 @@ fn load_first_history(
                     return;
                 }
                 last_progress = Some(Instant::now());
-                let layout = TreeLayout::build_from_repository(&repository_info, partial);
+                let layout =
+                    TreeLayout::build_from_repository(&repository_info, partial, shape_seed);
                 let _ = sender.send(WorkerResponse {
                     generation,
                     request_id,
@@ -429,12 +445,12 @@ fn load_first_history(
                         layout: Some(layout),
                     }),
                 });
-                ctx.request_repaint();
+                wake();
             }),
         )
         .map_err(git_step)?;
     ensure_current(shared, generation, request_id, category)?;
-    let layout = TreeLayout::build_from_repository(&repository_info, &history);
+    let layout = TreeLayout::build_from_repository(&repository_info, &history, shape_seed);
     Ok(HistoryPayload {
         repository: repository_info,
         history,
@@ -621,7 +637,7 @@ mod tests {
         let dir = TempDir::new("full");
         let head = init_repo(&dir.path, 300);
         let (sender, receiver) = mpsc::channel();
-        let loader = HistoryLoader::new(sender, egui::Context::default());
+        let loader = HistoryLoader::new(sender, || {}, 0);
         loader.submit(request(WorkerRequestKind::First {
             path: dir.path.to_string_lossy().into_owned(),
         }));
@@ -681,7 +697,7 @@ mod tests {
     #[test]
     fn background_worker_returns_missing_path_error() {
         let (sender, receiver) = mpsc::channel();
-        let loader = HistoryLoader::new(sender, egui::Context::default());
+        let loader = HistoryLoader::new(sender, || {}, 0);
         loader.submit(WorkerRequest {
             generation: 3,
             request_id: 9,
@@ -704,7 +720,7 @@ mod tests {
     #[test]
     fn rapid_submissions_complete_the_latest_request() {
         let (sender, receiver) = mpsc::channel();
-        let loader = HistoryLoader::new(sender, egui::Context::default());
+        let loader = HistoryLoader::new(sender, || {}, 0);
         for id in 1..=64u64 {
             loader.submit(WorkerRequest {
                 generation: id,

@@ -68,6 +68,7 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Self { s: seed | 1 }
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u32 {
         let mut x = self.s;
         x ^= x << 13;

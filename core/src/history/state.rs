@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::git::{
     Branch, Commit, CommitChanges, CompactCommit, DiffComparison, FileDiff, FullHistory, Head,
 };
-use crate::ui::tree_layout::TreeLayout;
+use crate::tree_layout::TreeLayout;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryInfo {
@@ -197,7 +197,7 @@ impl HistoryState {
         self.history.as_ref()
     }
 
-    pub(crate) fn layout_shared(&self) -> Option<&Arc<TreeLayout>> {
+    pub fn layout_shared(&self) -> Option<&Arc<TreeLayout>> {
         self.layout.as_ref()
     }
 

@@ -1,5 +1,5 @@
-use super::super::geom::{GP, Rng};
 use super::{GrassBlade, Ground, Leaf, Pad, Pebble, WoodRibbon};
+use crate::geom::{GP, Rng};
 
 pub(super) fn build_ground(seed: u64, ground_rx: f32, ground_ry: f32) -> Ground {
     let mut rng = Rng::new(seed ^ 0x900D_1234);

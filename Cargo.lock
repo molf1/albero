@@ -44,6 +44,7 @@ dependencies = [
 name = "albero"
 version = "0.1.4"
 dependencies = [
+ "albero-core",
  "criterion",
  "eframe",
  "flate2",
@@ -55,6 +56,13 @@ dependencies = [
  "toml",
  "windows-sys 0.61.2",
  "winit",
+]
+
+[[package]]
+name = "albero-core"
+version = "0.1.4"
+dependencies = [
+ "gix",
 ]
 
 [[package]]

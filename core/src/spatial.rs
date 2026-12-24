@@ -1,5 +1,5 @@
-use super::geom::GP;
-use crate::ui::tree_layout::TreeBounds;
+use crate::geom::GP;
+use crate::tree_layout::TreeBounds;
 
 const MAX_DEPTH: u32 = 24;
 
@@ -240,7 +240,7 @@ impl SpatialGrid {
             .map(|(agg, _)| agg)
     }
 
-    pub(crate) fn visible_cells_indexed(
+    pub fn visible_cells_indexed(
         &self,
         view: TreeBounds,
         cell_px: f32,

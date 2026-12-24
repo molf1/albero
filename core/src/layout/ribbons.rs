@@ -1,6 +1,6 @@
-use super::super::geom::GP;
 use super::chains::Chain;
 use super::{WoodRibbon, WoodRole};
+use crate::geom::GP;
 
 fn catmull(p0: GP, p1: GP, p2: GP, p3: GP, t: f32) -> GP {
     let t2 = t * t;

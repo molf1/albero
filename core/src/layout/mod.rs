@@ -7,8 +7,8 @@ mod ribbons;
 mod roots;
 mod trunk;
 
-use super::geom::GP;
-use super::scale::{tree_maturity, tree_scale};
+use crate::geom::GP;
+use crate::scale::{tree_maturity, tree_scale};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {

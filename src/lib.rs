@@ -1,11 +1,12 @@
 mod app;
 mod config;
-mod git;
-mod history_state;
 mod install;
-mod loader;
 mod term;
 mod ui;
+
+pub(crate) use albero_core::git;
+pub(crate) use albero_core::history::loader;
+pub(crate) use albero_core::history::state as history_state;
 
 pub use ui::{Kind, build_bonsai};
 

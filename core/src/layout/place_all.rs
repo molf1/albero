@@ -1,10 +1,10 @@
 use crate::git::FullHistory;
 
-use super::super::geom::{GP, hash_key};
 use super::{Scene, WoodRibbon, WoodRole};
+use crate::geom::{GP, hash_key};
 
 #[cfg(test)]
-#[path = "../../../../tests/fixtures.rs"]
+#[path = "../../../tests/fixtures.rs"]
 mod fixtures;
 use super::chains;
 
@@ -626,8 +626,8 @@ pub(crate) fn place_all(history: &FullHistory, skeleton: &Scene, seed: u64) -> V
 mod tests {
     use super::*;
     use crate::git::{CompactCommit, FullHistory};
-    use crate::ui::bonsai::layout::{Kind, build_bonsai, build_bonsai_with_keys};
-    use crate::ui::tree_layout::TreeLayout;
+    use crate::layout::{Kind, build_bonsai, build_bonsai_with_keys};
+    use crate::tree_layout::TreeLayout;
 
     use super::chains;
     use super::fixtures;
