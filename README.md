@@ -90,15 +90,20 @@ Prebuilt binaries: Linux x86_64 (glibc + musl/Alpine) / arm64 · Windows x86_64.
 
 ## Showcase
 
-One universal layout pipeline — no per-repository presets. The same rules grow a five-commit seedling and a 20,000-commit tree; sparse or very large crowns receive procedural bonsai boughs scaled to height.
+One universal layout pipeline — no per-repository presets. The same rules grow a 68-commit repository and a 20,000-commit tree; sparse or very large crowns receive procedural bonsai boughs scaled to height. Shown in the dark `default` and light `paper` themes, at the start view and at max zoom.
 
 <table align="center">
 <tr>
-<td align="center"><a href="assets/showcase/01-tiny.png"><img src="assets/showcase/01-tiny.png" width="150" alt="01-tiny"></a><br><b>01-tiny</b><br><sub>5 commits<br>2 branches</sub></td>
-<td align="center"><a href="assets/showcase/02-small.png"><img src="assets/showcase/02-small.png" width="150" alt="02-small"></a><br><b>02-small</b><br><sub>45 commits<br>5 branches</sub></td>
-<td align="center"><a href="assets/showcase/03-medium.png"><img src="assets/showcase/03-medium.png" width="150" alt="03-medium"></a><br><b>03-medium</b><br><sub>320 commits<br>10 branches</sub></td>
-<td align="center"><a href="assets/showcase/04-large.png"><img src="assets/showcase/04-large.png" width="150" alt="04-large"></a><br><b>04-large</b><br><sub>2,400 commits<br>23 branches</sub></td>
-<td align="center"><a href="assets/showcase/05-gigantic.png"><img src="assets/showcase/05-gigantic.png" width="150" alt="05-gigantic"></a><br><b>05-gigantic</b><br><sub>20,000 commits<br>56 branches</sub></td>
+<td align="center"><a href="assets/showcase/01-small-default.png"><img src="assets/showcase/01-small-default.png" width="170" alt="Small repository, default theme"></a><br><b>small · default</b><br><sub>68 commits · 21 branches · start</sub></td>
+<td align="center"><a href="assets/showcase/02-small-paper.png"><img src="assets/showcase/02-small-paper.png" width="170" alt="Small repository, paper theme"></a><br><b>small · paper</b><br><sub>68 commits · 21 branches · start</sub></td>
+<td align="center"><a href="assets/showcase/03-small-max-default.png"><img src="assets/showcase/03-small-max-default.png" width="170" alt="Small repository at max zoom, default theme"></a><br><b>small · max zoom</b><br><sub>default theme · drawn markers</sub></td>
+<td align="center"><a href="assets/showcase/04-small-max-paper.png"><img src="assets/showcase/04-small-max-paper.png" width="170" alt="Small repository at max zoom, paper theme"></a><br><b>small · max zoom</b><br><sub>paper theme · drawn markers</sub></td>
+</tr>
+<tr>
+<td align="center"><a href="assets/showcase/05-large-default.png"><img src="assets/showcase/05-large-default.png" width="170" alt="Large repository, default theme"></a><br><b>large · default</b><br><sub>20,000 commits · 24 branches · start</sub></td>
+<td align="center"><a href="assets/showcase/06-large-paper.png"><img src="assets/showcase/06-large-paper.png" width="170" alt="Large repository, paper theme"></a><br><b>large · paper</b><br><sub>20,000 commits · 24 branches · start</sub></td>
+<td align="center"><a href="assets/showcase/07-large-max-default.png"><img src="assets/showcase/07-large-max-default.png" width="170" alt="Large repository at max zoom, default theme"></a><br><b>large · max zoom</b><br><sub>default theme · drawn markers</sub></td>
+<td align="center"><a href="assets/showcase/08-large-max-paper.png"><img src="assets/showcase/08-large-max-paper.png" width="170" alt="Large repository at max zoom, paper theme"></a><br><b>large · max zoom</b><br><sub>paper theme · drawn markers</sub></td>
 </tr>
 </table>
 
