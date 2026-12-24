@@ -925,7 +925,7 @@ mod tests {
     use crate::git::{CompactCommit, FullHistory};
     use crate::ui::bonsai::lod::Lod;
     use crate::ui::bonsai::scale::tree_maturity;
-    use crate::ui::canvas::{median_neighbor_distance, zoom_limits};
+    use crate::ui::canvas::{min_neighbor_distance, zoom_limits};
     use crate::ui::tree_layout::{TreeLayout, TreePoint};
 
     fn oid(n: usize) -> gix::ObjectId {
@@ -977,7 +977,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "known overlap at max zoom: place_all skips MIN_SEP separation and max zoom uses median neighbor distance"]
     fn max_zoom_commit_markers_do_not_overlap() {
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
         let mut cases: Vec<(String, Vec<Vec<usize>>, Vec<usize>)> = Vec::new();
@@ -988,13 +987,13 @@ mod tests {
             let (layout, head_id) = layout_from_parents(&parents, &tips);
             let count = layout.nodes.len();
             let points: Vec<TreePoint> = layout.nodes.iter().map(|node| node.position).collect();
-            let median = median_neighbor_distance(&points);
+            let min_neighbor = min_neighbor_distance(&points);
             let (initial, _, max_zoom) = zoom_limits(
                 &layout.bounds,
                 viewport,
                 tree_maturity(count),
                 count,
-                median,
+                min_neighbor,
             );
             let rel_zoom = max_zoom / initial.zoom.max(1e-6);
             let commit_lod = CommitLod::from_relative_zoom(rel_zoom);

@@ -6,7 +6,7 @@ use super::tree_layout::{TreeBounds, TreePoint};
 
 const DEFAULT_FOCUS_ZOOM: f32 = 0.9;
 const FIT_PADDING: f32 = 56.0;
-pub(crate) const MIN_NEIGHBOR_PX: f32 = 24.0;
+pub(crate) const MIN_NEIGHBOR_PX: f32 = 32.0;
 pub(crate) const MAX_ZOOM_CAP: f32 = 12.0;
 pub(crate) const SMALL_TREE_COMMITS: usize = 30;
 pub(crate) const SMALL_TREE_MAX_FACTOR: f32 = 4.0;
@@ -153,20 +153,15 @@ pub(crate) fn neighbor_distances(points: &[TreePoint]) -> Vec<f32> {
     nearest
 }
 
-pub(crate) fn median_neighbor_distance(points: &[TreePoint]) -> Option<f32> {
-    let n = points.len();
-    if n < 2 {
+pub(crate) fn min_neighbor_distance(points: &[TreePoint]) -> Option<f32> {
+    if points.len() < 2 {
         return None;
     }
-    let mut nearest = neighbor_distances(points);
-    nearest.sort_by(f32::total_cmp);
-    let mid = n / 2;
-    let median = if n.is_multiple_of(2) {
-        (nearest[mid - 1] + nearest[mid]) * 0.5
-    } else {
-        nearest[mid]
-    };
-    Some(median)
+    neighbor_distances(points)
+        .into_iter()
+        .fold(None, |best: Option<f32>, d| {
+            Some(best.map_or(d, |best| best.min(d)))
+        })
 }
 
 pub(crate) const GROUND_SCREEN_FRACTION: f32 = 0.76;
@@ -203,11 +198,11 @@ pub(crate) fn zoom_limits(
     viewport: Rect,
     maturity: f32,
     commits: usize,
-    median_neighbor: Option<f32>,
+    min_neighbor: Option<f32>,
 ) -> (CanvasCamera, f32, f32) {
     let initial = initial_camera(bounds, viewport, None, maturity);
     let min_zoom = initial.zoom * 0.5;
-    let raw_max = match median_neighbor {
+    let raw_max = match min_neighbor {
         Some(d) if d.is_finite() && d > 1e-5 => (MIN_NEIGHBOR_PX / d).min(MAX_ZOOM_CAP),
         _ => MAX_ZOOM_CAP,
     };
@@ -239,7 +234,7 @@ pub(crate) struct CanvasState {
     initialized_commits: usize,
     bounds: Option<TreeBounds>,
     maturity: f32,
-    median_neighbor: Option<f32>,
+    min_neighbor: Option<f32>,
     initial_camera: CanvasCamera,
     min_zoom: f32,
     max_zoom: f32,
@@ -259,7 +254,7 @@ impl Default for CanvasState {
             initialized_commits: 0,
             bounds: None,
             maturity: 0.0,
-            median_neighbor: None,
+            min_neighbor: None,
             initial_camera: CanvasCamera::default(),
             min_zoom: 1e-4,
             max_zoom: 1e6,
@@ -279,22 +274,22 @@ impl CanvasState {
         viewport: Rect,
         _selected: Option<TreePoint>,
         maturity: f32,
-        median_neighbor: Option<f32>,
+        min_neighbor: Option<f32>,
     ) {
         let layout_changed = self.initialized_generation != Some(generation)
             || self.initialized_commits != commits
             || self.bounds != Some(*bounds)
             || (self.maturity - maturity).abs() > 1e-6
-            || self.median_neighbor != median_neighbor;
+            || self.min_neighbor != min_neighbor;
         let viewport_changed = self.last_viewport != Some(viewport);
         if !layout_changed && !viewport_changed {
             return;
         }
         let (initial, min_zoom, max_zoom) =
-            zoom_limits(bounds, viewport, maturity, commits, median_neighbor);
+            zoom_limits(bounds, viewport, maturity, commits, min_neighbor);
         self.bounds = Some(*bounds);
         self.maturity = maturity;
-        self.median_neighbor = median_neighbor;
+        self.min_neighbor = min_neighbor;
         self.initial_camera = initial;
         self.min_zoom = min_zoom;
         self.max_zoom = max_zoom;
@@ -319,7 +314,7 @@ impl CanvasState {
                 viewport,
                 self.maturity,
                 self.initialized_commits,
-                self.median_neighbor,
+                self.min_neighbor,
             );
             self.initial_camera = initial;
             self.min_zoom = min_zoom;

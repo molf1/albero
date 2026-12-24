@@ -91,7 +91,7 @@ pub(crate) enum UiAction {
 pub(crate) struct HistoryCache {
     layout_key: Option<(u64, usize, usize)>,
     pub(crate) layout: Option<std::sync::Arc<TreeLayout>>,
-    median_neighbor: Option<f32>,
+    min_neighbor: Option<f32>,
     inspector_revealed: bool,
     pending_clear_selection: bool,
     revealed_generation: Option<u64>,
@@ -130,9 +130,9 @@ impl HistoryCache {
                         repository, history,
                     )))
                 });
-            self.median_neighbor = layout.as_ref().and_then(|layout| {
+            self.min_neighbor = layout.as_ref().and_then(|layout| {
                 let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
-                canvas::median_neighbor_distance(&points)
+                canvas::min_neighbor_distance(&points)
             });
             self.spatial = layout.as_ref().map(|layout| {
                 let points: Vec<GP> = layout
@@ -507,7 +507,7 @@ fn canvas_screen(
         viewport,
         selected_position,
         crate::ui::bonsai::scale::tree_maturity(state.commit_count()),
-        cache.median_neighbor,
+        cache.min_neighbor,
     );
     if ui.input(|input| {
         input.key_pressed(egui::Key::Home)

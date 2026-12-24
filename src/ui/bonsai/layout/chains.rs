@@ -208,16 +208,24 @@ fn sample_chain_nodes(
         keep[i] = true;
         room = room.saturating_sub(1);
     }
-    if room > 0 {
-        for kept in keep.iter_mut().take(len - 1).skip(1) {
-            if room == 0 {
-                break;
-            }
-            if !*kept {
-                *kept = true;
-                room -= 1;
+    let mut kept_indices: Vec<usize> = (0..len).filter(|&i| keep[i]).collect();
+    while room > 0 {
+        let mut widest: Option<(usize, usize)> = None;
+        for pair in kept_indices.windows(2) {
+            let span = pair[1] - pair[0];
+            if span > 1 && widest.is_none_or(|(best, _)| span > best) {
+                widest = Some((span, pair[0]));
             }
         }
+        let Some((_, start)) = widest else {
+            break;
+        };
+        let pos = kept_indices.partition_point(|&i| i <= start);
+        let end = kept_indices[pos];
+        let idx = start + (end - start) / 2;
+        keep[idx] = true;
+        kept_indices.insert(pos, idx);
+        room -= 1;
     }
     let positions: Vec<usize> = (0..len).filter(|&i| keep[i]).collect();
     let sampled = positions.iter().map(|&i| nodes[i]).collect();
