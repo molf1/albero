@@ -76,9 +76,13 @@ irm https://molf1.github.io/albero/install.ps1 | iex
 curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_amd64.deb
 sudo apt install ./albero_amd64.deb
 
-# Fedora / RHEL / openSUSE
+# Fedora / RHEL
 curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_x86_64.rpm
 sudo dnf install ./albero_x86_64.rpm
+
+# openSUSE
+curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_x86_64.rpm
+sudo zypper --non-interactive --no-gpg-checks install ./albero_x86_64.rpm
 
 # Arch Linux
 curl -fLO https://github.com/molf1/albero/releases/latest/download/albero_x86_64.pkg.tar.zst
@@ -94,8 +98,7 @@ For arm64 use `albero_arm64.deb`, `albero_aarch64.rpm` or
 
 </details>
 
-Prebuilt: Linux x86_64 (glibc, musl) and arm64, Windows x86_64. macOS builds are
-coming soon.
+Prebuilt: Linux x86_64 (glibc, musl) and arm64, Windows x86_64.
 
 ## ┌─ usage
 
@@ -123,29 +126,35 @@ albero --sixel      # Sixel terminals, e.g. Windows Terminal
 
 <br>
 
-| Flag | Meaning |
+| Flag / command | Meaning |
 |---|---|
 | `--window` | force the native window |
 | `--kitty` | use Kitty graphics |
 | `--sixel` | use Sixel |
 | `--config <path>` | use this config file |
-| `--zoom <factor\|max>` | starting zoom |
-| `--focus <branch>` | start on a branch |
-| `--screenshot <png>` | save a screenshot |
+| `--screenshot <png>` | save a native-window screenshot and exit |
 | `--raster <png>` | render a 1280×800 frame without a terminal or window |
+| `--zoom <factor\|max>` | zoom for `--screenshot` and `--raster` |
+| `--focus <branch>` | center `--screenshot` or `--raster` on a branch |
+| `--debug-positions` | draw debug commit markers |
+| `register [--quiet\|-q]` | register desktop integration and uninstaller |
+| `uninstall [--quiet\|-q]` | remove Albero from this computer |
+| `--version`, `-V` | print the version |
+| `--help`, `-h` | print help |
 
-`ALBERO_SIXEL_FULL=1` sends every Sixel frame in full.
+`--config`, `--screenshot`, `--raster`, `--zoom` and `--focus` also accept the
+`--flag=value` form. `ALBERO_SIXEL_FULL=1` sends every Sixel frame in full.
 
 </details>
 
 ## ┌─ gallery
 
-One layout for every repository: from 68 commits to 20,000.
+One layout for every repository: from 69 commits to 20,000.
 
 | start view | max zoom |
 |:---:|:---:|
 | <img src="assets/showcase/01-small-default.png" width="400" alt="Small repository, start view"> | <img src="assets/showcase/03-small-max-default.png" width="400" alt="Small repository, max zoom"> |
-| <sub>68 commits · 21 branches</sub> | <sub>single commits</sub> |
+| <sub>69 commits · 20 branches</sub> | <sub>single commits</sub> |
 | <img src="assets/showcase/05-large-default.png" width="400" alt="Large repository, start view"> | <img src="assets/showcase/07-large-max-default.png" width="400" alt="Large repository, max zoom"> |
 | <sub>20,000 commits · 24 branches</sub> | <sub>single commits</sub> |
 
@@ -165,7 +174,9 @@ One layout for every repository: from 68 commits to 20,000.
 ## ┌─ config
 
 Put `albero.toml` in your repository, or pass `--config <path>`. Every key is
-optional, and changes apply while Albero is running.
+optional. Most changes apply while Albero is running; `[window] width`/`height`
+and `[tree] shape_seed` require a restart, and a config file that did not exist
+at startup is not watched.
 
 ```toml
 theme = "default"   # default | classic | moonlit | paper | sakura
@@ -185,8 +196,8 @@ The default theme is black and white. Set `theme = "classic"` for the colourful
 look. All keys are described in [`albero.toml`](albero.toml).
 
 Lookup order: `--config`, `ALBERO_CONFIG`, `./albero.toml` or `./.albero.toml`,
-then the global file (`%APPDATA%\albero\config.toml` or
-`~/.config/albero/config.toml`).
+then the global file (`%APPDATA%\albero\config.toml` on Windows, or
+`$XDG_CONFIG_HOME/albero/config.toml` / `~/.config/albero/config.toml` on Linux).
 
 ## ┌─ build
 
