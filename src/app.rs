@@ -111,6 +111,7 @@ impl AlberoApp {
     }
 
     pub fn new_with_ctx(ctx: egui::Context, window_chrome: bool) -> Self {
+        ui::install_fonts(&ctx);
         ui::apply_theme(&ctx);
         let (sender, receiver) = mpsc::channel();
         let mut state = HistoryState::new();

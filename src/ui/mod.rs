@@ -161,6 +161,20 @@ impl HistoryCache {
         }
     }
 }
+const HACK_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Hack-Regular.ttf");
+
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::empty();
+    fonts.font_data.insert(
+        "Hack".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(HACK_REGULAR)),
+    );
+    for family in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
+        fonts.families.insert(family, vec!["Hack".to_owned()]);
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn apply_theme(ctx: &egui::Context) {
     let theme = crate::config::theme();
     let mut visuals = if theme.is_light() {

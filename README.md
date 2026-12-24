@@ -207,6 +207,9 @@ Additional condition under GPL-3.0 section 7(b): preserve the attribution
 `Albero. Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>` in copies,
 derivative works, and Appropriate Legal Notices; see [`NOTICE`](NOTICE).
 
+The bundled Hack font and its third-party license notices are in
+[`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+
 ---
 
 <div align="center">
