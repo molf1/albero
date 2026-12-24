@@ -64,5 +64,5 @@ cp "$out_abs/albero_${version}-r1_x86_64.apk" "$out_abs/albero_x86_64.apk"
 
 (
   cd "$out_abs"
-  sha256sum albero_*.deb albero-*.rpm albero-*.pkg.tar.zst albero_*.apk > linux-packages.sha256
+  sha256sum albero_*.deb albero_*.rpm albero-*.rpm albero_*.pkg.tar.zst albero-*.pkg.tar.zst albero_*.apk > linux-packages.sha256
 )
