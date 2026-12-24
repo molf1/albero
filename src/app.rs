@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Rect};
+use eframe::egui::{self, Color32, Pos2, Rect};
 
 use crate::git::Branch;
 use crate::git::Head;
@@ -21,6 +22,26 @@ pub struct AlberoApp {
     screenshot: Option<ScreenshotState>,
     debug_positions: bool,
     config_revision: u64,
+    window_idle_texture: Option<WindowIdleTexture>,
+    window_idle_capture: Option<WindowIdleCapture>,
+    window_idle_pending: Option<(crate::term::IdleKey, Rect)>,
+    window_idle_token: u64,
+}
+
+struct WindowIdleTexture {
+    key: crate::term::IdleKey,
+    viewport: Rect,
+    texture: egui::TextureHandle,
+}
+
+struct WindowIdleImage {
+    token: u64,
+    image: Arc<egui::ColorImage>,
+}
+
+struct WindowIdleCapture {
+    token: u64,
+    slot: Arc<Mutex<Option<WindowIdleImage>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,6 +127,10 @@ impl AlberoApp {
             screenshot: None,
             debug_positions: false,
             config_revision: crate::config::revision(),
+            window_idle_texture: None,
+            window_idle_capture: None,
+            window_idle_pending: None,
+            window_idle_token: 0,
         }
     }
 
@@ -440,29 +465,8 @@ impl AlberoApp {
         }
         submitted
     }
-}
 
-impl eframe::App for AlberoApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.frame(ui);
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        ui::background().to_normalized_gamma_f32()
-    }
-}
-
-impl crate::term::TerminalApp for AlberoApp {
-    fn frame(&mut self, ui: &mut egui::Ui) {
-        AlberoApp::frame(self, ui);
-    }
-
-    fn background(&self) -> [u8; 3] {
-        let background = ui::background();
-        [background.r(), background.g(), background.b()]
-    }
-
-    fn idle_key(&self, viewport: Rect) -> Option<crate::term::IdleKey> {
+    fn idle_key_for(&self, viewport: Rect) -> Option<crate::term::IdleKey> {
         if self.state.loading() != crate::history_state::LoadingState::Idle {
             return None;
         }
@@ -508,6 +512,160 @@ impl crate::term::TerminalApp for AlberoApp {
             ],
             selection,
         })
+    }
+
+    fn window_idle_animating(&self, now: f64) -> bool {
+        let cfg = crate::config::config();
+        cfg.scene.motion
+            && (cfg.scene.idle_animation == crate::config::IdleAnimation::Always
+                || now - self.cache.last_activity_at < 2.0)
+    }
+
+    fn invalidate_window_idle(&mut self) {
+        self.window_idle_texture = None;
+        self.window_idle_capture = None;
+        self.window_idle_pending = None;
+        self.window_idle_token = self.window_idle_token.wrapping_add(1);
+        self.cache.render.static_only = false;
+    }
+}
+
+impl eframe::App for AlberoApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let now = ui.input(|input| input.time);
+        let focused = ui.input(|input| input.focused);
+        let had_events = ui.input(|input| !input.events.is_empty());
+        let viewport = ui.available_rect_before_wrap();
+        let cfg = crate::config::config();
+
+        if self.window_idle_capture.is_some() || self.window_idle_pending.is_some() {
+            let received = self.window_idle_capture.as_ref().and_then(|capture| {
+                capture
+                    .slot
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+                    .filter(|received| received.token == capture.token)
+                    .map(|received| received.image)
+            });
+            if let Some(image) = received
+                && let Some((key, pending_viewport)) = self.window_idle_pending.take()
+            {
+                if pending_viewport == viewport {
+                    let texture = ctx.load_texture(
+                        "albero-idle-static",
+                        image.as_ref().clone(),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.window_idle_texture = Some(WindowIdleTexture {
+                        key,
+                        viewport: pending_viewport,
+                        texture,
+                    });
+                }
+                self.window_idle_capture = None;
+                self.cache.render.static_only = false;
+                ctx.request_repaint();
+            }
+        }
+        let idle_animating = self.window_idle_animating(now);
+        if had_events || !focused || self.screenshot.is_some() || !idle_animating {
+            self.invalidate_window_idle();
+        }
+        let current_key = if focused && !had_events && self.screenshot.is_none() {
+            self.idle_key_for(viewport)
+        } else {
+            None
+        };
+        if self
+            .window_idle_texture
+            .as_ref()
+            .is_some_and(|frame| Some(frame.key) != current_key || frame.viewport != viewport)
+        {
+            self.invalidate_window_idle();
+        }
+        if let Some((pending_key, pending_viewport)) = self.window_idle_pending
+            && (Some(pending_key) != current_key || pending_viewport != viewport)
+        {
+            self.invalidate_window_idle();
+        }
+        let fast_idle = self
+            .window_idle_texture
+            .as_ref()
+            .filter(|frame| {
+                focused
+                    && idle_animating
+                    && frame.viewport == viewport
+                    && Some(frame.key) == current_key
+            })
+            .map(|frame| (frame.texture.id(), frame.viewport));
+        if let Some((texture_id, frame_viewport)) = fast_idle {
+            let painter = ui.painter().with_clip_rect(frame_viewport);
+            painter.image(
+                texture_id,
+                frame_viewport,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            crate::ui::paint_idle_particles(ui, &self.cache, frame_viewport, now as f32);
+            let interval = Duration::from_secs_f64(1.0 / f64::from(cfg.scene.idle_fps.max(1)));
+            ctx.request_repaint_after(interval);
+            return;
+        }
+        let start_capture = focused
+            && !had_events
+            && self.screenshot.is_none()
+            && idle_animating
+            && self.window_idle_texture.is_none()
+            && self.window_idle_capture.is_none()
+            && self.window_idle_pending.is_none()
+            && !self.cache.canvas.is_animating()
+            && now - self.cache.last_activity_at >= 1.2
+            && current_key.is_some();
+        if start_capture {
+            self.window_idle_pending = current_key.map(|key| (key, viewport));
+            self.cache.render.static_only = true;
+        } else if self.window_idle_pending.is_some() {
+            self.cache.render.static_only = true;
+        }
+        self.frame(ui);
+        if start_capture {
+            let token = self.window_idle_token;
+            let slot = Arc::new(Mutex::new(None));
+            self.window_idle_capture = Some(WindowIdleCapture {
+                token,
+                slot: Arc::clone(&slot),
+            });
+            let cb_ctx = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |image| {
+                    if let Ok(mut slot) = slot.lock() {
+                        *slot = Some(WindowIdleImage { token, image });
+                    }
+                    cb_ctx.request_repaint();
+                }),
+            ));
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        ui::background().to_normalized_gamma_f32()
+    }
+}
+
+impl crate::term::TerminalApp for AlberoApp {
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        AlberoApp::frame(self, ui);
+    }
+
+    fn background(&self) -> [u8; 3] {
+        let background = ui::background();
+        [background.r(), background.g(), background.b()]
+    }
+
+    fn idle_key(&self, viewport: Rect) -> Option<crate::term::IdleKey> {
+        self.idle_key_for(viewport)
     }
 
     fn set_static_only(&mut self, static_only: bool) {

@@ -99,7 +99,7 @@ pub(crate) struct HistoryCache {
     banner_notice: Option<String>,
     inspector_motion: InspectorMotion,
     diff_motion: InspectorMotion,
-    last_activity_at: f64,
+    pub(crate) last_activity_at: f64,
     last_config_revision: u64,
     last_focused: bool,
     pub(crate) reveal_ready: bool,

@@ -494,7 +494,6 @@ impl CanvasState {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn is_animating(&self) -> bool {
         self.animation.is_some()
             || self.zoom_goal.is_some()
