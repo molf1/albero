@@ -3,3 +3,11 @@
 ALBERO_PLAN.md
 screenshots/
 BACKLOG.md
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+perf.data*
+flamegraph.svg
+.env
