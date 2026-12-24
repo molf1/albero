@@ -692,8 +692,9 @@ mod tests {
         let default = crate::config::theme_by_name("default").expect("default theme");
         let paper = crate::config::theme_by_name("paper").expect("paper theme");
         let mut palette = SixelPalette::from_theme(&default);
-        assert!(palette.len() > 32 && palette.len() <= MAX_COLORS);
+        assert!(palette.len() > 16 && palette.len() <= MAX_COLORS);
         assert_eq!(palette.colors()[0], color_rgb(default.background));
+        assert!(default.is_monochrome());
         for color in [default.accent, default.addition, default.deletion] {
             assert!(palette.colors().contains(&color_rgb(color)));
         }
@@ -703,15 +704,16 @@ mod tests {
         assert!(palette.rebuild_for_theme(&paper));
         assert_ne!(palette, snapshot);
         assert_eq!(palette.colors()[0], color_rgb(paper.background));
-        assert!(palette.len() > 32 && palette.len() <= MAX_COLORS);
+        assert!(palette.len() > 16 && palette.len() <= MAX_COLORS);
+        assert!(!paper.is_monochrome());
     }
 
     #[test]
-    fn decoded_frames_preserve_theme_hues_for_default_and_paper() {
+    fn decoded_frames_keep_default_monochrome_and_colour_themes_hued() {
         let w = 64usize;
         let h = 36usize;
         let mut decoded_colors = Vec::new();
-        for name in ["default", "paper"] {
+        for name in ["default", "paper", "classic"] {
             let theme = crate::config::theme_by_name(name).expect("theme");
             let palette = SixelPalette::from_theme(&theme);
             let bg = color_rgb(theme.background);
@@ -740,24 +742,28 @@ mod tests {
                 let got = [decoder.rgb[p], decoder.rgb[p + 1], decoder.rgb[p + 2]];
                 let want = color_rgb(*color);
                 let spread = got.iter().max().unwrap() - got.iter().min().unwrap();
-                assert!(
-                    spread >= 20,
-                    "{name}: swatch {i} lost its hue: got {got:?} from {want:?}"
-                );
-                let max_channel = |c: [u8; 3]| {
-                    let mut idx = 0;
-                    for j in 1..3 {
-                        if c[j] > c[idx] {
-                            idx = j;
+                if theme.is_monochrome() {
+                    assert_eq!(spread, 0, "{name}: swatch {i} must stay grayscale: {got:?}");
+                } else {
+                    assert!(
+                        spread >= 20,
+                        "{name}: swatch {i} lost its hue: got {got:?} from {want:?}"
+                    );
+                    let max_channel = |c: [u8; 3]| {
+                        let mut idx = 0;
+                        for j in 1..3 {
+                            if c[j] > c[idx] {
+                                idx = j;
+                            }
                         }
-                    }
-                    idx
-                };
-                assert_eq!(
-                    max_channel(got),
-                    max_channel(want),
-                    "{name}: swatch {i} hue shifted: got {got:?} from {want:?}"
-                );
+                        idx
+                    };
+                    assert_eq!(
+                        max_channel(got),
+                        max_channel(want),
+                        "{name}: swatch {i} hue shifted: got {got:?} from {want:?}"
+                    );
+                }
                 let dist = got
                     .iter()
                     .zip(want.iter())
@@ -772,6 +778,7 @@ mod tests {
             decoded_colors.push(decoded);
         }
         assert_ne!(decoded_colors[0], decoded_colors[1]);
+        assert_ne!(decoded_colors[1], decoded_colors[2]);
     }
 
     #[test]

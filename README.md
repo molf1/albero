@@ -90,7 +90,7 @@ Prebuilt binaries: Linux x86_64 (glibc + musl/Alpine) / arm64 · Windows x86_64.
 
 ## Showcase
 
-One universal layout pipeline — no per-repository presets. The same rules grow a 68-commit repository and a 20,000-commit tree; sparse or very large crowns receive procedural bonsai boughs scaled to height. Shown in the dark `default` and light `paper` themes, at the start view and at max zoom.
+One universal layout pipeline — no per-repository presets. The same rules grow a 68-commit repository and a 20,000-commit tree; sparse or very large crowns receive procedural bonsai boughs scaled to height. Shown in the `classic` colour palette (the previous default, enabled with `theme = "classic"`) and the light `paper` theme, at the start view and at max zoom.
 
 <table align="center">
 <tr>
@@ -120,7 +120,7 @@ One universal layout pipeline — no per-repository presets. The same rules grow
 <br>
 
 **Terminal-glyph art**<br>
-<sub>Monochrome glyphs, an age gradient, subtle branch tints, sparse falling leaves, tiny insects, and a single warm amber light for HEAD.</sub>
+<sub>Monochrome glyphs in the default theme — an age gradient, sparse falling leaves, tiny insects and shape-led HEAD, selection and hover cues; coloured themes and the classic default add branch tints and a warm amber HEAD.</sub>
 
 <br>
 
@@ -149,11 +149,11 @@ One universal layout pipeline — no per-repository presets. The same rules grow
 
 ## Themes
 
-Four built-in palettes, each with its own quiet scene. Switch with one line in <a href="albero.toml"><code>albero.toml</code></a>.
+The default theme is a black-and-white terminal look: black ground, white and grey glyphs, no colour in branches, labels, HEAD, commits, the sun or effects. HEAD, selection, hover and errors are distinguished by shape, brightness and inversion instead. Other built-in themes stay coloured. Switch with one line in <a href="albero.toml"><code>albero.toml</code></a>; set <code>theme = "classic"</code> to restore the previous colourful default palette (amber HEAD, green foliage, wood tones).
 
 <table align="center">
 <tr>
-<td align="center"><a href="assets/themes/default.png"><img src="assets/themes/default.png" width="360" alt="Albero default theme"></a><br><b>default</b><br><sub>deep black · silver glyphs · amber HEAD</sub></td>
+<td align="center"><a href="assets/themes/default.png"><img src="assets/themes/default.png" width="360" alt="Albero classic colour theme"></a><br><b>default / classic</b><br><sub>monochrome terminal UI · classic restores the amber-HEAD colour palette</sub></td>
 <td align="center"><a href="assets/themes/moonlit.png"><img src="assets/themes/moonlit.png" width="360" alt="Albero moonlit theme"></a><br><b>moonlit</b><br><sub>night sky · silver-blue foliage · animated stars + comets</sub></td>
 </tr>
 <tr>
@@ -176,7 +176,7 @@ Colours: quoted hex <code>"#rrggbb"</code> or <code>"#rgb"</code>. Every key is 
 
 `theme = "chosen-theme"`<br>
 <sub>
-Built-in themes: <b>default</b> · <b>moonlit</b> (night sky) · <b>paper</b> (light ivory) · <b>sakura</b> (plum blossom)
+Built-in themes: <b>default</b> (black-and-white terminal UI) · <b>classic</b> (previous colourful default) · <b>moonlit</b> (night sky) · <b>paper</b> (light ivory) · <b>sakura</b> (plum blossom). Set <code>theme = "classic"</code> to restore the old coloured default look; colours can also be re-enabled with custom <code>[window]</code>/<code>[tree]</code> hex values and <code>branch_tints = true</code>.
 </sub>
 
 <br>
@@ -188,7 +188,7 @@ Tune the tree with <code>[tree] wood_dark / wood_light / leaf_dark / leaf_light 
 Scene toggles: <code>stars</code>, <code>comets</code>, <code>lake</code>, <code>rising_sun</code>, <code>leaves</code>, <code>insects</code>, <code>motion</code>.<br>
 Animation: <code>idle_animation = "always" | "stop"</code> (default <code>always</code>), <code>idle_fps</code> (default <code>12</code>, 1-60) and <code>interaction_fps</code> (default <code>60</code>, 1-60); unchanged frames are not sent. With <code>stop</code>, background effects pause after 2 s without input.<br>
 Overlay: <code>[ui] minimap = true</code> and <code>minimap_corner = "top-right" | "top-left" | "bottom-right" | "bottom-left"</code> (falls back to a free corner if the inspector/status bar overlaps).<br>
-<b>moonlit</b> enables stars + comets · <b>paper</b> enables the red sun that rises slowly and stays above the tree · <b>sakura</b> enables the lakeside shore with falling leaves.<br>
+<b>moonlit</b> enables stars + comets · <b>paper</b> enables the red sun that rises slowly and stays above the tree · <b>sakura</b> enables the lakeside shore with falling leaves. The theme previews above show the colourful classic look; <b>default</b> is monochrome.<br>
 Config mistakes show a clear line-numbered banner; idle CPU/bytes measurements are in <a href="docs/perf.md"><code>docs/perf.md</code></a>.
 </sub>
 

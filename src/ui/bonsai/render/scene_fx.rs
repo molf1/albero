@@ -230,7 +230,11 @@ pub(super) fn paint_rising_sun<F: Fn(GP) -> Pos2>(
     if alpha <= 0.002 {
         return;
     }
-    let sun_color = mix_color(theme.error, crate::config::rgb(194, 32, 38), 0.55);
+    let sun_color = if theme.is_monochrome() {
+        mix_color(theme.text, theme.background, 0.10)
+    } else {
+        mix_color(theme.error, crate::config::rgb(194, 32, 38), 0.55)
+    };
     let clipped = painter.with_clip_rect(clip.intersect(viewport));
     clipped.add(Shape::ellipse_filled(
         center,

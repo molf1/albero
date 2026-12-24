@@ -241,8 +241,15 @@ pub(crate) fn render(
 }
 
 fn error_frame_colors() -> (Color32, Color32, Color32) {
-    let theme = crate::config::theme();
-    (theme.error_bg(), theme.error, theme.error)
+    error_frame_colors_for(crate::config::theme())
+}
+
+fn error_frame_colors_for(theme: &crate::config::Theme) -> (Color32, Color32, Color32) {
+    if theme.is_monochrome() {
+        (theme.text, theme.background, theme.background)
+    } else {
+        (theme.error_bg(), theme.error, theme.error)
+    }
 }
 
 fn notice_frame_colors() -> (Color32, Color32, Color32) {
@@ -266,6 +273,11 @@ fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
     config_warning_banner(ui);
     if let Some(error) = state.error().cloned() {
         let (fill, border, color) = error_frame_colors();
+        let action_hot = if crate::config::theme().is_monochrome() {
+            muted()
+        } else {
+            primary()
+        };
         let mut retry = false;
         tui::panel_colors(ui, Some("error"), fill, border, color, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -279,7 +291,7 @@ fn banners(ui: &mut Ui, state: &mut HistoryState, actions: &mut Vec<UiAction>) {
                     .wrap(),
                 );
                 if matches!(error.recovery, ErrorRecovery::Retry)
-                    && tui::action(ui, "Retry", color, primary())
+                    && tui::action(ui, "Retry", color, action_hot)
                 {
                     retry = true;
                 }
@@ -3194,6 +3206,21 @@ mod tests {
         ] {
             assert_eq!(widget.corner_radius, egui::CornerRadius::ZERO);
         }
+    }
+
+    #[test]
+    fn monochrome_error_frames_invert_while_colour_themes_keep_error_tint() {
+        let mono = crate::config::theme_by_name("default").expect("default theme");
+        let (fill, border, text) = error_frame_colors_for(&mono);
+        assert_eq!(fill, mono.text);
+        assert_eq!(border, mono.background);
+        assert_eq!(text, mono.background);
+        assert_ne!(fill, text);
+        let paper = crate::config::theme_by_name("paper").expect("paper theme");
+        let (fill, border, text) = error_frame_colors_for(&paper);
+        assert_eq!(fill, paper.error_bg());
+        assert_eq!(border, paper.error);
+        assert_eq!(text, paper.error);
     }
 
     #[test]

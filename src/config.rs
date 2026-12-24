@@ -143,6 +143,26 @@ fn c(value: u32) -> Color32 {
 
 fn default_theme() -> Theme {
     Theme {
+        background: c(0x000000),
+        surface: c(0x000000),
+        border: c(0x5a5a5a),
+        text: c(0xd0d0d0),
+        muted: c(0x7a7a7a),
+        accent: c(0xffffff),
+        error: c(0xffffff),
+        addition: c(0xa8a8a8),
+        deletion: c(0x787878),
+        wood_dark: c(0x4a4a4a),
+        wood_light: c(0xf5f5f5),
+        leaf_dark: c(0x353535),
+        leaf_light: c(0xffffff),
+        ground: c(0x808080),
+        branch_tints: false,
+    }
+}
+
+fn classic_theme() -> Theme {
+    Theme {
         background: c(0x0b0f0c),
         surface: c(0x0d110e),
         border: c(0x242b26),
@@ -169,6 +189,7 @@ pub(crate) fn theme_by_name(name: &str) -> Option<Theme> {
 fn preset(name: &str) -> Option<Theme> {
     let theme = match name {
         "default" => default_theme(),
+        "classic" => classic_theme(),
         "moonlit" => Theme {
             background: c(0x081120),
             surface: c(0x0d1729),
@@ -232,6 +253,27 @@ impl Theme {
 
     pub fn is_light(&self) -> bool {
         self.luminance() > 0.5
+    }
+
+    pub fn is_monochrome(&self) -> bool {
+        [
+            self.background,
+            self.surface,
+            self.border,
+            self.text,
+            self.muted,
+            self.accent,
+            self.error,
+            self.addition,
+            self.deletion,
+            self.wood_dark,
+            self.wood_light,
+            self.leaf_dark,
+            self.leaf_light,
+            self.ground,
+        ]
+        .iter()
+        .all(|color| color.r() == color.g() && color.g() == color.b())
     }
 
     pub fn secondary(&self) -> Color32 {
@@ -367,7 +409,7 @@ where
             let name = value.trim().to_ascii_lowercase();
             if preset(&name).is_none() {
                 return Err(serde::de::Error::custom(format!(
-                    "unknown theme `{name}` (valid: default, moonlit, paper, sakura)"
+                    "unknown theme `{name}` (valid: default, classic, moonlit, paper, sakura)"
                 )));
             }
             Ok(name)
@@ -963,7 +1005,9 @@ mod tests {
         let config = parse_config("").unwrap();
         assert_eq!(config, Config::default());
         assert!(!config.theme.is_light());
-        assert!(config.theme.background.r() < 40);
+        assert!(config.theme.is_monochrome());
+        assert_eq!(config.theme.background, rgb(0, 0, 0));
+        assert_eq!(config.theme.accent, rgb(255, 255, 255));
         assert_eq!(config.shape_seed, 0);
         assert!(config.scene.leaves && config.scene.insects && config.scene.motion);
         assert_eq!(config.scene.idle_animation, IdleAnimation::Always);
@@ -1005,8 +1049,18 @@ mod tests {
 
         let moon = parse_config("theme = \"moonlit\"").unwrap();
         assert_ne!(moon.theme, Config::default().theme);
+        assert!(!moon.theme.is_monochrome());
         let sakura = parse_config("theme = \"sakura\"").unwrap();
         assert_ne!(sakura.theme, moon.theme);
+        assert!(!sakura.theme.is_monochrome());
+
+        let classic = parse_config("theme = \"classic\"").unwrap();
+        assert_eq!(classic.theme_name, "classic");
+        assert!(!classic.theme.is_monochrome());
+        assert_eq!(classic.theme.background, rgb(0x0b, 0x0f, 0x0c));
+        assert_eq!(classic.theme.accent, rgb(0xff, 0xb8, 0x7a));
+        assert!(classic.theme.branch_tints);
+        assert_ne!(classic.theme, Config::default().theme);
     }
 
     #[test]
@@ -1040,7 +1094,10 @@ mod tests {
         let err = parse_config("theme = \"neon\"\n").unwrap_err();
         assert!(err.starts_with("line 1:"), "{err}");
         assert!(err.contains("neon"), "{err}");
-        assert!(err.contains("default") && err.contains("sakura"), "{err}");
+        assert!(
+            err.contains("default") && err.contains("classic") && err.contains("sakura"),
+            "{err}"
+        );
 
         let err = parse_config("[scene]\nleaves = \"yes\"\n").unwrap_err();
         assert!(err.starts_with("line 2:"), "{err}");
@@ -1175,6 +1232,7 @@ mod tests {
         let cases = [
             "",
             "theme = \"default\"",
+            "theme = \"classic\"",
             "theme = \"moonlit\"",
             "theme = \"paper\"",
             "theme = \"sakura\"",
@@ -1211,10 +1269,16 @@ mod tests {
         let dark = preset("default").unwrap();
         let light = preset("paper").unwrap();
         assert!(!dark.is_light() && light.is_light());
+        assert!(dark.is_monochrome());
+        assert!(!light.is_monochrome());
         assert!(dark.selected_text().r() > dark.background.r());
         assert!(light.selected_text().r() < light.background.r());
         assert_ne!(dark.error_bg(), dark.surface);
         assert_ne!(light.error_bg(), light.surface);
+        assert!(dark.selected_text().r() > dark.text.r());
+        let classic = preset("classic").unwrap();
+        assert!(!classic.is_monochrome());
+        assert!(classic.accent.r() > classic.accent.b());
     }
 
     #[cfg(test)]
@@ -1489,7 +1553,7 @@ mod tests {
                                 .to_ascii_lowercase();
                             if preset(&name).is_none() {
                                 return Err(ctx(format!(
-                                    "unknown theme `{name}` (valid: default, moonlit, paper, sakura)"
+                                    "unknown theme `{name}` (valid: default, classic, moonlit, paper, sakura)"
                                 )));
                             }
                             patch.theme = Some(name);
