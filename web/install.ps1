@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 # Albero installer entry point for https://molf1.github.io/albero/install.ps1
 # Resolves the latest cargo-dist PowerShell installer from GitHub Releases,
 # verifies the Windows archive and PowerShell installer against the release

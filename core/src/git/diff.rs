@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 pub const MAX_CHANGED_FILES: usize = 1000;
 pub const MAX_DIFF_BLOB_BYTES: usize = 512 * 1024;
 pub const MAX_DIFF_LINES: usize = 10_000;

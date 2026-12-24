@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 """Make the cargo-dist installers verify archive SHA-256 checksums.
 
 cargo-dist 0.34.0's shell installer embeds checksums when checksum = "sha256",

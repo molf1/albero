@@ -3,6 +3,7 @@ name = "albero"
 version = "0.1.5"
 edition = "2024"
 rust-version = "1.95"
+license = "GPL-3.0-only"
 publish = false
 repository = "https://github.com/molf1/albero"
 

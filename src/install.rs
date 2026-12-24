@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
@@ -15,7 +18,9 @@ pub(crate) fn run_cli() -> Option<i32> {
     let first = args.first()?.as_str();
     match first {
         "--version" | "-V" => {
-            println!("albero {VERSION}");
+            println!(
+                "albero {VERSION}\nCopyright (C) 2026 MOLF1 <https://github.com/molf1/albero>\nLicense GPL-3.0-only: <https://www.gnu.org/licenses/gpl-3.0.html>"
+            );
             Some(0)
         }
         "--help" | "-h" => {

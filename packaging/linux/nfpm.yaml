@@ -5,6 +5,7 @@ version: @VERSION@
 release: "1"
 section: devel
 priority: optional
+license: GPL-3.0-only
 maintainer: molf1 <molf1@users.noreply.github.com>
 description: |
   Git history, grown as a living bonsai.
@@ -43,5 +44,13 @@ contents:
       mode: 0644
   - src: README.md
     dst: /usr/share/doc/albero/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/albero/LICENSE
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/doc/albero/NOTICE
     file_info:
       mode: 0644

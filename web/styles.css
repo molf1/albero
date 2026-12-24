@@ -356,6 +356,24 @@ body {
   opacity: 0.74;
 }
 
+.license-line {
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ice-dim);
+  opacity: 0.9;
+}
+
+.license-line a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.license-line a:hover {
+  color: var(--ice-soft);
+  text-decoration: underline;
+}
+
 @keyframes cursorBlink {
   0%, 49% { opacity: 1; }
   50%, 100% { opacity: 0; }

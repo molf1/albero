@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then

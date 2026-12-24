@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 # Build one deterministic sha256.sum for every release payload file in <dir>.
 # Cargo-dist 0.34 cannot emit a unified checksum without also writing per-archive
 # .sha256 files, so release CI calls this after all artifacts are collected.

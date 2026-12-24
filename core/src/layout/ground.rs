@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 use super::{GrassBlade, Ground, Leaf, Pad, Pebble, WoodRibbon};
 use crate::geom::{GP, Rng};
 

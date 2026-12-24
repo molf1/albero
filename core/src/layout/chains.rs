@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 use super::Dag;
 use super::Kind;
 use crate::geom::{GP, hash_u};

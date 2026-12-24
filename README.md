@@ -198,6 +198,15 @@ The workspace has two crates: `albero-core` (Git, history, layout) and `albero`
 (the app). Performance notes are in [`docs/perf.md`](docs/perf.md), terminal
 checks in [`docs/terminal-check.md`](docs/terminal-check.md).
 
+## ┌─ license
+
+Albero is licensed under the GNU General Public License, version 3 only
+(`GPL-3.0-only`). See [`LICENSE`](LICENSE) for the full text.
+
+Additional condition under GPL-3.0 section 7(b): preserve the attribution
+`Albero. Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>` in copies,
+derivative works, and Appropriate Legal Notices; see [`NOTICE`](NOTICE).
+
 ---
 
 <div align="center">

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
 
 use super::geom::{GP, PI, hash_u};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 import { LivingBonsai } from './bonsai.js';
 
 const canvas = document.getElementById('bonsai-canvas');

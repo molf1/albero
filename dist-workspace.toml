@@ -13,6 +13,8 @@ installers = ["shell", "powershell"]
 targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
 # No source tarball in the release asset list.
 source-tarball = false
+# cargo-dist auto-includes README and LICENSE*; NOTICE has to be listed.
+include = ["NOTICE"]
 # cargo-dist 0.34 requires checksum = "sha256" so the generated shell installer
 # embeds and verifies the archive SHA-256. The setting also emits per-archive
 # .sha256 files and its own sha256.sum; release CI drops the per-archive files

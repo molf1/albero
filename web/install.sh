@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
+
 # Albero installer entry point for https://molf1.github.io/albero/install.sh
 # Uses the system package manager when available, otherwise falls back to the
 # cargo-dist shell installer from GitHub Releases.
