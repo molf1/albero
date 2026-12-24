@@ -1,10 +1,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    #[cfg(windows)]
+    compile_icon();
+}
+
+#[cfg(windows)]
+fn compile_icon() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-
-    #[cfg(windows)]
     match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
         Ok("msvc") => {
             let mut res = winresource::WindowsResource::new();
