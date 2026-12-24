@@ -6,6 +6,7 @@ use super::tree_layout::{TreeBounds, TreePoint};
 
 const DEFAULT_FOCUS_ZOOM: f32 = 0.9;
 const FIT_PADDING: f32 = 56.0;
+const FRAME_PADDING_Y: f32 = 12.0;
 pub(crate) const MIN_NEIGHBOR_PX: f32 = 32.0;
 pub(crate) const MAX_ZOOM_CAP: f32 = 12.0;
 pub(crate) const SMALL_TREE_COMMITS: usize = 30;
@@ -172,21 +173,54 @@ pub(crate) fn initial_camera(
     selected: Option<TreePoint>,
     maturity: f32,
 ) -> CanvasCamera {
+    initial_camera_for(
+        bounds,
+        viewport,
+        selected,
+        maturity,
+        crate::config::config().scene.rising_sun,
+    )
+}
+
+fn initial_camera_for(
+    bounds: &TreeBounds,
+    viewport: Rect,
+    selected: Option<TreePoint>,
+    maturity: f32,
+    rising_sun: bool,
+) -> CanvasCamera {
     let m = maturity.clamp(0.0, 1.0);
     let target_fraction = 0.30 + 0.55 * m;
+    let frame_max_x = if rising_sun {
+        let radius = crate::ui::bonsai::render::rising_sun_radius(bounds);
+        bounds
+            .max_x
+            .max(crate::ui::bonsai::render::rising_sun_x(bounds) + radius)
+    } else {
+        bounds.max_x
+    };
+    let frame_width = (bounds.width() + (frame_max_x - bounds.max_x)).max(1.0);
+    let frame_center_x = (bounds.min_x + frame_max_x) * 0.5;
     let height_zoom = viewport.height() * target_fraction / bounds.height().max(1.0);
-    let width_zoom = (viewport.width() - FIT_PADDING * 2.0).max(1.0) / bounds.width().max(1.0);
+    let width_zoom = (viewport.width() - FIT_PADDING * 2.0).max(1.0) / frame_width;
     let zoom = height_zoom.min(width_zoom);
     let zoom = if zoom.is_finite() && zoom > 1e-6 {
         zoom
     } else {
         selected.map(|_| DEFAULT_FOCUS_ZOOM).unwrap_or(1.0)
     };
-    let ground_y = viewport.top() + viewport.height() * GROUND_SCREEN_FRACTION;
+    let desired_ground = viewport.top() + viewport.height() * GROUND_SCREEN_FRACTION;
+    let min_ground = viewport.top() + FRAME_PADDING_Y - bounds.min_y * zoom;
+    let max_ground = viewport.bottom() - FRAME_PADDING_Y - bounds.max_y * zoom;
+    let ground_y = if min_ground <= max_ground {
+        desired_ground.clamp(min_ground, max_ground)
+    } else {
+        viewport.center().y - bounds.center().y * zoom
+    };
     let center_y = (viewport.center().y - ground_y) / zoom;
     CanvasCamera::new(
         TreePoint {
-            x: bounds.center().x,
+            x: frame_center_x,
             y: center_y,
         },
         zoom,
@@ -569,6 +603,65 @@ mod tests {
         assert!(focused.zoom > 0.0 && focused.zoom.is_finite());
         assert!(focused.zoom < 0.01);
         assert_eq!(focused.center.x, 0.0);
+    }
+
+    #[test]
+    fn initial_camera_frames_roots_and_sun_at_start_sizes() {
+        let bounds = TreeBounds {
+            min_x: -1000.0,
+            min_y: -900.0,
+            max_x: 1000.0,
+            max_y: 360.0,
+        };
+        let radius = crate::ui::bonsai::render::rising_sun_radius(&bounds);
+        let sun_x = crate::ui::bonsai::render::rising_sun_x(&bounds);
+        assert!(sun_x - radius > bounds.max_x);
+        for (w, h) in [(1280.0, 800.0), (900.0, 600.0)] {
+            let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let camera = initial_camera_for(&bounds, viewport, None, 1.0, true);
+            let top = camera.world_to_screen(
+                TreePoint {
+                    x: bounds.min_x,
+                    y: bounds.min_y,
+                },
+                viewport,
+            );
+            let bottom = camera.world_to_screen(
+                TreePoint {
+                    x: bounds.max_x,
+                    y: bounds.max_y,
+                },
+                viewport,
+            );
+            assert!(top.x >= 0.0 && top.y >= FRAME_PADDING_Y - 0.01);
+            assert!(bottom.x <= w && bottom.y <= h - FRAME_PADDING_Y + 0.01);
+            let sun_left = camera.world_to_screen(
+                TreePoint {
+                    x: sun_x - radius,
+                    y: 0.0,
+                },
+                viewport,
+            );
+            let sun_right = camera.world_to_screen(
+                TreePoint {
+                    x: sun_x + radius,
+                    y: 0.0,
+                },
+                viewport,
+            );
+            assert!(sun_left.x >= 0.0 && sun_right.x <= w);
+            let start_y = -radius * 1.05;
+            let final_y = bounds.min_y + radius;
+            for y in [
+                start_y - radius,
+                start_y + radius,
+                final_y - radius,
+                final_y + radius,
+            ] {
+                let p = camera.world_to_screen(TreePoint { x: sun_x, y }, viewport);
+                assert!(p.y >= 0.0 && p.y <= h);
+            }
+        }
     }
 
     #[test]

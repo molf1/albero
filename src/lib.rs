@@ -147,7 +147,14 @@ fn run_window(
 ) -> eframe::Result {
     let cfg = config::config();
     let (width, height) = if screenshot.is_some() {
-        (1280.0, 800.0)
+        let custom = std::env::var("ALBERO_SCREENSHOT_SIZE")
+            .ok()
+            .and_then(|value| {
+                let (w, h) = value.split_once('x')?;
+                Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+            })
+            .filter(|&(w, h)| w >= 64 && h >= 64);
+        custom.map_or((1280.0, 800.0), |(w, h)| (w as f32, h as f32))
     } else {
         (cfg.window_width as f32, cfg.window_height as f32)
     };

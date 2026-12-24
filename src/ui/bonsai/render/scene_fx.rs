@@ -177,6 +177,15 @@ pub(super) fn paint_comets(
     }
 }
 
+pub(crate) fn rising_sun_radius(bounds: &crate::ui::tree_layout::TreeBounds) -> f32 {
+    let bh = (bounds.max_y - bounds.min_y).max(1.0);
+    (bh * 0.055).clamp(32.0, 120.0)
+}
+
+pub(crate) fn rising_sun_x(bounds: &crate::ui::tree_layout::TreeBounds) -> f32 {
+    bounds.max_x + rising_sun_radius(bounds) * 1.2
+}
+
 pub(super) fn paint_rising_sun<F: Fn(GP) -> Pos2>(
     painter: &Painter,
     scene: &Scene,
@@ -202,9 +211,9 @@ pub(super) fn paint_rising_sun<F: Fn(GP) -> Pos2>(
     };
     let ease = 1.0 - (1.0 - q).powf(1.8);
     let radius_world = (bh * 0.055).clamp(32.0, 120.0);
-    let sun_x = max_x + radius_world * 1.08;
-    let start_y = ground_y + radius_world * 1.2;
-    let final_y = min_y + bh * 0.055;
+    let sun_x = max_x + radius_world * 1.2;
+    let start_y = ground_y - radius_world * 1.05;
+    let final_y = min_y + radius_world;
     let center_world = GP::new(sun_x, start_y + (final_y - start_y) * ease);
     let center = to_screen(center_world);
     let edge = to_screen(GP::new(center_world.x + radius_world, center_world.y));

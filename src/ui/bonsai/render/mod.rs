@@ -3,6 +3,7 @@ mod foliage;
 mod labels;
 mod mesh;
 mod scene_fx;
+pub(crate) use scene_fx::{rising_sun_radius, rising_sun_x};
 mod wood;
 
 use std::sync::Arc;
