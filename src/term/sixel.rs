@@ -1,54 +1,146 @@
-pub const MAX_LEVELS: usize = 48;
+pub const MAX_COLORS: usize = 255;
+const LUT_BITS: usize = 5;
+const LUT_DIM: usize = 1 << LUT_BITS;
+const LUT_SIZE: usize = LUT_DIM * LUT_DIM * LUT_DIM;
+const LUT_SHIFT: u32 = 8 - LUT_BITS as u32;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SixelPalette {
-    pub levels: usize,
-    pub(crate) percents: Vec<u8>,
-    lut: [u8; 256],
+    colors: Vec<[u8; 3]>,
+    lut: Box<[u8]>,
+    theme: crate::config::Theme,
 }
 
 impl SixelPalette {
-    pub fn new(levels: usize) -> Self {
-        let levels = levels.clamp(4, MAX_LEVELS);
-        let mut percents = Vec::with_capacity(levels);
-        let min_p = 4u32;
-        let max_p = 96u32;
-        for i in 0..levels {
-            let p = if levels == 1 {
-                (min_p + max_p) / 2
-            } else {
-                min_p + (max_p - min_p) * i as u32 / (levels as u32 - 1)
-            };
-            percents.push(p as u8);
+    pub fn from_theme(theme: &crate::config::Theme) -> Self {
+        let bg = color_rgb(theme.background);
+        let anchors_src = [
+            theme.surface,
+            theme.border,
+            theme.text,
+            theme.muted,
+            theme.accent,
+            theme.error,
+            theme.addition,
+            theme.deletion,
+            theme.wood_dark,
+            theme.wood_light,
+            theme.leaf_dark,
+            theme.leaf_light,
+            theme.ground,
+            theme.accent_soft(),
+            theme.secondary(),
+            theme.selected_text(),
+            theme.ground_dark(),
+            theme.error_bg(),
+            theme.notice_bg(),
+            theme.selection_bg(),
+            theme.hover_bg(),
+            theme.active_bg(),
+        ];
+        let mut anchors = Vec::with_capacity(anchors_src.len());
+        for color in anchors_src {
+            let rgb = color_rgb(color);
+            if rgb != bg && !anchors.contains(&rgb) {
+                anchors.push(rgb);
+            }
         }
-        let mut lut = [0u8; 256];
-        for (lum, slot) in lut.iter_mut().enumerate() {
-            let mut best = 1usize;
-            let mut best_d = i32::MAX;
-            for (i, &p) in percents.iter().enumerate() {
-                let v = (p as i32 * 255 + 50) / 100;
-                let d = (lum as i32 - v).abs();
-                if d < best_d {
-                    best_d = d;
-                    best = i + 1;
+        let steps = ((MAX_COLORS - 1) / anchors.len().max(1)).max(2);
+        let mut colors = Vec::with_capacity(MAX_COLORS);
+        colors.push(bg);
+        for anchor in &anchors {
+            for step in 0..steps {
+                if colors.len() >= MAX_COLORS {
+                    break;
+                }
+                let t = step as f32 / (steps - 1) as f32;
+                let rgb = mix_rgb(*anchor, bg, t);
+                if !colors.contains(&rgb) {
+                    colors.push(rgb);
                 }
             }
-            *slot = best as u8;
         }
+        let lut = build_lut(&colors);
         Self {
-            levels,
-            percents,
+            colors,
             lut,
+            theme: theme.clone(),
         }
     }
 
+    pub fn rebuild_for_theme(&mut self, theme: &crate::config::Theme) -> bool {
+        if self.theme == *theme {
+            return false;
+        }
+        *self = Self::from_theme(theme);
+        true
+    }
+
+    #[cfg(test)]
+    pub fn colors(&self) -> &[[u8; 3]] {
+        &self.colors
+    }
+
+    pub fn len(&self) -> usize {
+        self.colors.len()
+    }
+
     #[inline]
-    fn palette_index(&self, r: u8, g: u8, b: u8, bg: [u8; 3]) -> u8 {
+    fn palette_index(&self, r: u8, g: u8, b: u8) -> u8 {
+        let bg = self.colors[0];
         if r == bg[0] && g == bg[1] && b == bg[2] {
             return 0;
         }
-        let lum = ((r as u32 * 77 + g as u32 * 150 + b as u32 * 29 + 128) >> 8) as usize;
-        self.lut[lum]
+        let idx = (((r as usize) >> LUT_SHIFT) << (LUT_BITS * 2))
+            | (((g as usize) >> LUT_SHIFT) << LUT_BITS)
+            | ((b as usize) >> LUT_SHIFT);
+        self.lut[idx]
     }
+}
+
+fn color_rgb(color: eframe::egui::Color32) -> [u8; 3] {
+    [color.r(), color.g(), color.b()]
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
+}
+
+fn build_lut(colors: &[[u8; 3]]) -> Box<[u8]> {
+    let pal: Vec<[i32; 3]> = colors
+        .iter()
+        .map(|c| [c[0] as i32, c[1] as i32, c[2] as i32])
+        .collect();
+    let mut lut = vec![0u8; LUT_SIZE];
+    let mut out = 0usize;
+    let step = (1usize << LUT_SHIFT) as i32;
+    let half = step / 2;
+    for r in 0..LUT_DIM as i32 {
+        let rr = r * step + half;
+        for g in 0..LUT_DIM as i32 {
+            let gg = g * step + half;
+            for b in 0..LUT_DIM as i32 {
+                let bb = b * step + half;
+                let mut best = 0usize;
+                let mut best_d = i32::MAX;
+                for (i, p) in pal.iter().enumerate() {
+                    let dr = rr - p[0];
+                    let dg = gg - p[1];
+                    let db = bb - p[2];
+                    let d = dr * dr + dg * dg + db * db;
+                    if d < best_d {
+                        best_d = d;
+                        best = i;
+                    }
+                }
+                lut[out] = best as u8;
+                out += 1;
+            }
+        }
+    }
+    lut.into_boxed_slice()
 }
 
 fn push_rle(out: &mut Vec<u8>, ch: u8, mut count: usize) {
@@ -92,91 +184,100 @@ fn push_usize(out: &mut Vec<u8>, mut v: usize) {
     }
 }
 
-/// Appends a complete sixel image (DCS ... ST) for the sub-rectangle (x0, y0, w, h)
-/// of the full RGB frame. The sub-rectangle is drawn opaque using the palette
-/// including index 0 = background.
+fn push_percent(out: &mut Vec<u8>, c: u8) {
+    push_usize(out, ((c as usize * 100 + 127) / 255).min(100));
+}
+
+fn write_palette(out: &mut Vec<u8>, palette: &SixelPalette) {
+    for (i, &rgb) in palette.colors.iter().enumerate() {
+        out.push(b'#');
+        push_usize(out, i);
+        out.extend_from_slice(b";2;");
+        push_percent(out, rgb[0]);
+        out.push(b';');
+        push_percent(out, rgb[1]);
+        out.push(b';');
+        push_percent(out, rgb[2]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn encode(
+fn encode_region(
     out: &mut Vec<u8>,
     rgb: &[u8],
     stride_px: usize,
-    bg: [u8; 3],
     x0: usize,
     y0: usize,
+    x1: usize,
+    y1: usize,
     w: usize,
     h: usize,
     palette: &SixelPalette,
 ) {
-    if w == 0 || h == 0 {
-        return;
-    }
-    let colors = palette.levels + 1;
+    let colors = palette.colors.len();
     out.extend_from_slice(b"\x1bP0;1;0q");
     out.extend_from_slice(b"\"1;1;");
     push_usize(out, w);
     out.push(b';');
     push_usize(out, h);
-    // Palette 0 is the background, 1..=levels are grayscale ramps.
-    out.extend_from_slice(b"#0;2;");
-    for (i, &c) in bg.iter().enumerate() {
-        if i > 0 {
-            out.push(b';');
-        }
-        push_usize(out, ((c as usize * 100 + 127) / 255).min(100));
-    }
-    for (i, &p) in palette.percents.iter().enumerate() {
-        out.push(b'#');
-        push_usize(out, i + 1);
-        out.extend_from_slice(b";2;");
-        push_usize(out, p as usize);
-        out.push(b';');
-        push_usize(out, p as usize);
-        out.push(b';');
-        push_usize(out, p as usize);
-    }
+    write_palette(out, palette);
 
-    let masks_len = colors * w;
-    let mut masks = vec![0u8; masks_len];
-    let mut present = vec![false; colors];
-    let mut last_x = vec![0usize; colors];
+    let mut color_slot = vec![u16::MAX; colors];
+    let mut slot_colors: Vec<u16> = Vec::with_capacity(colors);
+    let mut slot_last: Vec<usize> = Vec::with_capacity(colors);
+    let mut slot_masks: Vec<u8> = Vec::with_capacity(colors * w);
+    let mut order: Vec<usize> = Vec::with_capacity(colors);
     let bands = h.div_ceil(6);
     for band in 0..bands {
-        masks.fill(0);
-        present.fill(false);
-        last_x.fill(0);
-        let rows = (h - band * 6).min(6);
-        for row in 0..rows {
-            let yy = y0 + band * 6 + row;
-            let row_base = (yy * stride_px + x0) * 3;
-            let bit = 1u8 << row;
-            for x in 0..w {
-                let p = row_base + x * 3;
-                let idx = palette.palette_index(rgb[p], rgb[p + 1], rgb[p + 2], bg) as usize;
-                masks[idx * w + x] |= bit;
-                present[idx] = true;
-                if x > last_x[idx] {
-                    last_x[idx] = x;
+        let band_y0 = band * 6;
+        let rows = (h - band_y0).min(6);
+        slot_colors.clear();
+        slot_last.clear();
+        slot_masks.clear();
+        let ry0 = band_y0.max(y0);
+        let ry1 = (band_y0 + rows).min(y1);
+        if ry0 < ry1 {
+            for yy in ry0..ry1 {
+                let row_in_band = yy - band_y0;
+                let bit = 1u8 << row_in_band;
+                let row_base = (yy * stride_px + x0) * 3;
+                for x in x0..x1 {
+                    let p = row_base + (x - x0) * 3;
+                    let idx = palette.palette_index(rgb[p], rgb[p + 1], rgb[p + 2]) as usize;
+                    let mut slot = color_slot[idx] as usize;
+                    if slot == u16::MAX as usize {
+                        slot = slot_colors.len();
+                        color_slot[idx] = slot as u16;
+                        slot_colors.push(idx as u16);
+                        slot_last.push(0);
+                        slot_masks.resize((slot + 1) * w, 0);
+                    }
+                    slot_masks[slot * w + x] |= bit;
+                    if x > slot_last[slot] {
+                        slot_last[slot] = x;
+                    }
                 }
             }
         }
+        order.clear();
+        order.extend(0..slot_colors.len());
+        order.sort_unstable_by_key(|&slot| slot_colors[slot]);
         let mut first_color = true;
-        for idx in 0..colors {
-            if !present[idx] {
-                continue;
-            }
+        for &slot in &order {
             if !first_color {
                 out.push(b'$');
             }
             first_color = false;
+            let idx = slot_colors[slot];
             out.push(b'#');
-            push_usize(out, idx);
-            let base = idx * w;
-            let end = last_x[idx];
+            push_usize(out, idx as usize);
+            let base = slot * w;
+            let end = slot_last[slot];
             let mut x = 0usize;
             while x <= end {
-                let ch = 63 + masks[base + x];
+                let ch = 63 + slot_masks[base + x];
                 let mut run = 1usize;
-                while x + run <= end && 63 + masks[base + x + run] == ch {
+                while x + run <= end && 63 + slot_masks[base + x + run] == ch {
                     run += 1;
                 }
                 push_rle(out, ch, run);
@@ -186,8 +287,31 @@ pub fn encode(
         if band + 1 < bands {
             out.push(b'-');
         }
+        for &idx in &slot_colors {
+            color_slot[idx as usize] = u16::MAX;
+        }
     }
     out.extend_from_slice(b"\x1b\\");
+}
+
+/// Appends a complete sixel image (DCS ... ST) for the sub-rectangle (x0, y0, w, h)
+/// of the full RGB frame. The sub-rectangle is drawn opaque using the palette
+/// including index 0 = background.
+#[allow(clippy::too_many_arguments)]
+pub fn encode(
+    out: &mut Vec<u8>,
+    rgb: &[u8],
+    stride_px: usize,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    palette: &SixelPalette,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    encode_region(out, rgb, stride_px, x0, y0, x0 + w, y0 + h, w, h, palette);
 }
 
 /// Transparent partial update: only pixels inside (x0..x1, y0..y1) are drawn;
@@ -198,7 +322,6 @@ pub fn encode_partial(
     out: &mut Vec<u8>,
     rgb: &[u8],
     stride_px: usize,
-    bg: [u8; 3],
     x0: usize,
     y0: usize,
     x1: usize,
@@ -217,89 +340,7 @@ pub fn encode_partial(
     if x0 >= x1 || y0 >= y1 {
         return;
     }
-    let colors = palette.levels + 1;
-    out.extend_from_slice(b"\x1bP0;1;0q");
-    out.extend_from_slice(b"\"1;1;");
-    push_usize(out, w);
-    out.push(b';');
-    push_usize(out, h);
-    out.extend_from_slice(b"#0;2;");
-    for (i, &c) in bg.iter().enumerate() {
-        if i > 0 {
-            out.push(b';');
-        }
-        push_usize(out, ((c as usize * 100 + 127) / 255).min(100));
-    }
-    for (i, &p) in palette.percents.iter().enumerate() {
-        out.push(b'#');
-        push_usize(out, i + 1);
-        out.extend_from_slice(b";2;");
-        push_usize(out, p as usize);
-        out.push(b';');
-        push_usize(out, p as usize);
-        out.push(b';');
-        push_usize(out, p as usize);
-    }
-
-    let mut masks = vec![0u8; colors * w];
-    let mut present = vec![false; colors];
-    let mut last_x = vec![0usize; colors];
-    let bands = h.div_ceil(6);
-    for band in 0..bands {
-        masks.fill(0);
-        present.fill(false);
-        last_x.fill(0);
-        let band_y0 = band * 6;
-        let band_y1 = (band_y0 + 6).min(h);
-        if band_y1 > y0 && band_y0 < y1 {
-            let rows = band_y1 - band_y0;
-            for row in 0..rows {
-                let yy = band_y0 + row;
-                if yy < y0 || yy >= y1 {
-                    continue;
-                }
-                let row_base = (yy * stride_px + x0) * 3;
-                let bit = 1u8 << row;
-                for x in x0..x1 {
-                    let p = row_base + (x - x0) * 3;
-                    let idx = palette.palette_index(rgb[p], rgb[p + 1], rgb[p + 2], bg) as usize;
-                    masks[idx * w + x] |= bit;
-                    present[idx] = true;
-                    if x > last_x[idx] {
-                        last_x[idx] = x;
-                    }
-                }
-            }
-        }
-        let mut first_color = true;
-        for idx in 0..colors {
-            if !present[idx] {
-                continue;
-            }
-            if !first_color {
-                out.push(b'$');
-            }
-            first_color = false;
-            out.push(b'#');
-            push_usize(out, idx);
-            let base = idx * w;
-            let end = last_x[idx];
-            let mut x = 0usize;
-            while x <= end {
-                let ch = 63 + masks[base + x];
-                let mut run = 1usize;
-                while x + run <= end && 63 + masks[base + x + run] == ch {
-                    run += 1;
-                }
-                push_rle(out, ch, run);
-                x += run;
-            }
-        }
-        if band + 1 < bands {
-            out.push(b'-');
-        }
-    }
-    out.extend_from_slice(b"\x1b\\");
+    encode_region(out, rgb, stride_px, x0, y0, x1, y1, w, h, palette);
 }
 
 #[cfg(test)]
@@ -498,10 +539,26 @@ mod tests {
         }
     }
 
-    fn level_color(palette: &SixelPalette, level: usize) -> [u8; 3] {
-        let p = palette.percents[level.clamp(0, palette.percents.len() - 1)] as u32;
-        let v = pct_to_u8(p);
-        [v, v, v]
+    fn palette_color(palette: &SixelPalette, index: usize) -> [u8; 3] {
+        palette.colors()[index % palette.colors().len()]
+    }
+
+    fn displayed(rgb: [u8; 3]) -> [u8; 3] {
+        let pct = |c: u8| ((c as u32 * 100 + 127) / 255).min(100);
+        [
+            pct_to_u8(pct(rgb[0])),
+            pct_to_u8(pct(rgb[1])),
+            pct_to_u8(pct(rgb[2])),
+        ]
+    }
+
+    fn quantize_frame(rgb: &[u8], palette: &SixelPalette) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rgb.len());
+        for px in rgb.as_chunks::<3>().0 {
+            let idx = palette.palette_index(px[0], px[1], px[2]) as usize;
+            out.extend_from_slice(&displayed(palette.colors()[idx]));
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -537,10 +594,14 @@ mod tests {
     fn draw_tree_scene(rgb: &mut [u8], palette: &SixelPalette, ox: i32, oy: i32, zoom: i32) {
         let w = 96usize;
         let h = 64usize;
-        rgb.fill(0);
-        let trunk = level_color(palette, 2);
-        let canopy = level_color(palette, 7);
-        let label = level_color(palette, 10);
+        let trunk = palette_color(palette, 3);
+        let canopy = palette_color(palette, 46);
+        let label = palette_color(palette, 68);
+        let label2 = palette_color(palette, 80);
+        let fill = palette_color(palette, 0);
+        for px in rgb.as_chunks_mut::<3>().0 {
+            px.copy_from_slice(&fill);
+        }
         let tw = 5 * zoom;
         let th = 16 * zoom;
         fill_rect(
@@ -582,7 +643,7 @@ mod tests {
             (52 + oy).max(0) as usize,
             18,
             4,
-            label,
+            label2,
         );
     }
 
@@ -627,11 +688,99 @@ mod tests {
     }
 
     #[test]
-    fn full_and_partial_frames_decode_pixel_exact() {
+    fn palette_is_built_from_theme_and_stable_until_theme_changes() {
+        let default = crate::config::theme_by_name("default").expect("default theme");
+        let paper = crate::config::theme_by_name("paper").expect("paper theme");
+        let mut palette = SixelPalette::from_theme(&default);
+        assert!(palette.len() > 32 && palette.len() <= MAX_COLORS);
+        assert_eq!(palette.colors()[0], color_rgb(default.background));
+        for color in [default.accent, default.addition, default.deletion] {
+            assert!(palette.colors().contains(&color_rgb(color)));
+        }
+        let snapshot = palette.clone();
+        assert!(!palette.rebuild_for_theme(&default));
+        assert_eq!(palette, snapshot);
+        assert!(palette.rebuild_for_theme(&paper));
+        assert_ne!(palette, snapshot);
+        assert_eq!(palette.colors()[0], color_rgb(paper.background));
+        assert!(palette.len() > 32 && palette.len() <= MAX_COLORS);
+    }
+
+    #[test]
+    fn decoded_frames_preserve_theme_hues_for_default_and_paper() {
+        let w = 64usize;
+        let h = 36usize;
+        let mut decoded_colors = Vec::new();
+        for name in ["default", "paper"] {
+            let theme = crate::config::theme_by_name(name).expect("theme");
+            let palette = SixelPalette::from_theme(&theme);
+            let bg = color_rgb(theme.background);
+            let swatches = [theme.accent, theme.addition, theme.deletion];
+            let mut rgb = vec![0u8; w * h * 3];
+            for px in rgb.as_chunks_mut::<3>().0 {
+                px.copy_from_slice(&bg);
+            }
+            for (i, color) in swatches.iter().enumerate() {
+                fill_rect(&mut rgb, w, h, 4 + i * 20, 6, 16, 24, color_rgb(*color));
+            }
+            let mut stream = Vec::new();
+            encode(&mut stream, &rgb, w, 0, 0, w, h, &palette);
+            let mut decoder = SixelDecoder::new(w, h);
+            decoder.feed_sequence(&stream).expect("valid sixel stream");
+            assert_eq!(
+                &decoder.rgb[0..3],
+                &displayed(bg),
+                "{name}: background colour"
+            );
+            let mut decoded = Vec::new();
+            for (i, color) in swatches.iter().enumerate() {
+                let x = 4 + i * 20 + 8;
+                let y = 18;
+                let p = (y * w + x) * 3;
+                let got = [decoder.rgb[p], decoder.rgb[p + 1], decoder.rgb[p + 2]];
+                let want = color_rgb(*color);
+                let spread = got.iter().max().unwrap() - got.iter().min().unwrap();
+                assert!(
+                    spread >= 20,
+                    "{name}: swatch {i} lost its hue: got {got:?} from {want:?}"
+                );
+                let max_channel = |c: [u8; 3]| {
+                    let mut idx = 0;
+                    for j in 1..3 {
+                        if c[j] > c[idx] {
+                            idx = j;
+                        }
+                    }
+                    idx
+                };
+                assert_eq!(
+                    max_channel(got),
+                    max_channel(want),
+                    "{name}: swatch {i} hue shifted: got {got:?} from {want:?}"
+                );
+                let dist = got
+                    .iter()
+                    .zip(want.iter())
+                    .map(|(a, b)| (*a as i32 - *b as i32).pow(2))
+                    .sum::<i32>();
+                assert!(
+                    dist <= 45 * 45,
+                    "{name}: swatch {i} too far from theme colour: got {got:?} from {want:?}"
+                );
+                decoded.push(got);
+            }
+            decoded_colors.push(decoded);
+        }
+        assert_ne!(decoded_colors[0], decoded_colors[1]);
+    }
+
+    #[test]
+    fn full_and_partial_frames_decode_to_quantized_raster() {
         let w = 96usize;
         let h = 64usize;
-        let bg = [0u8, 0, 0];
-        let palette = SixelPalette::new(12);
+        let palette = SixelPalette::from_theme(
+            &crate::config::theme_by_name("default").expect("default theme"),
+        );
         let mut frames: Vec<Vec<u8>> = Vec::new();
 
         let mut start = vec![0u8; w * h * 3];
@@ -647,13 +796,13 @@ mod tests {
         frames.push(pan.clone());
 
         let mut hover = pan;
-        let highlight = level_color(&palette, 11);
+        let highlight = palette_color(&palette, 81);
         fill_rect(&mut hover, w, h, 52, 14, 17, 6, highlight);
         frames.push(hover.clone());
 
         let mut minimap = hover;
-        let mini = level_color(&palette, 8);
-        let border = level_color(&palette, 11);
+        let mini = palette_color(&palette, 112);
+        let border = palette_color(&palette, 82);
         fill_rect(&mut minimap, w, h, 78, 4, 16, 13, mini);
         fill_rect(&mut minimap, w, h, 78, 4, 16, 1, border);
         fill_rect(&mut minimap, w, h, 78, 16, 16, 1, border);
@@ -662,9 +811,13 @@ mod tests {
         fill_rect(&mut minimap, w, h, 82, 7, 4, 3, border);
         frames.push(minimap);
 
+        let quantized: Vec<Vec<u8>> = frames
+            .iter()
+            .map(|frame| quantize_frame(frame, &palette))
+            .collect();
         let mut stream = Vec::new();
         let mut decoder = SixelDecoder::new(w, h);
-        encode(&mut stream, &frames[0], w, bg, 0, 0, w, h, &palette);
+        encode(&mut stream, &frames[0], w, 0, 0, w, h, &palette);
         decoder.feed_sequence(&stream).expect("valid sixel stream");
         let unpainted: Vec<(usize, usize)> = decoder
             .painted
@@ -677,12 +830,23 @@ mod tests {
         if !unpainted.is_empty() {
             panic!("full frame unpainted coords: {unpainted:?}");
         }
-        assert_eq!(decoder.rgb, frames[0], "full frame decode != raster");
-        for (step, pair) in frames.windows(2).enumerate() {
+        assert_eq!(decoder.rgb, quantized[0], "full frame decode != raster");
+        for (step, pair) in quantized.windows(2).enumerate() {
             let bbox = diff_bbox(&pair[0], &pair[1], w, h).expect("frame must change");
             let (x0, y0, x1, y1) = snap_to_cells(bbox, w, h, 12, 8);
             let mut part = Vec::new();
-            encode_partial(&mut part, &pair[1], w, bg, x0, y0, x1, y1, w, h, &palette);
+            encode_partial(
+                &mut part,
+                &frames[step + 1],
+                w,
+                x0,
+                y0,
+                x1,
+                y1,
+                w,
+                h,
+                &palette,
+            );
             stream.extend_from_slice(&part);
             decoder.feed_sequence(&part).expect("valid partial sixel");
             if decoder.rgb != pair[1] {

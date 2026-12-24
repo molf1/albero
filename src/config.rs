@@ -161,6 +161,11 @@ fn default_theme() -> Theme {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn theme_by_name(name: &str) -> Option<Theme> {
+    preset(name)
+}
+
 fn preset(name: &str) -> Option<Theme> {
     let theme = match name {
         "default" => default_theme(),

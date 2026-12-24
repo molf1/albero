@@ -666,7 +666,7 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let sent_fps = stats.frames as f64 / exit_time.as_secs_f64().max(1e-6);
     let loop_fps = stats.ticks as f64 / exit_time.as_secs_f64().max(1e-6);
     let report = format!(
-        "backend={:?} size={}x{} cols={}x{} cell={:.1}x{:.1} ticks={} frames={} seconds={:.2} loop_fps={:.1} fps={:.1} avg_work_ms={:.2} avg_bytes={} levels={}..{} level_changes={} ms(ui={:.2} tess={:.2} raster={:.2} diff={:.2} zlib={:.2} write={:.2}) tris={} px={} text_px={}\n",
+        "backend={:?} size={}x{} cols={}x{} cell={:.1}x{:.1} ticks={} frames={} seconds={:.2} loop_fps={:.1} fps={:.1} avg_work_ms={:.2} avg_bytes={} colors={} palette_changes={} ms(ui={:.2} tess={:.2} raster={:.2} diff={:.2} zlib={:.2} write={:.2}) tris={} px={} text_px={}\n",
         backend,
         metrics.content_w,
         metrics.content_h,
@@ -681,9 +681,8 @@ pub fn run<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         sent_fps,
         stats.avg_work_ms(),
         stats.bytes.checked_div(stats.frames).unwrap_or(0),
-        stats.min_levels,
-        stats.max_levels,
-        stats.level_changes,
+        stats.palette_colors,
+        stats.palette_changes,
         stats.per_tick_ms(stats.t_run),
         stats.per_tick_ms(stats.t_tess),
         stats.per_tick_ms(stats.t_raster),
@@ -708,9 +707,8 @@ struct Stats {
     frames: u64,
     bytes: u64,
     work: Duration,
-    level_changes: u32,
-    min_levels: usize,
-    max_levels: usize,
+    palette_changes: u32,
+    palette_colors: usize,
     t_run: Duration,
     t_tess: Duration,
     t_raster: Duration,
@@ -801,11 +799,10 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         }
     });
     let mut app = make_app(ctx.clone());
-    let bg = app.background();
+    let mut bg = app.background();
     let mut raster = Rasterizer::new(bg);
     raster.resize(metrics.content_w, metrics.content_h);
-    let mut levels: usize = 12;
-    let mut palette = SixelPalette::new(levels);
+    let mut palette = SixelPalette::from_theme(crate::config::theme());
     let sixel_full = std::env::var("ALBERO_SIXEL_FULL").ok().as_deref() == Some("1");
     let mut clear_needed = true;
     let mut reset_screen = false;
@@ -827,12 +824,19 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
     let mut focused = true;
     let mut activity_at = Instant::now();
 
-    stats.min_levels = levels;
-    stats.max_levels = levels;
+    stats.palette_colors = palette.len();
     while wake_rx.try_recv().is_ok() {}
 
     loop {
         let now = Instant::now();
+        if palette.rebuild_for_theme(crate::config::theme()) {
+            bg = app.background();
+            raster.bg = bg;
+            stats.palette_colors = palette.len();
+            stats.palette_changes += 1;
+            clear_needed = true;
+            reset_screen = true;
+        }
         let due = next_repaint.is_some_and(|t| t <= now);
         let mut woke = false;
         if !quit && !due {
@@ -1153,14 +1157,13 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                             clear_needed = false;
                         }
                         out_buf.extend_from_slice(b"\x1b[H");
-                        sixel::encode(&mut out_buf, &raster.rgb, w, bg, 0, 0, w, h, &palette);
+                        sixel::encode(&mut out_buf, &raster.rgb, w, 0, 0, w, h, &palette);
                     } else if let Some((x0, y0, x1, y1)) = partial {
                         out_buf.extend_from_slice(b"\x1b[H");
                         sixel::encode_partial(
                             &mut out_buf,
                             &raster.rgb,
                             w,
-                            bg,
                             x0,
                             y0,
                             x1,
@@ -1171,7 +1174,7 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
                         );
                     } else {
                         out_buf.extend_from_slice(b"\x1b[H");
-                        sixel::encode(&mut out_buf, &raster.rgb, w, bg, 0, 0, w, h, &palette);
+                        sixel::encode(&mut out_buf, &raster.rgb, w, 0, 0, w, h, &palette);
                     }
                     out_buf.extend_from_slice(b"\x1b[?2026l");
                     let t_phase3 = Instant::now();
@@ -1243,19 +1246,6 @@ fn frame_loop<A: TerminalApp, F: FnOnce(egui::Context) -> A>(
         if sent_frame {
             stats.frames += 1;
             stats.bytes += out_buf.len() as u64;
-        }
-        if backend == Backend::Sixel && stats.frames > 0 && stats.frames.is_multiple_of(30) {
-            if avg_work_ms > 17.2 && levels > 12 {
-                levels -= 2;
-                palette = SixelPalette::new(levels);
-                stats.level_changes += 1;
-                stats.min_levels = stats.min_levels.min(levels);
-            } else if avg_work_ms < 11.0 && levels < 24 {
-                levels += 2;
-                palette = SixelPalette::new(levels);
-                stats.level_changes += 1;
-                stats.max_levels = stats.max_levels.max(levels);
-            }
         }
         if quit {
             break;
