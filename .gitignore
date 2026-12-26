@@ -11,3 +11,4 @@ Thumbs.db
 perf.data*
 flamegraph.svg
 .env
+PLAN.md
