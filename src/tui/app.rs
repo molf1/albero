@@ -17,9 +17,10 @@ use ratatui::buffer::Buffer;
 use super::camera::{self, CanvasState, hit_test_node};
 use super::color_depth::ColorDepth;
 use super::diff;
-use super::hud::HudInput;
+use super::hud::{self, HudInput};
 use super::input::{Action, Direction};
 use super::inspector::{self, Hit, InspectorFocus, InspectorState};
+use super::minimap;
 use super::tree::{self, CELL_H, CELL_W, CellRect, GlyphGrid, SubjectStore};
 use crate::Zoom;
 use crate::config;
@@ -715,9 +716,7 @@ impl App {
         if !self.inspector.open {
             return None;
         }
-        let cols = (viewport.width() / CELL_W).round() as i32;
-        let rows = (viewport.height() / CELL_H).round() as i32;
-        let area = CellRect::new(0, 0, cols, rows);
+        let area = viewport_cells(viewport);
         let selected_screen_x = self
             .layout
             .as_ref()
@@ -772,6 +771,49 @@ impl App {
         inspector::draw(buf, rect, &self.state, &mut self.inspector, depth);
     }
 
+    pub(crate) fn minimap_rect(
+        &self,
+        area: CellRect,
+        hud_reserved: &[CellRect],
+        inspector: Option<CellRect>,
+    ) -> Option<CellRect> {
+        if self.tree_only {
+            return None;
+        }
+        let cfg = config::config();
+        if !cfg.minimap {
+            return None;
+        }
+        self.layout.as_ref()?.bonsai.as_ref()?;
+        let rel_zoom = self.camera.camera.zoom / self.camera.initial_zoom().max(1e-6);
+        if !minimap::should_show(rel_zoom) {
+            return None;
+        }
+        let mut exclusions = hud_reserved.to_vec();
+        if let Some(panel) = inspector {
+            exclusions.push(panel);
+        }
+        let rect = minimap::layout_rect(area, &exclusions, cfg.minimap_corner);
+        (rect.w > 0 && rect.h > 0).then_some(rect)
+    }
+
+    pub(crate) fn paint_minimap(
+        &self,
+        buf: &mut Buffer,
+        viewport: Rect,
+        rect: CellRect,
+        depth: ColorDepth,
+    ) {
+        let Some(scene) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.bonsai.as_ref())
+        else {
+            return;
+        };
+        minimap::paint(buf, scene, &self.camera.camera, viewport, rect, depth);
+    }
+
     fn zoom_at(&mut self, anchor: Pos2, viewport: Rect, factor: f32) -> bool {
         let before = self.camera.camera;
         self.camera.zoom_around(anchor, viewport, factor);
@@ -819,6 +861,29 @@ impl App {
             && rect.contains(i32::from(col), i32::from(row))
         {
             return self.click_inspector(rect, i32::from(col), i32::from(row));
+        }
+        let area = viewport_cells(viewport);
+        let hud = hud::layout(area, &self.hud_input());
+        let inspector_rect = self.inspector_reserved(area, viewport);
+        if let Some(rect) = self.minimap_rect(area, &hud.reserved, inspector_rect)
+            && rect.contains(i32::from(col), i32::from(row))
+        {
+            let Some(scene) = self
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.bonsai.as_ref())
+            else {
+                return false;
+            };
+            let pointer = Pos2::new(
+                viewport.left() + (f32::from(col) + 0.5) * CELL_W,
+                viewport.top() + (f32::from(row) + 0.5) * CELL_H,
+            );
+            if let Some(world) = minimap::click_to_world(scene, rect, pointer) {
+                self.camera.focus_on(world);
+                return true;
+            }
+            return false;
         }
         let Some(layout) = self.layout.clone() else {
             return false;
@@ -931,6 +996,12 @@ impl App {
             inspector: InspectorState::default(),
         }
     }
+}
+
+fn viewport_cells(viewport: Rect) -> CellRect {
+    let cols = (viewport.width() / CELL_W).round() as i32;
+    let rows = (viewport.height() / CELL_H).round() as i32;
+    CellRect::new(0, 0, cols, rows)
 }
 
 fn focus_commit_id(branches: &[Branch], focus: &str) -> Option<String> {
@@ -1293,6 +1364,34 @@ mod tests {
         assert_eq!(app.state.selected_commit_id(), Some(m.as_str()));
         assert!(app.handle_action(Action::Click { col, row }, viewport));
         assert!(app.inspector.open);
+    }
+
+    #[test]
+    fn clicking_the_minimap_moves_the_camera() {
+        let (state, _m, _p) = synthetic_state("subject");
+        let mut app = App::new_test();
+        app.state = state;
+        let viewport = viewport_80x24();
+        app.prepare_view(viewport);
+        let area = viewport_cells(viewport);
+        let hud = hud::layout(area, &app.hud_input());
+        let inspector = app.inspector_reserved(area, viewport);
+        assert!(app.minimap_rect(area, &hud.reserved, inspector).is_none());
+
+        app.camera.camera.zoom = app.camera.initial_zoom() * 4.0;
+        let rect = app
+            .minimap_rect(area, &hud.reserved, inspector)
+            .expect("minimap visible at 4x zoom");
+        let before = app.camera.camera.center;
+        assert!(app.handle_action(
+            Action::Click {
+                col: (rect.x + 2) as u16,
+                row: (rect.y + 2) as u16,
+            },
+            viewport
+        ));
+        assert_ne!(app.camera.camera.center, before);
+        assert!(!app.inspector.open);
     }
 
     #[test]

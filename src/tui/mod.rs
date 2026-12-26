@@ -8,6 +8,7 @@ mod diff;
 mod hud;
 mod input;
 mod inspector;
+mod minimap;
 mod text;
 mod tree;
 
@@ -249,11 +250,19 @@ fn draw(frame: &mut Frame, app: &mut App, depth: ColorDepth) {
     let buf = frame.buffer_mut();
     let cell_area = CellRect::from_buffer(buf);
     let layout = hud::layout(cell_area, &hud_input);
+    let inspector_rect = app.inspector_reserved(cell_area, viewport);
     let mut reserved = layout.reserved.clone();
-    if let Some(panel) = app.inspector_reserved(cell_area, viewport) {
+    if let Some(panel) = inspector_rect {
         reserved.push(panel);
     }
+    let minimap_rect = app.minimap_rect(cell_area, &layout.reserved, inspector_rect);
+    if let Some(rect) = minimap_rect {
+        reserved.push(rect);
+    }
     app.paint_tree(buf, viewport, depth, &reserved);
+    if let Some(rect) = minimap_rect {
+        app.paint_minimap(buf, viewport, rect, depth);
+    }
     hud::draw(buf, &layout, depth);
     app.paint_inspector(buf, cell_area, viewport, depth);
 }
