@@ -275,6 +275,49 @@ jobs:
       - name: Remove per-archive .sha256 files
         shell: bash
         run: rm -f artifacts/*.sha256
+      - name: Extract raw release binaries
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import tarfile
+          import zipfile
+
+          artifacts = Path("artifacts")
+          for archive in sorted(artifacts.glob("albero-*.tar.xz")):
+              target = archive.name.removesuffix(".tar.xz")
+              with tarfile.open(archive) as tar:
+                  member = next(
+                      (m for m in tar.getmembers() if m.isfile() and Path(m.name).name == "albero"),
+                      None,
+                  )
+                  if member is None:
+                      raise SystemExit(f"{archive.name}: missing albero binary")
+                  (artifacts / target).write_bytes(tar.extractfile(member).read())
+          for archive in sorted(artifacts.glob("albero-*.zip")):
+              target = archive.name.removesuffix(".zip")
+              with zipfile.ZipFile(archive) as zf:
+                  member = next(
+                      (
+                          name
+                          for name in zf.namelist()
+                          if not name.endswith("/") and Path(name).name == "albero.exe"
+                      ),
+                      None,
+                  )
+                  if member is None:
+                      raise SystemExit(f"{archive.name}: missing albero.exe")
+                  (artifacts / f"{target}.exe").write_bytes(zf.read(member))
+
+          required = [
+              "albero-x86_64-unknown-linux-musl",
+              "albero-x86_64-unknown-linux-gnu",
+              "albero-x86_64-pc-windows-msvc.exe",
+          ]
+          for name in required:
+              if not (artifacts / name).is_file():
+                  raise SystemExit(f"missing release binary: {name}")
+          PY
       - name: Generate single SHA-256 checksum file
         shell: bash
         run: bash scripts/make-sha256-sum.sh artifacts

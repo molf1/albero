@@ -76,6 +76,19 @@ For arm64 use `albero_arm64.deb`, `albero_aarch64.rpm` or
 
 Prebuilt: Linux x86_64 (glibc, musl) and arm64, Windows x86_64.
 
+The Linux installer detects apt, dnf, yum, pacman, apk, and zypper systems, x86_64,
+aarch64, and armv7 CPUs, and glibc or musl; it prefers the static musl binary
+when available and falls back to glibc. It installs to `/usr/local/bin` as root
+or `~/.local/bin` otherwise and creates a desktop entry with `Terminal=true`.
+The Windows installer detects x64, x86, and arm64, installs to
+`%ProgramFiles%\Albero`, adds it to `PATH`, creates a Start Menu shortcut, and
+registers an Uninstall entry for Settings -> Apps.
+
+To uninstall a Linux script install, run `sh scripts/uninstall.sh` from a
+checkout or `albero uninstall`; packages installed with a distro package manager
+(`.deb`, `.rpm`, pacman, or apk) should be removed with that package manager. On
+Windows use Settings -> Apps or `albero uninstall`.
+
 `albero register` installs desktop integration: a `.desktop` launcher on Linux
 with `Terminal=true`, or a Start Menu shortcut on Windows, plus an uninstaller.
 `albero uninstall` removes the binary, integration files, and registrations.
