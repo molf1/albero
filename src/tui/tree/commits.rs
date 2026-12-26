@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use albero_core::git::Repository;
 use albero_core::layout::{Kind, Scene};
-use albero_core::tree_layout::{TreeLayout, TreePoint};
+use albero_core::spatial::{CellAgg, SpatialGrid};
+use albero_core::tree_layout::{TreeBounds, TreeLayout, TreePoint};
 use ratatui::buffer::Buffer;
 
 use super::super::camera::CanvasCamera;
@@ -93,9 +94,26 @@ impl SubjectStore {
     }
 }
 
+const COMMIT_CELL_PX: f32 = 3.0;
+
+#[derive(Clone)]
 pub(super) struct Marker {
-    id: String,
-    cell: (i32, i32),
+    pub(super) id: String,
+    pub(super) cell: (i32, i32),
+}
+
+pub(super) struct CommitCell {
+    pub index: usize,
+    pub agg: CellAgg,
+}
+
+pub(super) struct CommitLayer {
+    pub markers: Vec<Marker>,
+    pub cells: Vec<CommitCell>,
+    lod: CommitLod,
+    camera: CanvasCamera,
+    viewport: Rect,
+    marker_reveal: f32,
 }
 
 fn short_hash(id: &str) -> &str {
@@ -236,20 +254,19 @@ pub(super) fn paint_markers(
     }
     let mut markers = Vec::new();
     for (idx, node) in layout.nodes.iter().enumerate() {
+        if scene.chain_of.get(idx).copied() == Some(usize::MAX) {
+            continue;
+        }
         let Some(c) = scene.dag.commits.get(idx) else {
             continue;
         };
-        let is_chain = scene.chain_of.get(idx).copied() != Some(usize::MAX);
-        if !is_chain && commit_lod.appear <= 0.01 {
-            continue;
-        }
         let branch = node.branch_index as u32;
         let selected = selected_id == Some(node.commit_id.as_str());
         let head = head_id == Some(node.commit_id.as_str());
         let is_default = scene.chain_of.get(idx).copied().unwrap_or(0) == 0;
         let is_merge = c.kind == Kind::Merge;
         let key = selected || head || is_default || is_merge || c.kind == Kind::Root;
-        if is_chain && far && !(is_default || is_merge || selected || head) {
+        if far && !(is_default || is_merge || selected || head) {
             continue;
         }
         if is_merge
@@ -303,9 +320,6 @@ pub(super) fn paint_markers(
             (0.76 + 0.22 * (1.0 - age) + 0.04 * lod.marker_t).clamp(0.0, 1.0)
         };
         alpha = (alpha * brightness * size.min(1.0) * (1.0 + 0.08 * close)).clamp(0.0, 1.0);
-        if !is_chain {
-            alpha *= commit_lod.appear;
-        }
         let color = blend_background(base, alpha);
         let ch = if is_merge {
             '◆'
@@ -321,11 +335,7 @@ pub(super) fn paint_markers(
             '·'
         };
         put_colored(buf, cx, cy, ch, color, depth);
-        let reach = if head || selected || is_merge || !is_chain {
-            2
-        } else {
-            1
-        };
+        let reach = if head || selected || is_merge { 2 } else { 1 };
         symbol_rects.push((
             idx,
             CellRect::new(cx - reach, cy - reach, reach * 2 + 1, reach * 2 + 1),
@@ -339,6 +349,166 @@ pub(super) fn paint_markers(
         }
     }
     markers
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_layer(
+    buf: &mut Buffer,
+    layout: &TreeLayout,
+    scene: &Scene,
+    spatial: &SpatialGrid,
+    normal_indices: &[usize],
+    camera: &CanvasCamera,
+    viewport: Rect,
+    rel_zoom: f32,
+    marker_reveal: f32,
+    hovered_branch: Option<u32>,
+    depth: ColorDepth,
+    symbol_rects: &mut Vec<(usize, CellRect)>,
+) -> CommitLayer {
+    let lod = CommitLod::from_relative_zoom(rel_zoom);
+    let theme = config::theme();
+    let brightness = config::config().commit_brightness;
+    let mut markers = Vec::new();
+    let mut cells = Vec::new();
+    if lod.appear <= 0.001 {
+        return CommitLayer {
+            markers,
+            cells,
+            lod,
+            camera: *camera,
+            viewport,
+            marker_reveal,
+        };
+    }
+    let area = CellRect::from_buffer(buf);
+    if area.w <= 0 || area.h <= 0 {
+        return CommitLayer {
+            markers,
+            cells,
+            lod,
+            camera: *camera,
+            viewport,
+            marker_reveal,
+        };
+    }
+    let zoom = camera.zoom.max(1e-6);
+    let half_w = viewport.width() * 0.5 / zoom;
+    let half_h = viewport.height() * 0.5 / zoom;
+    let view = TreeBounds {
+        min_x: camera.center.x - half_w,
+        min_y: camera.center.y - half_h,
+        max_x: camera.center.x + half_w,
+        max_y: camera.center.y + half_h,
+    };
+    let total = layout.nodes.len().max(1);
+    let head_idx = scene.dag.head;
+    let label_active = lod.label_alpha() > 0.01;
+    let items = spatial.visible_cells_indexed(view, COMMIT_CELL_PX, zoom);
+    for (agg, sub_rep) in items {
+        let Some(&rep) = normal_indices.get(sub_rep) else {
+            continue;
+        };
+        let Some(node) = layout.nodes.get(rep) else {
+            continue;
+        };
+        let screen = camera.world_to_screen(
+            TreePoint {
+                x: agg.center.x,
+                y: agg.center.y,
+            },
+            viewport,
+        );
+        if !viewport.expanded(4.0).contains(screen) {
+            continue;
+        }
+        let (cx, cy) = screen_to_cell(buf, viewport, screen);
+        if !area.contains(cx, cy) {
+            continue;
+        }
+        let age = rep as f32 / (total - 1).max(1) as f32;
+        let is_head = rep == head_idx;
+        let is_merge = scene
+            .dag
+            .commits
+            .get(rep)
+            .is_some_and(|c| c.kind == Kind::Merge);
+        let fresh = if is_head {
+            1.0
+        } else {
+            1.0 - smooth01(0.0, 0.16, age)
+        };
+        let mut base = age_color(age, fresh);
+        if is_merge {
+            base = mix_color(base, theme.text, 0.30);
+        }
+        let count = agg.count.max(1);
+        let density = 1.0 - (-((count as f32 - 1.0).max(0.0)) * 0.45).exp();
+        let bright = 0.64 + 0.36 * density;
+        let branch = node.branch_index as u32;
+        let is_branch = branch != 0;
+        let branch_focus: f32 = match hovered_branch {
+            None => 1.0,
+            Some(target) if target == branch => 1.25,
+            Some(_) => 0.16,
+        };
+        let mut color = mix_color(base, theme.text, 0.20 * density);
+        let mut alpha0 = (0.80 + 0.16 * (1.0 - age) + if is_head { 0.04 } else { 0.0 })
+            * marker_reveal
+            * bright
+            * lod.appear
+            * branch_focus;
+        if is_branch {
+            color = tint_color(mix_color(color, theme.text, 0.24), branch);
+            alpha0 = (alpha0 * 1.20).clamp(0.0, 1.0);
+        }
+        if branch_focus > 1.0 {
+            color = mix_color(color, theme.text, 0.24);
+        }
+        alpha0 = alpha0.clamp(0.0, 1.0);
+        alpha0 = (alpha0 * brightness).clamp(0.0, 1.0);
+
+        let dot_active = lod.dot > 0.01;
+        let diamond_active = lod.diamond > 0.01;
+        let label_alpha = lod.label_alpha();
+        let (ch, marker_color, reach) = if label_alpha > 0.01 || diamond_active {
+            let active = if label_alpha > 0.01 {
+                label_alpha
+            } else {
+                lod.diamond
+            };
+            ('◆', blend_background(color, alpha0 * active), 1i32)
+        } else if dot_active {
+            let dot_base = if is_head {
+                base
+            } else {
+                mix_color(theme.muted, theme.text, 0.35)
+            };
+            ('·', blend_background(dot_base, alpha0 * lod.dot), 0i32)
+        } else {
+            continue;
+        };
+        put_colored(buf, cx, cy, ch, marker_color, depth);
+        symbol_rects.push((
+            rep,
+            CellRect::new(cx - reach, cy - reach, reach * 2 + 1, reach * 2 + 1),
+        ));
+        markers.push(Marker {
+            id: node.commit_id.clone(),
+            cell: (cx, cy),
+        });
+        if label_active {
+            cells.push(CommitCell { index: rep, agg });
+        }
+    }
+    CommitLayer {
+        markers,
+        cells,
+        lod,
+        camera: *camera,
+        viewport,
+        marker_reveal,
+    }
 }
 
 pub(super) fn paint_overlay(
@@ -363,10 +533,7 @@ pub(super) fn paint_overlay(
 pub(super) fn paint_labels(
     buf: &mut Buffer,
     layout: &TreeLayout,
-    camera: &CanvasCamera,
-    viewport: Rect,
-    _lod: &Lod,
-    rel_zoom: f32,
+    layer: &CommitLayer,
     selected_id: Option<&str>,
     head_id: Option<&str>,
     generation: u64,
@@ -376,33 +543,36 @@ pub(super) fn paint_labels(
     reserved: &mut Vec<CellRect>,
     symbol_rects: &[(usize, CellRect)],
 ) {
-    let commit_lod = CommitLod::from_relative_zoom(rel_zoom);
-    let label_alpha = commit_lod.label_alpha();
-    if label_alpha <= 0.01 || layout.nodes.is_empty() {
+    let label_alpha = layer.lod.label_alpha();
+    if layer.cells.is_empty() || label_alpha <= 0.01 || layer.marker_reveal <= 0.001 {
         return;
     }
     let area = CellRect::from_buffer(buf);
     if area.w <= 2 || area.h <= 1 {
         return;
     }
-    let subject_mode = commit_lod.subject >= commit_lod.hash;
+    let subject_mode = layer.lod.subject >= layer.lod.hash;
     let base_alpha = if subject_mode {
-        commit_lod.subject
+        layer.lod.subject
     } else {
-        commit_lod.hash
+        layer.lod.hash
     };
     if base_alpha <= 0.01 {
         return;
     }
     let theme = config::theme();
     let max_label_width = (area.w - 6).clamp(1, 28);
-    let safe_left = area.x + 1;
     let safe_right = area.right() - 1;
-    let safe_top = (area.y + 2).min(area.bottom());
-    let safe_bottom = (area.bottom() - 1).max(safe_top);
-    let mut indices: Vec<usize> = (0..layout.nodes.len()).collect();
-    indices.sort_by_key(|&idx| {
-        let id = layout.nodes[idx].commit_id.as_str();
+    let safe_top = (area.y + 2).min(area.bottom() - 1);
+    let max_y = (area.bottom() - 1).max(safe_top);
+    let viewport = layer.viewport;
+    let mut cells: Vec<&CommitCell> = layer.cells.iter().collect();
+    cells.sort_by_key(|cell| {
+        let id = layout
+            .nodes
+            .get(cell.index)
+            .map(|n| n.commit_id.as_str())
+            .unwrap_or("");
         let rank = if selected_id == Some(id) {
             0u8
         } else if head_id == Some(id) {
@@ -410,15 +580,17 @@ pub(super) fn paint_labels(
         } else {
             2
         };
-        (rank, idx)
+        (rank, std::cmp::Reverse(cell.agg.count), cell.index)
     });
-    for idx in indices {
-        let node = &layout.nodes[idx];
+    for cell in cells {
+        let Some(node) = layout.nodes.get(cell.index) else {
+            continue;
+        };
         let id = node.commit_id.as_str();
-        let screen = camera.world_to_screen(
+        let screen = layer.camera.world_to_screen(
             TreePoint {
-                x: node.position.x,
-                y: node.position.y,
+                x: cell.agg.center.x,
+                y: cell.agg.center.y,
             },
             viewport,
         );
@@ -446,10 +618,13 @@ pub(super) fn paint_labels(
         let head = head_id == Some(id);
         let branch = node.branch_index as u32;
         let is_branch = branch != 0;
+        let count = cell.agg.count.max(1);
+        let density = 1.0 - (-((count as f32 - 1.0).max(0.0)) * 0.45).exp();
         let alpha = (base_alpha
-            * commit_lod.appear
-            * if is_branch { 1.18 } else { 1.0 }
-            * if subject_mode { 0.92 } else { 0.95 })
+            * layer.lod.appear
+            * layer.marker_reveal
+            * (0.72 + 0.28 * density)
+            * if is_branch { 1.18 } else { 1.0 })
         .clamp(0.0, 1.0);
         let mut color = if selected {
             theme.selected_text()
@@ -467,22 +642,18 @@ pub(super) fn paint_labels(
         if is_branch {
             color = tint_color(color, branch);
         }
-        let color = blend_background(color, alpha);
+        let color = blend_background(color, alpha * if subject_mode { 0.92 } else { 0.95 });
+        let max_x = safe_right - box_w;
         let mut chosen = None;
-        'search: for gap in [2i32, 3, 4] {
-            let candidates = [
-                (anchor.0 + gap, anchor.1),
-                (anchor.0 - gap - box_w, anchor.1),
-                (anchor.0 - box_w / 2, anchor.1 - gap),
-                (anchor.0 - box_w / 2, anchor.1 + gap),
-            ];
-            for (raw_x, raw_y) in candidates {
-                let max_x = (safe_right - box_w).max(safe_left);
-                let max_y = (safe_bottom - 1).max(safe_top);
-                let x = raw_x.clamp(safe_left, max_x);
-                let y = raw_y.clamp(safe_top, max_y);
+        'search: for gap in [1i32, 2, 3] {
+            let x = anchor.0 + gap;
+            if x > max_x || x <= anchor.0 {
+                continue;
+            }
+            for dy in [0i32, -1, 1, -2, 2] {
+                let y = (anchor.1 + dy).clamp(safe_top, max_y);
                 let rect = CellRect::new(x, y, box_w, 1);
-                if rect.contains(anchor.0, anchor.1) {
+                if rect.x <= anchor.0 || rect.contains(anchor.0, anchor.1) {
                     continue;
                 }
                 if reserved.iter().any(|r| r.intersects(rect)) {
@@ -490,7 +661,7 @@ pub(super) fn paint_labels(
                 }
                 if symbol_rects
                     .iter()
-                    .any(|(other, r)| *other != idx && r.intersects(rect))
+                    .any(|(other, r)| *other != cell.index && r.intersects(rect))
                 {
                     continue;
                 }
@@ -516,7 +687,209 @@ pub(super) fn paint_labels(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    use albero_core::geom::GP;
+    use albero_core::history::state::RepositoryInfo;
+    use albero_core::scale::tree_maturity;
+    use gix::bstr::BStr;
+    use gix::refs::FullName;
+    use gix::refs::transaction::{PreviousValue, RefEdit};
+
     use super::*;
+    use crate::geom2d::{Pos2, Vec2};
+    use crate::tui::camera::initial_camera;
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct TempRepo {
+        path: PathBuf,
+    }
+
+    impl TempRepo {
+        fn new() -> Self {
+            let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("albero-layer-test-{}-{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn create_commit(
+        repo: &gix::Repository,
+        parents: Vec<gix::ObjectId>,
+        subject: &str,
+        time: i64,
+    ) -> gix::ObjectId {
+        let time = format!("{time} +0000");
+        let sign = gix::actor::SignatureRef {
+            name: BStr::new("Author"),
+            email: BStr::new("author@example.com"),
+            time: &time,
+        };
+        repo.new_commit_as(sign, sign, subject, repo.empty_tree().id, parents)
+            .unwrap()
+            .id
+    }
+
+    fn set_ref(repo: &gix::Repository, name: &str, id: gix::ObjectId) {
+        let full: FullName = name.try_into().unwrap();
+        let edit = RefEdit::update(full, id, PreviousValue::Any, "");
+        let time = "0 +0000";
+        let sign = gix::actor::SignatureRef {
+            name: BStr::new("Author"),
+            email: BStr::new("author@example.com"),
+            time,
+        };
+        repo.edit_references_as(Some(edit), Some(sign)).unwrap();
+    }
+
+    fn make_repo_layout(temp: &TempRepo) -> (TreeLayout, PathBuf) {
+        let repo = gix::init(&temp.path).unwrap();
+        fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let root = create_commit(&repo, Vec::new(), "root commit", 100);
+        let main = create_commit(&repo, vec![root], "main tip", 200);
+        set_ref(&repo, "refs/heads/main", main);
+        for i in 0..20 {
+            let id = create_commit(
+                &repo,
+                vec![root],
+                &format!("hidden subject {i:02}"),
+                300 + i64::from(i),
+            );
+            set_ref(&repo, &format!("refs/heads/branch-{i:02}"), id);
+        }
+        let core = Repository::open(&temp.path).unwrap();
+        let overview = core.overview().unwrap();
+        let info = RepositoryInfo {
+            input_path: temp.path.to_string_lossy().into_owned(),
+            worktree: overview.worktree,
+            git_dir: overview.git_dir,
+            is_bare: overview.is_bare,
+            head: overview.head,
+            branches: overview.branches,
+            tags: overview.tags,
+        };
+        let cancel = AtomicBool::new(false);
+        let history = core.walk_all(&cancel, &mut |_| {}).unwrap();
+        let layout = TreeLayout::build_from_repository(&info, &history, 0);
+        (layout, temp.path.clone())
+    }
+
+    fn normal_index(layout: &TreeLayout) -> (SpatialGrid, Vec<usize>) {
+        let scene = layout.bonsai.as_ref().unwrap();
+        let mut points = Vec::new();
+        let mut times = Vec::new();
+        let mut branches = Vec::new();
+        let mut indices = Vec::new();
+        for (index, node) in layout.nodes.iter().enumerate() {
+            if scene.chain_of.get(index).copied() != Some(usize::MAX) {
+                continue;
+            }
+            points.push(GP::new(node.position.x, node.position.y));
+            times.push(index as i64);
+            branches.push(node.branch_index as u32);
+            indices.push(index);
+        }
+        (
+            SpatialGrid::build_with_meta(&points, &times, &branches),
+            indices,
+        )
+    }
+
+    #[test]
+    fn close_zoom_non_skeleton_commit_has_marker_before_subject() {
+        let temp = TempRepo::new();
+        let (layout, path) = make_repo_layout(&temp);
+        let (spatial, indices) = normal_index(&layout);
+        assert!(!indices.is_empty(), "expected non-skeleton commits");
+        let rep = *indices.last().unwrap();
+        let node = &layout.nodes[rep];
+        let width = 120u16;
+        let height = 40u16;
+        let viewport = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(f32::from(width) * 8.8, f32::from(height) * 17.6),
+        );
+        let initial = initial_camera(
+            &layout.bounds,
+            viewport,
+            None,
+            tree_maturity(layout.nodes.len()),
+        );
+        let camera = CanvasCamera::new(node.position, initial.zoom * 13.0);
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, width, height));
+        let mut symbol_rects = Vec::new();
+        let scene = layout.bonsai.as_ref().unwrap();
+        let layer = build_layer(
+            &mut buf,
+            &layout,
+            scene,
+            &spatial,
+            &indices,
+            &camera,
+            viewport,
+            13.0,
+            1.0,
+            None,
+            ColorDepth::Rgb,
+            &mut symbol_rects,
+        );
+        let marker = layer
+            .markers
+            .iter()
+            .find(|marker| marker.id == node.commit_id)
+            .expect("marker for non-skeleton commit");
+        let marker_cell = marker.cell;
+        assert_eq!(
+            buf[(marker_cell.0 as u16, marker_cell.1 as u16)].symbol(),
+            "◆"
+        );
+        let subject = Repository::open(&path)
+            .unwrap()
+            .commit_subject(&node.commit_id)
+            .unwrap();
+        let mut reserved = Vec::new();
+        let mut subjects = SubjectStore::default();
+        paint_labels(
+            &mut buf,
+            &layout,
+            &layer,
+            None,
+            None,
+            1,
+            path.to_str().unwrap(),
+            &mut subjects,
+            ColorDepth::Rgb,
+            &mut reserved,
+            &symbol_rects,
+        );
+        assert_eq!(
+            buf[(marker_cell.0 as u16, marker_cell.1 as u16)].symbol(),
+            "◆",
+            "subject label must not overwrite its marker"
+        );
+        let mut row = String::new();
+        for x in 0..width {
+            row.push_str(buf[(x, marker_cell.1 as u16)].symbol());
+        }
+        let pos = row.find(&subject).expect("subject label not drawn");
+        assert!(
+            pos > marker_cell.0 as usize,
+            "marker must sit left of subject: marker x={}, subject x={pos}",
+            marker_cell.0
+        );
+    }
 
     #[test]
     fn cjk_and_emoji_subject_labels_stay_within_width() {

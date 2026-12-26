@@ -5,10 +5,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use albero_core::geom::GP;
 use albero_core::git::{Branch, Head};
 use albero_core::history::loader::HistoryLoader;
 use albero_core::history::state::{HistoryState, LoadingState, WorkerResponse};
 use albero_core::scale::tree_maturity;
+use albero_core::spatial::SpatialGrid;
 use albero_core::tree_layout::TreeLayout;
 use ratatui::buffer::Buffer;
 
@@ -46,6 +48,8 @@ pub(crate) struct App {
     layout_key: Option<(u64, usize, usize)>,
     layout: Option<Arc<TreeLayout>>,
     min_neighbor: Option<f32>,
+    normal_spatial: Option<SpatialGrid>,
+    normal_indices: Vec<usize>,
     grid: GlyphGrid,
     subjects: SubjectStore,
     zoom: Option<Zoom>,
@@ -78,6 +82,8 @@ impl App {
             layout_key: None,
             layout: None,
             min_neighbor: None,
+            normal_spatial: None,
+            normal_indices: Vec::new(),
             grid: GlyphGrid::default(),
             subjects: SubjectStore::default(),
             zoom,
@@ -202,6 +208,39 @@ impl App {
                 let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
                 camera::min_neighbor_distance(&points)
             });
+            let (normal_spatial, normal_indices) = layout
+                .as_deref()
+                .map(|layout| {
+                    let mut points = Vec::new();
+                    let mut times = Vec::new();
+                    let mut branches = Vec::new();
+                    let mut indices = Vec::new();
+                    let history = self.state.history();
+                    let skeleton = layout.bonsai.as_ref().map(|scene| &scene.chain_of);
+                    for (index, node) in layout.nodes.iter().enumerate() {
+                        if skeleton.and_then(|chain_of| chain_of.get(index)).copied()
+                            != Some(usize::MAX)
+                        {
+                            continue;
+                        }
+                        points.push(GP::new(node.position.x, node.position.y));
+                        times.push(
+                            history
+                                .and_then(|history| history.commits.get(index))
+                                .map(|commit| commit.time)
+                                .unwrap_or(0),
+                        );
+                        branches.push(node.branch_index as u32);
+                        indices.push(index);
+                    }
+                    (
+                        Some(SpatialGrid::build_with_meta(&points, &times, &branches)),
+                        indices,
+                    )
+                })
+                .unwrap_or((None, Vec::new()));
+            self.normal_spatial = normal_spatial;
+            self.normal_indices = normal_indices;
             self.layout = layout;
             self.layout_key = self.layout.as_ref().map(|_| key);
         }
@@ -296,6 +335,8 @@ impl App {
             repo_path: repo_path.as_str(),
             selected_id: selected_id.as_deref(),
             head_id: head_id.as_deref(),
+            normal_spatial: self.normal_spatial.as_ref(),
+            normal_indices: &self.normal_indices,
         };
         tree::paint(buf, &mut self.grid, &mut self.subjects, &ctx, depth);
     }

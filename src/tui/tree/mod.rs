@@ -11,6 +11,7 @@ pub(crate) use commits::SubjectStore;
 pub(crate) use grid::{CELL_H, CELL_W, GlyphGrid};
 
 use albero_core::geom::GP;
+use albero_core::spatial::SpatialGrid;
 use albero_core::tree_layout::TreeLayout;
 use ratatui::buffer::Buffer;
 use ratatui::style::Style;
@@ -84,6 +85,8 @@ pub(crate) struct TreePaint<'a> {
     pub repo_path: &'a str,
     pub selected_id: Option<&'a str>,
     pub head_id: Option<&'a str>,
+    pub normal_spatial: Option<&'a SpatialGrid>,
+    pub normal_indices: &'a [usize],
 }
 
 pub(super) fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -200,7 +203,7 @@ pub(crate) fn paint(
 
     let mut reserved = Vec::new();
     let mut symbol_rects = Vec::new();
-    let markers = commits::paint_markers(
+    let mut markers = commits::paint_markers(
         buf,
         ctx.layout,
         scene,
@@ -214,6 +217,25 @@ pub(crate) fn paint(
         &mut reserved,
         &mut symbol_rects,
     );
+    let layer = ctx.normal_spatial.map(|spatial| {
+        commits::build_layer(
+            buf,
+            ctx.layout,
+            scene,
+            spatial,
+            ctx.normal_indices,
+            ctx.camera,
+            ctx.viewport,
+            rel_zoom,
+            1.0,
+            None,
+            depth,
+            &mut symbol_rects,
+        )
+    });
+    if let Some(layer) = &layer {
+        markers.extend(layer.markers.iter().cloned());
+    }
     commits::paint_overlay(buf, &markers, ctx.selected_id, depth);
     labels::paint_labels(
         buf,
@@ -225,22 +247,21 @@ pub(crate) fn paint(
         depth,
         &mut reserved,
     );
-    commits::paint_labels(
-        buf,
-        ctx.layout,
-        ctx.camera,
-        ctx.viewport,
-        &lod,
-        rel_zoom,
-        ctx.selected_id,
-        ctx.head_id,
-        ctx.generation,
-        ctx.repo_path,
-        subjects,
-        depth,
-        &mut reserved,
-        &symbol_rects,
-    );
+    if let Some(layer) = &layer {
+        commits::paint_labels(
+            buf,
+            ctx.layout,
+            layer,
+            ctx.selected_id,
+            ctx.head_id,
+            ctx.generation,
+            ctx.repo_path,
+            subjects,
+            depth,
+            &mut reserved,
+            &symbol_rects,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -298,6 +319,8 @@ mod tests {
             repo_path: "",
             selected_id: Some(head),
             head_id: Some(head),
+            normal_spatial: None,
+            normal_indices: &[],
         };
         paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
     }
