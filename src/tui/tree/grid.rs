@@ -16,6 +16,20 @@ use super::lod::Lod;
 pub const CELL_W: f32 = 8.8;
 pub const CELL_H: f32 = 17.6;
 
+pub(crate) fn fill_background(buf: &mut Buffer, depth: ColorDepth) {
+    let background_color = ratatui_color(config::theme().background, depth);
+    let style = Style::default().bg(background_color);
+    let area = buf.area;
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_symbol(" ");
+                cell.set_style(style);
+            }
+        }
+    }
+}
+
 const PRIO_CANOPY: u8 = 1;
 const PRIO_GROUND: u8 = 2;
 const PRIO_ROOT: u8 = 3;
@@ -127,7 +141,7 @@ pub enum GlyphRole {
     Ground,
 }
 
-fn tone_color(role: GlyphRole, tone: f32, alpha: f32, tint: [i16; 3]) -> Color32 {
+pub(crate) fn tone_color(role: GlyphRole, tone: f32, alpha: f32, tint: [i16; 3]) -> Color32 {
     let theme = config::theme();
     let (dark, light) = match role {
         GlyphRole::Wood => (theme.wood_dark, theme.wood_light),
@@ -1004,16 +1018,7 @@ impl GlyphGrid {
     pub fn draw_to(&self, buf: &mut Buffer, reveal: f32, alpha: f32, depth: ColorDepth) {
         let background = config::theme().background;
         let background_color = ratatui_color(background, depth);
-        let background_style = Style::default().bg(background_color);
         let area = buf.area;
-        for y in area.top()..area.bottom() {
-            for x in area.left()..area.right() {
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.set_symbol(" ");
-                    cell.set_style(background_style);
-                }
-            }
-        }
         let reveal = reveal.clamp(0.0, 1.0);
         let alpha = alpha.clamp(0.0, 1.0);
         if alpha <= 0.001 || reveal <= 0.001 {
@@ -1112,6 +1117,7 @@ mod tests {
             &lod,
         );
         let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, width, height));
+        fill_background(&mut buffer, ColorDepth::Rgb);
         grid.draw_to(&mut buffer, 1.0, 1.0, ColorDepth::Rgb);
         buffer
     }

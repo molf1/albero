@@ -14,7 +14,7 @@ use ratatui::buffer::Buffer;
 
 use super::camera::{self, CanvasState};
 use super::color_depth::ColorDepth;
-use super::tree::{self, GlyphGrid};
+use super::tree::{self, GlyphGrid, SubjectStore};
 use crate::Zoom;
 use crate::config;
 use crate::geom2d::Rect;
@@ -47,6 +47,7 @@ pub(crate) struct App {
     layout: Option<Arc<TreeLayout>>,
     min_neighbor: Option<f32>,
     grid: GlyphGrid,
+    subjects: SubjectStore,
     zoom: Option<Zoom>,
     focus: Option<String>,
     focus_warning: Option<String>,
@@ -78,6 +79,7 @@ impl App {
             layout: None,
             min_neighbor: None,
             grid: GlyphGrid::default(),
+            subjects: SubjectStore::default(),
             zoom,
             focus,
             focus_warning: None,
@@ -272,16 +274,30 @@ impl App {
         let Some(layout) = self.layout.clone() else {
             return;
         };
+        let camera = self.camera.camera;
         let initial_zoom = self.camera.initial_zoom();
-        tree::paint(
-            buf,
-            &layout,
-            &self.camera.camera,
+        let generation = self.state.generation();
+        let repo_path = self
+            .state
+            .repository()
+            .map(|repo| repo.input_path.clone())
+            .unwrap_or_default();
+        let selected_id = self.state.selected_commit_id().map(ToOwned::to_owned);
+        let head_id = self.state.repository().and_then(|repo| match &repo.head {
+            Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit.clone()),
+            Head::Unborn { .. } => None,
+        });
+        let ctx = tree::TreePaint {
+            layout: &layout,
+            camera: &camera,
             initial_zoom,
             viewport,
-            &mut self.grid,
-            depth,
-        );
+            generation,
+            repo_path: repo_path.as_str(),
+            selected_id: selected_id.as_deref(),
+            head_id: head_id.as_deref(),
+        };
+        tree::paint(buf, &mut self.grid, &mut self.subjects, &ctx, depth);
     }
 }
 

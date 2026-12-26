@@ -1,46 +1,304 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
+mod commits;
+mod effects;
 mod grid;
-// remove in T4
-#[allow(dead_code)]
+mod labels;
 mod lod;
 
+pub(crate) use commits::SubjectStore;
 pub(crate) use grid::{CELL_H, CELL_W, GlyphGrid};
 
 use albero_core::geom::GP;
 use albero_core::tree_layout::TreeLayout;
 use ratatui::buffer::Buffer;
+use ratatui::style::Style;
 
 use super::camera::CanvasCamera;
-use super::color_depth::ColorDepth;
-use crate::geom2d::Rect;
-use lod::{Lod, static_layer_alpha};
+use super::color_depth::{ColorDepth, ratatui_color};
+use super::text;
+use crate::color::Color32;
+use crate::config;
+use crate::geom2d::{Pos2, Rect};
+use lod::{Lod, silhouette_alpha, static_layer_alpha};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CellRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl CellRect {
+    pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(self) -> i32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+
+    pub fn expanded(self, dx: i32, dy: i32) -> Self {
+        Self {
+            x: self.x - dx,
+            y: self.y - dy,
+            w: self.w + dx * 2,
+            h: self.h + dy * 2,
+        }
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    pub fn from_buffer(buf: &Buffer) -> Self {
+        let area = buf.area;
+        Self {
+            x: i32::from(area.left()),
+            y: i32::from(area.top()),
+            w: i32::from(area.width),
+            h: i32::from(area.height),
+        }
+    }
+}
+
+pub(crate) struct TreePaint<'a> {
+    pub layout: &'a TreeLayout,
+    pub camera: &'a CanvasCamera,
+    pub initial_zoom: f32,
+    pub viewport: Rect,
+    pub generation: u64,
+    pub repo_path: &'a str,
+    pub selected_id: Option<&'a str>,
+    pub head_id: Option<&'a str>,
+}
+
+pub(super) fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    config::mix(a, b, t)
+}
+
+pub(super) fn tint_color(color: Color32, branch: u32) -> Color32 {
+    let tint = grid::branch_tint(branch as usize);
+    Color32::from_rgb(
+        (color.r() as i16 + tint[0]).clamp(0, 255) as u8,
+        (color.g() as i16 + tint[1]).clamp(0, 255) as u8,
+        (color.b() as i16 + tint[2]).clamp(0, 255) as u8,
+    )
+}
+
+pub(super) fn age_color(age: f32, fresh: f32) -> Color32 {
+    let theme = config::theme();
+    let base = mix_color(
+        theme.wood_dark,
+        theme.wood_light,
+        (1.0 - age.clamp(0.0, 1.0)).powf(0.85),
+    );
+    mix_color(base, theme.accent, (fresh * 0.88).clamp(0.0, 1.0))
+}
+
+pub(super) fn blend_background(color: Color32, alpha: f32) -> Color32 {
+    config::mix(config::theme().background, color, alpha.clamp(0.0, 1.0))
+}
+
+pub(super) fn background_style(depth: ColorDepth) -> Style {
+    Style::default().bg(ratatui_color(config::theme().background, depth))
+}
+
+pub(super) fn colored_style(color: Color32, depth: ColorDepth) -> Style {
+    Style::default()
+        .bg(ratatui_color(config::theme().background, depth))
+        .fg(ratatui_color(color, depth))
+}
+
+pub(super) fn put_colored(
+    buf: &mut Buffer,
+    x: i32,
+    y: i32,
+    ch: char,
+    color: Color32,
+    depth: ColorDepth,
+) {
+    text::put_char(buf, x, y, ch, colored_style(color, depth));
+}
+
+pub(super) fn screen_to_cell(buf: &Buffer, viewport: Rect, point: Pos2) -> (i32, i32) {
+    let area = buf.area;
+    let col = ((point.x - viewport.left()) / CELL_W - 0.5).round() as i32;
+    let row = ((point.y - viewport.top()) / CELL_H - 0.5).round() as i32;
+    (i32::from(area.left()) + col, i32::from(area.top()) + row)
+}
+
+pub(super) fn line_char(dx: f32, dy: f32) -> char {
+    let ax = (dx / CELL_W).abs();
+    let ay = (dy / CELL_H).abs();
+    if ax < 1e-4 && ay < 1e-4 {
+        return '.';
+    }
+    let ratio = ax / (ay + 1e-4);
+    if ratio > 1.8 {
+        '-'
+    } else if ratio > 0.55 {
+        if dx * dy > 0.0 { '\\' } else { '/' }
+    } else {
+        '|'
+    }
+}
 
 pub(crate) fn paint(
     buf: &mut Buffer,
-    layout: &TreeLayout,
-    camera: &CanvasCamera,
-    initial_zoom: f32,
-    viewport: Rect,
     grid: &mut GlyphGrid,
+    subjects: &mut SubjectStore,
+    ctx: &TreePaint<'_>,
     depth: ColorDepth,
 ) {
-    let Some(scene) = layout.bonsai.as_ref() else {
+    let Some(scene) = ctx.layout.bonsai.as_ref() else {
         return;
     };
+    grid::fill_background(buf, depth);
     let (min_x, min_y, max_x, max_y) = scene.bounds;
     let bw = (max_x - min_x).max(1.0);
     let bh = (max_y - min_y).max(1.0);
-    let fit = ((viewport.width() - 112.0).max(40.0) / bw)
-        .min((viewport.height() - 112.0).max(40.0) / bh)
+    let fit = ((ctx.viewport.width() - 112.0).max(40.0) / bw)
+        .min((ctx.viewport.height() - 112.0).max(40.0) / bh)
         .max(1e-4);
-    let zoom_rel = (camera.zoom / fit).clamp(0.15, 12.0);
+    let zoom_rel = (ctx.camera.zoom / fit).clamp(0.15, 12.0);
     let lod = Lod::from_zoom(zoom_rel, 1.0);
-    let rel_zoom = camera.zoom / initial_zoom.max(1e-6);
+    let rel_zoom = ctx.camera.zoom / ctx.initial_zoom.max(1e-6);
     let static_alpha = static_layer_alpha(rel_zoom);
-    let cam_c = GP::new(camera.center.x, camera.center.y);
-    grid.build(scene, cam_c, camera.zoom, viewport, 0.0, &lod);
-    // T9 adds animation; render the static first frame for now.
-    grid.draw_to(buf, 1.0, static_alpha, depth);
+    let silhouette = silhouette_alpha(rel_zoom);
+    let cam_c = GP::new(ctx.camera.center.x, ctx.camera.center.y);
+
+    if silhouette > 0.001 {
+        effects::paint_silhouette(buf, scene, ctx.camera, ctx.viewport, silhouette, depth);
+    }
+    if static_alpha > 0.001 {
+        grid.build(scene, cam_c, ctx.camera.zoom, ctx.viewport, 0.0, &lod);
+        grid.draw_to(buf, 1.0, static_alpha, depth);
+        effects::paint_leaves_and_merges(
+            buf,
+            scene,
+            ctx.camera,
+            ctx.viewport,
+            &lod,
+            static_alpha,
+            depth,
+        );
+    }
+
+    let mut reserved = Vec::new();
+    let mut symbol_rects = Vec::new();
+    let markers = commits::paint_markers(
+        buf,
+        ctx.layout,
+        scene,
+        ctx.camera,
+        ctx.viewport,
+        &lod,
+        rel_zoom,
+        ctx.selected_id,
+        ctx.head_id,
+        depth,
+        &mut reserved,
+        &mut symbol_rects,
+    );
+    commits::paint_overlay(buf, &markers, ctx.selected_id, depth);
+    labels::paint_labels(
+        buf,
+        ctx.layout,
+        ctx.camera,
+        ctx.viewport,
+        lod.close_t,
+        ctx.selected_id,
+        depth,
+        &mut reserved,
+    );
+    commits::paint_labels(
+        buf,
+        ctx.layout,
+        ctx.camera,
+        ctx.viewport,
+        &lod,
+        rel_zoom,
+        ctx.selected_id,
+        ctx.head_id,
+        ctx.generation,
+        ctx.repo_path,
+        subjects,
+        depth,
+        &mut reserved,
+        &symbol_rects,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use albero_core::git::{CompactCommit, FullHistory};
+    use albero_core::scale::tree_maturity;
+
+    use super::*;
+    use crate::geom2d::Vec2;
+    use crate::tui::camera::{initial_camera, min_neighbor_distance};
+
+    fn tiny_layout() -> TreeLayout {
+        let id = gix::ObjectId::from_hex(b"0000000000000000000000000000000000000001").unwrap();
+        let history = FullHistory {
+            commits: vec![CompactCommit {
+                id,
+                time: 1,
+                author: 0,
+                first_parent: 0,
+                parent_count: 0,
+            }],
+            parents: Vec::new(),
+            authors: vec!["A <a@e>".to_owned()],
+            refs: vec![("main".to_owned(), 0)],
+        };
+        TreeLayout::build_from_history(
+            &history,
+            &id.to_string(),
+            &[("main".to_owned(), id.to_string())],
+        )
+    }
+
+    #[test]
+    fn tiny_area_does_not_panic() {
+        let layout = tiny_layout();
+        let width = 1u16;
+        let height = 1u16;
+        let viewport = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(f32::from(width) * CELL_W, f32::from(height) * CELL_H),
+        );
+        let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
+        let camera = initial_camera(&layout.bounds, viewport, None, tree_maturity(1));
+        let _ = min_neighbor_distance(&points);
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, width, height));
+        let mut grid = GlyphGrid::default();
+        let mut subjects = SubjectStore::default();
+        let head = layout.nodes[0].commit_id.as_str();
+        let ctx = TreePaint {
+            layout: &layout,
+            camera: &camera,
+            initial_zoom: camera.zoom,
+            viewport,
+            generation: 1,
+            repo_path: "",
+            selected_id: Some(head),
+            head_id: Some(head),
+        };
+        paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
+    }
 }

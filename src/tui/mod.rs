@@ -6,6 +6,7 @@ mod app;
 #[allow(dead_code)]
 mod camera;
 mod color_depth;
+mod text;
 mod tree;
 
 use std::convert::Infallible;

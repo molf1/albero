@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
-use std::ops::{Mul, MulAssign, Sub};
+use std::ops::{Add, Div, Mul, MulAssign, Neg, Sub};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pos2 {
@@ -36,6 +36,22 @@ impl Sub for Pos2 {
     }
 }
 
+impl Add<Vec2> for Pos2 {
+    type Output = Pos2;
+
+    fn add(self, rhs: Vec2) -> Self::Output {
+        Pos2::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl Sub<Vec2> for Pos2 {
+    type Output = Pos2;
+
+    fn sub(self, rhs: Vec2) -> Self::Output {
+        Pos2::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vec2 {
     pub x: f32,
@@ -63,11 +79,43 @@ impl Vec2 {
     }
 }
 
+impl Add for Vec2 {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl Sub for Vec2 {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
 impl Mul<f32> for Vec2 {
     type Output = Self;
 
     fn mul(self, rhs: f32) -> Self::Output {
         Self::new(self.x * rhs, self.y * rhs)
+    }
+}
+
+impl Div<f32> for Vec2 {
+    type Output = Self;
+
+    fn div(self, rhs: f32) -> Self::Output {
+        Self::new(self.x / rhs, self.y / rhs)
+    }
+}
+
+impl Neg for Vec2 {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self::new(-self.x, -self.y)
     }
 }
 
@@ -120,5 +168,19 @@ impl Rect {
 
     pub fn height(self) -> f32 {
         self.max.y - self.min.y
+    }
+
+    pub fn expanded(self, margin: f32) -> Self {
+        Self {
+            min: Pos2::new(self.min.x - margin, self.min.y - margin),
+            max: Pos2::new(self.max.x + margin, self.max.y + margin),
+        }
+    }
+
+    pub fn contains(self, point: Pos2) -> bool {
+        point.x >= self.min.x
+            && point.x <= self.max.x
+            && point.y >= self.min.y
+            && point.y <= self.max.y
     }
 }
