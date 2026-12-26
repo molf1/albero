@@ -230,6 +230,36 @@ fn split_word(
     }
 }
 
+pub(crate) fn slice_columns(text: &str, start: i32, max_width: i32) -> String {
+    if max_width <= 0 {
+        return String::new();
+    }
+    let mut col = 0;
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let width = char_width(ch) as i32;
+        if width == 0 {
+            continue;
+        }
+        if col + width <= start {
+            col += width;
+            continue;
+        }
+        if col < start {
+            col += width;
+            continue;
+        }
+        if used + width > max_width {
+            break;
+        }
+        out.push(ch);
+        used += width;
+        col += width;
+    }
+    out
+}
+
 pub(crate) fn first_line(text: &str) -> &str {
     text.lines()
         .next()
@@ -383,6 +413,15 @@ mod tests {
         assert_eq!(buf[(0, 1)].symbol(), " ");
         assert_eq!(truncate_width(text, 6), "功能…");
         assert_eq!(display_width(&truncate_width(text, 6)), 5);
+    }
+
+    #[test]
+    fn slices_columns_without_breaking_wide_characters() {
+        assert_eq!(slice_columns("abcdef", 0, 3), "abc");
+        assert_eq!(slice_columns("abcdef", 2, 3), "cde");
+        assert_eq!(slice_columns("功能🚀ok", 2, 4), "能🚀");
+        assert_eq!(slice_columns("abc", 10, 3), "");
+        assert_eq!(slice_columns("abc", 0, 0), "");
     }
 
     #[test]

@@ -22,8 +22,13 @@ pub(crate) enum Action {
     ZoomIn,
     ZoomOut,
     ResetView,
+    Home,
+    End,
+    PageUp,
+    PageDown,
     NextCommit,
     PrevCommit,
+    SelectParent(usize),
     Deselect,
     ToggleTreeOnly,
     Inspector,
@@ -51,7 +56,12 @@ pub(crate) fn key_action(key: KeyEvent) -> Option<Action> {
         KeyCode::Down | KeyCode::Char('j') => Some(Action::Pan(Direction::Down)),
         KeyCode::Char('+') => Some(Action::ZoomIn),
         KeyCode::Char('-') => Some(Action::ZoomOut),
-        KeyCode::Home | KeyCode::Char('r' | 'R') => Some(Action::ResetView),
+        KeyCode::Home => Some(Action::Home),
+        KeyCode::End => Some(Action::End),
+        KeyCode::PageUp => Some(Action::PageUp),
+        KeyCode::PageDown => Some(Action::PageDown),
+        KeyCode::Char('r' | 'R') => Some(Action::ResetView),
+        KeyCode::Char(c @ '1'..='9') => Some(Action::SelectParent(c as usize - '1' as usize)),
         KeyCode::Char('n' | 'N') => Some(Action::NextCommit),
         KeyCode::Char('p' | 'P') => Some(Action::PrevCommit),
         KeyCode::Esc => Some(Action::Deselect),
@@ -151,7 +161,14 @@ mod tests {
         );
         assert_eq!(key_action(key(KeyCode::Char('R'))), Some(Action::ResetView));
         assert_eq!(key_action(key(KeyCode::Char('r'))), Some(Action::ResetView));
-        assert_eq!(key_action(key(KeyCode::Home)), Some(Action::ResetView));
+        assert_eq!(key_action(key(KeyCode::Home)), Some(Action::Home));
+        assert_eq!(key_action(key(KeyCode::End)), Some(Action::End));
+        assert_eq!(key_action(key(KeyCode::PageUp)), Some(Action::PageUp));
+        assert_eq!(key_action(key(KeyCode::PageDown)), Some(Action::PageDown));
+        assert_eq!(
+            key_action(key(KeyCode::Char('2'))),
+            Some(Action::SelectParent(1))
+        );
         assert_eq!(
             key_action(key(KeyCode::Left)),
             Some(Action::Pan(Direction::Left))

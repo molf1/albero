@@ -4,8 +4,10 @@
 mod app;
 mod camera;
 mod color_depth;
+mod diff;
 mod hud;
 mod input;
+mod inspector;
 mod text;
 mod tree;
 
@@ -173,6 +175,9 @@ fn run_loop(
         if app.poll() {
             dirty = true;
         }
+        if app.sync_requests() {
+            dirty = true;
+        }
         let revision = config::revision();
         let warning = config::warning();
         if revision != config_revision || warning != config_warning {
@@ -218,6 +223,9 @@ fn run_loop(
         if outcome.changed {
             dirty = true;
         }
+        if app.sync_requests() {
+            dirty = true;
+        }
         if dirty && processor.focused && Instant::now() >= last_draw + frame_interval {
             terminal.draw(|frame| {
                 app.prepare_view(viewport_for(frame.area()));
@@ -241,8 +249,13 @@ fn draw(frame: &mut Frame, app: &mut App, depth: ColorDepth) {
     let buf = frame.buffer_mut();
     let cell_area = CellRect::from_buffer(buf);
     let layout = hud::layout(cell_area, &hud_input);
-    app.paint_tree(buf, viewport, depth, &layout.reserved);
+    let mut reserved = layout.reserved.clone();
+    if let Some(panel) = app.inspector_reserved(cell_area, viewport) {
+        reserved.push(panel);
+    }
+    app.paint_tree(buf, viewport, depth, &reserved);
     hud::draw(buf, &layout, depth);
+    app.paint_inspector(buf, cell_area, viewport, depth);
 }
 
 fn viewport_for(area: ratatui::layout::Rect) -> Rect {
