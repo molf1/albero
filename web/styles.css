@@ -1,13 +1,11 @@
 :root {
   --bg: #000000;
-  --ice: #eef6ff;
-  --ice-soft: #b9cde2;
-  --ice-muted: #687c90;
-  --ice-dim: #354351;
-  --ice-line: rgba(218, 236, 255, 0.22);
-  --ice-line-strong: rgba(238, 246, 255, 0.56);
-  --amber: #eab067;
-  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --fg: #dce8f5;
+  --muted: #8497ab;
+  --dim: #3a4a5a;
+  --line: rgba(210, 230, 250, 0.22);
+  --amber: #c9975a;
+  --mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
 }
 
 *,
@@ -28,8 +26,8 @@ body {
   height: 100dvh;
   overflow: hidden;
   background: var(--bg);
-  color: var(--ice);
-  font-family: var(--font-mono);
+  color: var(--fg);
+  font-family: var(--mono);
   font-variant-ligatures: none;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -45,44 +43,38 @@ body {
   z-index: 0;
 }
 
-/* Top-right handle */
 .top-bar {
   position: fixed;
-  top: 22px;
-  right: 26px;
+  top: 18px;
+  right: 20px;
   z-index: 10;
+  display: flex;
+  gap: 14px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
 }
 
-.handle {
-  display: inline-block;
-  font-size: 12px;
-  letter-spacing: 0.16em;
-  color: var(--ice-muted);
+.top-bar a,
+.footer a {
+  color: var(--muted);
   text-decoration: none;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 2px;
-  transition: color 120ms steps(2), border-color 120ms steps(2), background-color 120ms steps(2);
-  animation: tuiFade 420ms steps(6) both;
 }
 
-.handle:hover {
-  color: var(--ice);
-  border-color: var(--ice-line);
-  background: rgba(238, 246, 255, 0.04);
+.top-bar a:hover,
+.footer a:hover {
+  color: var(--fg);
 }
 
-/* Main two-zone composition */
 .stage {
   position: relative;
   z-index: 5;
   width: 100%;
   height: 100dvh;
-  padding: 48px clamp(24px, 6vw, 96px) 76px;
+  padding: 44px clamp(20px, 5vw, 72px) 72px;
   display: grid;
-  grid-template-columns: minmax(260px, 1.05fr) minmax(300px, 1fr);
+  grid-template-columns: minmax(220px, 1fr) minmax(320px, 560px);
   align-items: center;
-  gap: clamp(20px, 4vw, 64px);
+  gap: clamp(20px, 4vw, 56px);
 }
 
 .tree-spacer {
@@ -90,369 +82,223 @@ body {
   pointer-events: none;
 }
 
-.hero {
-  width: min(468px, 100%);
-  max-width: 468px;
-  justify-self: start;
+.terminal {
+  width: 100%;
+  max-height: calc(100dvh - 116px);
+  overflow: auto;
+  padding: 18px 18px 14px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.78);
+  scrollbar-width: thin;
+}
+
+.logo {
+  margin: 0 0 18px;
+  font-family: var(--mono);
+  font-size: clamp(5.5px, 1vw, 9px);
+  line-height: 1.05;
+  color: var(--fg);
+  white-space: pre;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.logo::-webkit-scrollbar,
+.code::-webkit-scrollbar {
+  display: none;
 }
 
 .title {
   margin: 0;
-  font-family: var(--font-mono);
+  font-family: var(--mono);
   font-weight: 400;
-  font-size: clamp(38px, 5.2vw, 62px);
-  line-height: 1.05;
+  font-size: clamp(26px, 3.6vw, 40px);
+  line-height: 1.1;
   letter-spacing: -0.02em;
-  color: var(--ice);
 }
 
-.tui-cursor {
+.cursor {
   display: inline-block;
-  margin-left: 3px;
+  margin-left: 2px;
   color: var(--amber);
-  font-weight: 300;
-  animation: cursorBlink 1.05s steps(2, start) infinite;
+  animation: blink 1.1s steps(2, start) infinite;
 }
 
 .subtitle {
-  margin: 14px 0 0;
-  font-family: var(--font-mono);
-  font-size: clamp(12.5px, 1.25vw, 14.5px);
-  line-height: 1.55;
-  color: var(--ice-soft);
-  letter-spacing: 0;
-  min-height: 1.55em;
+  margin: 8px 0 0;
+  min-height: 1.5em;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
 }
 
-.action-slot {
-  margin-top: 28px;
-  min-height: 172px;
-  animation: tuiReveal 360ms steps(6) 360ms both;
-}
-
-/* TUI Buttons */
-.cta-row {
+.actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  transition: opacity 150ms steps(4), transform 150ms steps(4);
+  margin-top: 18px;
 }
 
-.cta-row.is-leaving {
-  opacity: 0;
-  transform: translateY(-3px);
-}
-
-.tui-btn {
-  appearance: none;
+.btn {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 2px;
-  border: 1px solid var(--ice-line);
-  background: rgba(0, 0, 0, 0.85);
-  color: var(--ice-soft);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  letter-spacing: 0.02em;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
   text-decoration: none;
   cursor: pointer;
-  transition:
-    color 100ms steps(2),
-    background-color 100ms steps(2),
-    border-color 100ms steps(2);
 }
 
-.tui-bracket {
-  color: var(--ice-dim);
-  transition: color 100ms steps(2);
+.btn:hover {
+  color: var(--fg);
+  border-color: var(--fg);
 }
 
-.tui-arrow {
-  font-size: 11.5px;
-  color: var(--ice-muted);
-  transition: color 100ms steps(2), transform 120ms steps(2);
-}
-
-.tui-glyph {
-  font-size: 11px;
+.btn-primary {
   color: var(--amber);
-  transition: color 100ms steps(2);
 }
 
-.tui-btn:hover {
-  color: var(--ice);
-  border-color: var(--ice-line-strong);
-  background: rgba(238, 246, 255, 0.07);
+.btn-primary:hover {
+  color: var(--bg);
+  background: var(--amber);
+  border-color: var(--amber);
 }
 
-.tui-btn:hover .tui-bracket,
-.tui-btn:hover .tui-arrow {
-  color: var(--ice);
-}
-
-.tui-btn:hover .tui-arrow {
-  transform: translate(1px, -1px);
-}
-
-.tui-btn-primary {
-  border-color: rgba(238, 246, 255, 0.34);
-  color: var(--ice);
-}
-
-.tui-btn-primary:hover {
-  background: var(--ice);
-  border-color: var(--ice);
-  color: #000000;
-}
-
-.tui-btn-primary:hover .tui-bracket,
-.tui-btn-primary:hover .tui-glyph {
-  color: #000000;
-}
-
-.tui-btn:focus-visible,
-.tui-copy:focus-visible,
-.tui-back:focus-visible,
-.handle:focus-visible {
+.btn:focus-visible,
+.copy:focus-visible,
+.back:focus-visible,
+.top-bar a:focus-visible,
+.footer a:focus-visible {
   outline: 1px dashed var(--amber);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 
-/* TUI Install Panel */
 .install-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  width: min(458px, 100%);
-  animation: tuiBoxIn 200ms steps(5) both;
+  gap: 10px;
+  margin-top: 16px;
 }
 
-.install-panel.is-leaving {
-  opacity: 0;
-  transform: translateY(3px);
-  transition: opacity 130ms steps(4), transform 130ms steps(4);
+.box {
+  border: 1px solid var(--line);
+  padding: 10px;
 }
 
-.tui-box {
-  position: relative;
-  border: 1px solid var(--ice-line);
-  border-radius: 2px;
-  background: rgba(3, 6, 10, 0.88);
-  padding: 13px 12px 10px;
-  transition: border-color 120ms steps(2);
-}
-
-.tui-box:hover {
-  border-color: var(--ice-line-strong);
-}
-
-.tui-box-head {
-  position: absolute;
-  top: -9px;
-  left: 10px;
-  right: 10px;
+.box-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  pointer-events: none;
-}
-
-.tui-box-title {
-  background: var(--bg);
-  padding: 0 6px;
+  margin-bottom: 6px;
   font-size: 11px;
-  letter-spacing: 0.06em;
-  color: var(--ice-muted);
+  color: var(--muted);
 }
 
-.tui-copy {
-  pointer-events: auto;
+.copy,
+.back {
   appearance: none;
-  border: none;
-  background: var(--bg);
-  padding: 0 6px;
-  font-family: var(--font-mono);
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: var(--mono);
   font-size: 11px;
-  color: var(--ice-soft);
+  color: var(--muted);
   cursor: pointer;
-  transition: color 100ms steps(2);
 }
 
-.tui-copy:hover {
-  color: var(--ice);
+.copy:hover,
+.back:hover {
+  color: var(--fg);
 }
 
-.tui-copy.is-copied {
+.copy.copied {
   color: var(--amber);
 }
 
-.tui-code {
+.code {
   margin: 0;
-  font-family: var(--font-mono);
+  font-family: var(--mono);
   font-size: 12px;
   line-height: 1.45;
-  color: var(--ice);
+  color: var(--fg);
+  white-space: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
-  white-space: nowrap;
 }
 
-.tui-code::-webkit-scrollbar {
-  display: none;
-}
-
-.tui-prompt {
-  color: var(--ice-muted);
+.prompt {
+  color: var(--dim);
   user-select: none;
 }
 
-.tui-back {
-  align-self: flex-start;
-  appearance: none;
-  border: none;
-  background: transparent;
-  padding: 2px 0;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ice-muted);
-  cursor: pointer;
-  transition: color 100ms steps(2);
-}
-
-.tui-back:hover {
-  color: var(--ice);
-}
-
-/* Quote footer */
-.quote-footer {
+.footer {
   position: fixed;
-  left: 24px;
-  right: 24px;
-  bottom: 20px;
+  left: 20px;
+  right: 20px;
+  bottom: 14px;
   z-index: 8;
   text-align: center;
-  pointer-events: none;
-  animation: tuiFade 520ms steps(6) 480ms both;
-}
-
-.quote-text {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ice-soft);
-  opacity: 0.78;
-}
-
-.quote-cite {
-  margin: 4px 0 0;
-  font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--ice-muted);
-  opacity: 0.74;
+  color: var(--muted);
+  pointer-events: none;
 }
 
-.license-line {
-  margin: 4px 0 0;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--ice-dim);
-  opacity: 0.9;
+.footer p {
+  margin: 0;
 }
 
-.license-line a {
+.footer p + p {
+  margin-top: 3px;
+  color: var(--dim);
+}
+
+.footer a {
+  pointer-events: auto;
   color: inherit;
-  text-decoration: none;
 }
 
-.license-line a:hover {
-  color: var(--ice-soft);
-  text-decoration: underline;
-}
-
-@keyframes cursorBlink {
+@keyframes blink {
   0%, 49% { opacity: 1; }
   50%, 100% { opacity: 0; }
 }
 
-@keyframes tuiFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes tuiReveal {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes tuiBoxIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* Narrow / mobile screens */
 @media (max-width: 860px) {
   .top-bar {
-    top: 16px;
-    right: 18px;
+    top: 12px;
+    right: 14px;
+    gap: 10px;
+    font-size: 10px;
   }
 
   .stage {
     grid-template-columns: 1fr;
     grid-template-rows: 1fr auto;
     align-items: end;
-    padding: 52px 20px 84px;
-    gap: 14px;
+    padding: 48px 14px 68px;
+    gap: 10px;
   }
 
-  .hero {
+  .terminal {
     justify-self: center;
-    text-align: center;
-    width: 100%;
-    max-width: 420px;
-    padding: 14px 14px 10px;
-    background: radial-gradient(circle at center, rgba(0, 0, 0, 0.88) 48%, rgba(0, 0, 0, 0.52) 100%);
-  }
-
-  .cta-row {
-    justify-content: center;
-  }
-
-  .install-panel {
+    max-width: 520px;
+    max-height: 58dvh;
     margin: 0 auto;
-    text-align: left;
+    padding: 12px;
+    background: rgba(0, 0, 0, 0.9);
   }
 
-  .action-slot {
-    margin-top: 22px;
-    min-height: 168px;
+  .logo {
+    margin-bottom: 12px;
+    font-size: 5.5px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-  .tui-cursor {
+  .cursor {
     animation: none;
     opacity: 1;
   }
