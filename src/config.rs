@@ -2,8 +2,8 @@
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use crate::color::Color32;
 use notify::Watcher;
@@ -12,7 +12,6 @@ use serde::Deserialize;
 static CONFIG_PTR: AtomicPtr<Config> = AtomicPtr::new(std::ptr::null_mut());
 static REVISION: AtomicU64 = AtomicU64::new(0);
 static WARNING: Mutex<Option<&'static str>> = Mutex::new(None);
-static RELOAD_WAKER: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 static WATCHER: Mutex<Option<notify::RecommendedWatcher>> = Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,11 +183,6 @@ fn classic_theme() -> Theme {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn theme_by_name(name: &str) -> Option<Theme> {
-    preset(name)
-}
-
 fn preset(name: &str) -> Option<Theme> {
     let theme = match name {
         "default" => default_theme(),
@@ -309,14 +303,6 @@ impl Theme {
 
     pub fn selection_bg(&self) -> Color32 {
         mix(self.surface, self.accent, 0.16)
-    }
-
-    pub fn hover_bg(&self) -> Color32 {
-        mix(self.surface, self.text, 0.06)
-    }
-
-    pub fn active_bg(&self) -> Color32 {
-        mix(self.surface, self.text, 0.10)
     }
 
     pub fn ground_dark(&self) -> Color32 {
@@ -828,17 +814,6 @@ fn set_warning(warning: Option<String>) {
     *WARNING.lock().unwrap_or_else(|err| err.into_inner()) = leaked;
 }
 
-pub(crate) fn set_reload_waker(waker: impl Fn() + Send + Sync + 'static) {
-    *RELOAD_WAKER.lock().unwrap_or_else(|err| err.into_inner()) = Some(Arc::new(waker));
-}
-
-fn notify_reload() {
-    let waker = RELOAD_WAKER.lock().ok().and_then(|guard| guard.clone());
-    if let Some(waker) = waker {
-        waker();
-    }
-}
-
 fn read_config_stable(path: &Path) -> std::io::Result<String> {
     let mut text = std::fs::read_to_string(path)?;
     for _ in 0..8 {
@@ -858,7 +833,6 @@ fn reload_config_file(path: &Path) {
             Ok(config) => {
                 set_warning(None);
                 store_config(config);
-                notify_reload();
                 return;
             }
             Err(err) => Some(format!("config {}: {err}", path.display())),
@@ -866,7 +840,6 @@ fn reload_config_file(path: &Path) {
         Err(err) => Some(format!("config {}: {err}", path.display())),
     };
     set_warning(warning);
-    notify_reload();
 }
 
 fn start_watcher(path: &Path) {

@@ -1,99 +1,74 @@
 # Terminal manual check
 
-Automated tests cover the backend chooser, terminal reply parser, fallback
-logic, and the headless CPU rasterizer. This checklist is for a real terminal
-where Kitty graphics or Sixel can be inspected by eye.
+Automated tests cover loading, rendering, input mapping, inspector/diff,
+minimap, animations, and `--dump`. This checklist is for real terminals where
+colors, sizing, resize, and terminal restoration should be checked by eye.
 
-## Build and prepare (Windows)
+## Build and smoke check
 
-```powershell
-cd F:\albero
+```sh
 cargo build --release
-$exe = "F:\albero\target\release\albero.exe"
-
-# Run inside any Git repository, for example:
-cd E:\TEMP\opencode\albero-demo-repo
+./target/release/albero --dump 120x40
+./target/release/albero --dump 120x40 --zoom max
+./target/release/albero --dump 120x40 --focus main
 ```
 
-Backend behavior:
+`--dump` should print the HUD with the repository name and branch, the tree,
+and the bottom zoom/F1 status line, then exit. Outside a Git repository it
+should exit non-zero with `not a git repository` and no panic. Test all themes
+with a temporary config or `--config`:
 
-```powershell
-& $exe                  # probes the terminal; Kitty if supported, otherwise native window
-& $exe --window         # force the native window
-& $exe --kitty          # force Kitty only if the terminal answers the Kitty probe
-& $exe --sixel          # the only way to enable Sixel
+```toml
+theme = "default"   # also classic, moonlit, paper, sakura
 ```
 
-Fallback and clean terminal checks:
+- `moonlit` shows stars and occasional comets.
+- `paper` shows the light palette and rising sun.
+- `sakura` shows the lake and shoreline glints.
+- `default` and `classic` show mist, leaves, insects, and sway.
 
-```powershell
-# Unsupported terminal: should open the native window, leave the prompt usable,
-# restore cursor/alt-screen, and not print escape replies or eat typed input.
-& $exe
-# After closing the window, type a command in the shell; it must appear normally.
+## Matrix
 
-# Piped stdin/stdout: no terminal query bytes on stdout, native window opens.
-"hello" | & $exe > out.txt 2> err.txt
-Get-Item out.txt, err.txt | Select-Object Name, Length   # both 0 bytes
+Check at least:
 
-# Redirected stdout only.
-& $exe > out.txt 2> err.txt
-Get-Item out.txt, err.txt | Select-Object Name, Length   # both 0 bytes
-```
+- kitty, foot or Alacritty, GNOME Terminal, Windows Terminal, conhost
+- macOS Terminal.app (if available)
+- tmux and SSH
+- `TERM=xterm` (16 colors), `TERM=xterm-256color`, and truecolor
+- 80x24, 120x40, and resizing while running
 
-CPU rasterizer PNG without a terminal (same options as window screenshots):
+## Interactive checklist
 
-```powershell
-& $exe --raster "$env:TEMP\albero-start.png"
-& $exe --raster "$env:TEMP\albero-x4.png" --zoom 4
-& $exe --raster "$env:TEMP\albero-max.png" --zoom max
-& $exe --raster "$env:TEMP\albero-focus.png" --zoom max --focus feature/01
-```
+- [ ] Launch inside a Git repository with no arguments; the tree appears and
+  the alternate screen is used.
+- [ ] HUD shows `repo:branch@short-hash`, the zoom percentage, and `[F1]`; no
+  text overlaps at 80x24.
+- [ ] Pan with arrows/`hjkl` and mouse drag; zoom with `+`/`-` and wheel.
+  `R` resets the view; `Home` resets when the canvas is focused.
+- [ ] `n`/`p` select previous/next commit. `Enter` or clicking a commit opens
+  the inspector; clicking empty canvas closes it and clears selection.
+- [ ] Keyboard-only inspector: `Enter`, arrow/j or PageDown to pick a file,
+  `Enter` to focus diff, scroll diff with arrows/PageUp/PageDown/End/`hl`,
+  `Esc` back to files, `Esc` closes. Merge commits list parents; choose with
+  `1`-`9`, clicks, or left/right in the file panel.
+- [ ] Diff shows gutter, colors, binary/oversized messages, and retry on error
+  with `R` or clicking the error row.
+- [ ] Tab cycles focus between canvas, commit/files, and diff; wheel scrolls
+  the panel under the cursor.
+- [ ] At 3x initial zoom the minimap appears in the configured corner
+  (`top-right`, `top-left`, `bottom-right`, `bottom-left`); clicking inside it
+  moves the camera. It avoids the HUD and inspector.
+- [ ] `F1`/`t` hides HUD, labels, inspector, and minimap and keeps the tree and
+  effects; press again to restore.
+- [ ] Animations use wall time, not frame count. `motion = false` freezes
+  effects; `idle_animation = "stop"` stops idle redraws after 2 s.
+- [ ] Resize the terminal; layout reflows without panic and the status line
+  stays visible.
+- [ ] Resize to a tiny window (for example 20x5); no panic.
+- [ ] Exit with `q` or `Ctrl+C`. The shell prompt returns normally, cursor and
+  alternate screen are restored, and mouse/focus reporting modes are disabled.
 
-## Interactive checklist (Kitty / Ghostty / compatible terminal)
+## Cleanup check
 
-- [ ] Launch: run `& $exe` in the repository. Graphics appear inline; the app
-      does **not** open a separate native window. If the terminal does not
-      answer the Kitty probe, the native window opens instead.
-- [ ] Zoom: mouse wheel up/down zooms around the pointer; zoom stops at the
-      limits (small trees at 4× initial, max 12× / 1200%). At ≥3× the minimap
-      appears in the corner.
-- [ ] Pan: drag empty canvas/tree; the view follows the pointer. Dragging over
-      the HUD, inspector, or minimap does not pan the canvas.
-- [ ] Click: click a commit marker or a commit label; it is highlighted and the
-      inspector opens. Click a branch/tag label; its branch commits highlight
-      and the rest dim. Double-click a commit to focus it.
-- [ ] Minimap: shows the whole tree and the amber viewport frame; click inside
-      it to move the camera; it does not cover the status bar.
-- [ ] Resize: resize the terminal window. The canvas redraws at the new size,
-      the minimap stays in its corner, and the status bar stays visible.
-- [ ] Exit: press `q` (or `Ctrl+C`). The cursor, alt screen, mouse modes and raw
-      input are restored; the shell prompt accepts typed input normally and no
-      probe reply or escape sequence leaks into the shell.
-
-## Sixel
-
-Run `& $exe --sixel` in a Sixel-capable terminal (e.g. xterm with Sixel
-enabled, WezTerm, foot, mlterm). Sixel is never selected automatically.
-Unsupported terminals must fall back to the native window with the checklist
-above.
-
-Force full-frame Sixel updates (no partial dirty rectangles):
-
-```powershell
-$env:ALBERO_SIXEL_FULL = "1"
-& $exe --sixel
-Remove-Item Env:ALBERO_SIXEL_FULL
-```
-
-Check glyph edges, larger terminal font sizes, zoom, pan, hover highlight and
-the minimap corner; the sequence must stay pixel-aligned without torn strokes.
-
-## WSL check
-
-```powershell
-wsl -e sh -lc 'command -v kitty; command -v ghostty'
-wsl -e sh -lc 'command -v kitty >/dev/null && kitty --version || echo "kitty not installed"'
-```
-
-Do not install anything just for this check; record the result in the report.
+After quitting, run `stty -a` or type a command in the same shell; input and
+echo should behave normally with no leftover escape sequences.

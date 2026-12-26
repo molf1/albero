@@ -30,8 +30,8 @@ pub(crate) fn run_cli() -> Option<i32> {
                  albero                 launch in the current Git repository\n  \
                  albero --config <path> use a config file\n  \
                  albero --dump <COLSxROWS> print one frame as plain text and exit\n  \
-                 albero --zoom <x|max>  zoom for dump\n  \
-                 albero --focus <branch> center dump on a branch\n  \
+                 albero --zoom <x|max>  initial zoom (or dump zoom)\n  \
+                 albero --focus <branch> center view (or dump) on a branch\n  \
                  albero register [--quiet] register desktop integration and uninstaller\n  \
                  albero uninstall [--quiet] remove Albero from this computer\n  \
                  albero --version       print version\n  \
@@ -39,7 +39,8 @@ pub(crate) fn run_cli() -> Option<i32> {
                  Controls:\n  \
                  arrows / hjkl          pan\n  \
                  + / -                  zoom\n  \
-                 R / Home               reset view\n  \
+                 R                      reset view / retry\n  \
+                 Home / End             panel top / bottom (Home resets canvas)\n  \
                  n / p                  previous / next commit\n  \
                  Enter                  open inspector\n  \
                  Tab                    switch panel focus\n  \
@@ -289,7 +290,61 @@ fn register_windows(exe: &Path, dir: &Path) -> Result<(), String> {
     for (name, kind, value) in entries {
         reg_add(UNINSTALL_KEY, name, kind, &value)?;
     }
+    register_shortcut(exe, dir)?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn shortcut_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|dir| {
+            PathBuf::from(dir)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Albero.lnk")
+        })
+}
+
+#[cfg(windows)]
+fn register_shortcut(exe: &Path, dir: &Path) -> Result<(), String> {
+    let Some(link) = shortcut_path() else {
+        return Ok(());
+    };
+    if let Some(parent) = link.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    let script = r#"$shell = New-Object -ComObject WScript.Shell; $s = $shell.CreateShortcut($env:ALBERO_SHORTCUT); $s.TargetPath = $env:ALBERO_SHORTCUT_EXE; $s.WorkingDirectory = $env:ALBERO_SHORTCUT_DIR; $s.IconLocation = $env:ALBERO_SHORTCUT_EXE; $s.Description = 'Albero'; $s.Save()"#;
+    let status = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("ALBERO_SHORTCUT", &link)
+        .env("ALBERO_SHORTCUT_EXE", exe)
+        .env("ALBERO_SHORTCUT_DIR", dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|err| format!("powershell: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("failed to create Albero shortcut".to_owned())
+    }
+}
+
+#[cfg(windows)]
+fn remove_shortcut() {
+    if let Some(link) = shortcut_path() {
+        let _ = fs::remove_file(link);
+    }
 }
 
 #[cfg(windows)]
@@ -340,24 +395,29 @@ fn desktop_quote(path: &Path) -> String {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn register_linux(exe: &Path) -> Result<(), String> {
-    let Some(data) = data_home() else {
-        return Ok(());
-    };
-    let apps = data.join("applications");
-    fs::create_dir_all(&apps).map_err(|err| format!("{}: {err}", apps.display()))?;
-    let entry = format!(
+fn desktop_entry(exe: &Path) -> String {
+    format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Albero\n\
          Comment=Git history, grown as a living bonsai.\n\
          Exec={}\n\
          Icon=albero\n\
-         Terminal=false\n\
+         Terminal=true\n\
          Categories=Development;\n\
          StartupNotify=false\n",
         desktop_quote(exe)
-    );
+    )
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn register_linux(exe: &Path) -> Result<(), String> {
+    let Some(data) = data_home() else {
+        return Ok(());
+    };
+    let apps = data.join("applications");
+    fs::create_dir_all(&apps).map_err(|err| format!("{}: {err}", apps.display()))?;
+    let entry = desktop_entry(exe);
     let desktop = apps.join("albero.desktop");
     fs::write(&desktop, entry).map_err(|err| format!("{}: {err}", desktop.display()))?;
     let icons = data
@@ -397,6 +457,7 @@ fn cleanup_metadata() {
 
 #[cfg(windows)]
 fn unregister_windows(dir: &Path) {
+    remove_shortcut();
     let _ = Command::new("reg")
         .args(["delete", UNINSTALL_KEY, "/f"])
         .stdout(Stdio::null())
@@ -470,6 +531,14 @@ mod tests {
             Path::new("/home/user/.cargo/bin/albero"),
             Path::new("/home/user/.cargo")
         ));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn desktop_entry_launches_in_a_terminal() {
+        let entry = desktop_entry(Path::new("/usr/bin/albero"));
+        assert!(entry.contains("Terminal=true"));
+        assert!(entry.contains("Exec=\"/usr/bin/albero\""));
     }
 
     #[test]

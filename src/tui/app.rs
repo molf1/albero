@@ -302,11 +302,10 @@ impl App {
             if let Some(target) = target {
                 match self.zoom {
                     Some(Zoom::Factor(factor)) => {
-                        self.camera
-                            .apply_screenshot_zoom(target, Some(factor), false)
+                        self.camera.apply_view_zoom(target, Some(factor), false)
                     }
-                    Some(Zoom::Max) => self.camera.apply_screenshot_zoom(target, None, true),
-                    None => self.camera.apply_screenshot_zoom(target, Some(1.0), false),
+                    Some(Zoom::Max) => self.camera.apply_view_zoom(target, None, true),
+                    None => self.camera.apply_view_zoom(target, Some(1.0), false),
                 }
             }
         }

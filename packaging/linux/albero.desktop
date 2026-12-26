@@ -4,6 +4,6 @@ Name=Albero
 Comment=Git history, grown as a living bonsai.
 Exec=/usr/bin/albero
 Icon=albero
-Terminal=false
+Terminal=true
 Categories=Development;
 StartupNotify=false

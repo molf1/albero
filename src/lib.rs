@@ -2,8 +2,6 @@
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
 mod color;
-// remove in T10
-#[allow(dead_code)]
 mod config;
 mod geom2d;
 mod install;

@@ -348,12 +348,7 @@ impl CanvasState {
         self.user_adjusted = false;
     }
 
-    pub(crate) fn apply_screenshot_zoom(
-        &mut self,
-        head: TreePoint,
-        factor: Option<f32>,
-        use_max: bool,
-    ) {
+    pub(crate) fn apply_view_zoom(&mut self, head: TreePoint, factor: Option<f32>, use_max: bool) {
         let target = if use_max {
             self.max_zoom
         } else {

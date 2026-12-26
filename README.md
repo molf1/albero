@@ -1,44 +1,34 @@
-<div align="center">
+# Albero
 
-```text
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                 MOLF1⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣰⣆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣰⣿⣿⡆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      albero                          ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢿⡿⠁⢀⣾⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ──────────────────────────────  ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣄⠀⠀⢸⡇⠀⣾⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      history   every commit, one tree⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣼⣿⣆⠀⢸⡇⢠⣿⣿⠏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      trunk     the default branch    ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢻⣿⣟⠀⢸⣷⡿⠁⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      limbs     branches and merges   ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠏⢻⣦⢸⡟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      inspect   commit → file → diff  ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢻⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      runs in   Kitty · Sixel · window⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢹⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      access    read-only · offline   ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      "grown, not drawn"              ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣦⣶⣼⣧⣶⣴⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠉⠉⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                      ⠀
-```
+Git history, grown as a living bonsai.
 
-</div>
+Albero is a read-only, offline terminal UI for Git history. The default branch is
+the trunk, branches are limbs, merges arc between parents, and every commit is a
+node you can inspect. It renders with terminal cells and colors, so it works over
+SSH, in tmux, and in any modern terminal.
 
 > **A mirror, not a linter.** Albero shows your history as it is. The shape of
 > the tree is not a score of code quality or of anyone's work. Merges, side
-> branches and messy spots are a normal part of real projects. Please don't
-> rewrite useful history just to grow a prettier tree, and don't use it to judge
+> branches and messy spots are a normal part of real projects. Please do not
+> rewrite useful history just to grow a prettier tree, and do not use it to judge
 > others.
 
----
+## What you get
 
-## ┌─ what you get
+- **Living tree** — default branch trunk, branch limbs, merge arcs, roots, and a
+  glyph canopy that sways gently.
+- **Every commit** — full local history loads once; zoom in to inspect individual
+  commits, hashes, and subjects.
+- **Inspector and diff** — commit details, merge parent selection, changed files,
+  and a syntax-colored diff with a line-number gutter.
+- **Keyboard and mouse** — pan, zoom, select commits, open the inspector, switch
+  panels, scroll diffs, and click the minimap. Everything works without a mouse.
+- **Themes and effects** — `default`, `classic`, `moonlit`, `paper`, and `sakura`,
+  with optional stars, comets, lake, rising sun, falling leaves, and insects.
+- **Quiet** — read-only and offline. Albero never writes to Git and never uses the
+  network. No graphics stack or special terminal features are required.
 
-| | |
-|---|---|
-| **Living tree** | The default branch is the trunk, branches are limbs, merges arc between parents. |
-| **Every commit** | The full local history loads once. Zoom in to reach single commits. |
-| **Inspector** | Click a commit for details and changed files, click a file for its diff. |
-| **Terminal look** | Black and white by default, thin frames, text in the corners. |
-| **Tree only** | Press `F1` to hide everything except the tree and its effects. |
-| **Quiet** | Read-only and offline. Albero never writes to Git and never uses the network. |
-
-## ┌─ install
+## Install
 
 **Linux**
 
@@ -86,119 +76,126 @@ For arm64 use `albero_arm64.deb`, `albero_aarch64.rpm` or
 
 Prebuilt: Linux x86_64 (glibc, musl) and arm64, Windows x86_64.
 
-## ┌─ usage
+`albero register` installs desktop integration: a `.desktop` launcher on Linux
+with `Terminal=true`, or a Start Menu shortcut on Windows, plus an uninstaller.
+`albero uninstall` removes the binary, integration files, and registrations.
 
-Run it inside any Git repository:
+## Usage
+
+Run inside any Git repository:
 
 ```sh
-albero              # picks Kitty graphics if available, otherwise a window
-albero --window     # native window
-albero --sixel      # Sixel terminals, e.g. Windows Terminal
+albero
+albero --config ./albero.toml
+albero --dump 120x40
+albero --dump 120x40 --zoom max
+albero --dump 120x40 --focus feature/01
 ```
 
-| Control | Action |
+### Controls
+
+| Key | Action |
 |---|---|
-| drag | pan |
-| wheel | zoom |
+| arrows / `hjkl` | pan canvas; navigate/scroll the focused panel |
+| `+` / `-` | zoom in / out |
+| `R` | reset view (or retry an error) |
+| `Home` / `End` | scroll the focused panel to top / bottom; `Home` resets the view on canvas |
+| `PageUp` / `PageDown` | scroll the focused panel by a page |
+| `n` / `p` | next / previous commit |
+| `1`–`9` | choose a parent to compare on a merge commit |
+| `Enter` | open the inspector; select a file / focus the diff |
+| `Tab` | switch panel focus |
+| `Esc` | go back one level (diff → files → close); deselect when closed |
+| `F1` / `t` | tree only, on and off |
+| `q` / `Ctrl+C` | quit |
+
+| Mouse | Action |
+|---|---|
+| drag | pan the canvas |
+| wheel | zoom under the cursor; scroll the panel under the cursor |
 | click commit | open the inspector |
-| click file | show its diff |
-| `F1` | tree only, on and off |
-| `q` | quit (terminal mode) |
-| drag top bar | move the window |
-| double-click top bar | maximize the window |
+| click file or parent row | select it |
+| click diff error row | retry the request |
+| click minimap | move the camera |
 
-<details>
-<summary><b>All flags</b></summary>
+In the inspector, `Tab` cycles focus between canvas, commit/files, and diff. The
+focused commit panel scrolls with arrows/`jk`, `PageUp`/`PageDown`, and `End`;
+the focused diff scrolls vertically and horizontally with arrows/`hl`.
 
-<br>
+### Flags
 
 | Flag / command | Meaning |
 |---|---|
-| `--window` | force the native window |
-| `--kitty` | use Kitty graphics |
-| `--sixel` | use Sixel |
 | `--config <path>` | use this config file |
-| `--screenshot <png>` | save a native-window screenshot and exit |
-| `--raster <png>` | render a 1280×800 frame without a terminal or window |
-| `--zoom <factor\|max>` | zoom for `--screenshot` and `--raster` |
-| `--focus <branch>` | center `--screenshot` or `--raster` on a branch |
-| `--debug-positions` | draw debug commit markers |
+| `--dump <COLSxROWS>` | print one frame as plain text and exit |
+| `--zoom <factor\|max>` | initial zoom (or zoom for `--dump`) |
+| `--focus <branch>` | center the initial view or dump on a branch |
 | `register [--quiet\|-q]` | register desktop integration and uninstaller |
 | `uninstall [--quiet\|-q]` | remove Albero from this computer |
 | `--version`, `-V` | print the version |
 | `--help`, `-h` | print help |
 
-`--config`, `--screenshot`, `--raster`, `--zoom` and `--focus` also accept the
-`--flag=value` form. `ALBERO_SIXEL_FULL=1` sends every Sixel frame in full.
+`--config=value`, `--dump=value`, `--zoom=value`, and `--focus=value` are also
+accepted.
 
-</details>
-
-## ┌─ gallery
-
-One layout for every repository: from 69 commits to 20,000.
-
-| start view | max zoom |
-|:---:|:---:|
-| <img src="assets/showcase/01-small-default.png" width="400" alt="Small repository, start view"> | <img src="assets/showcase/03-small-max-default.png" width="400" alt="Small repository, max zoom"> |
-| <sub>69 commits · 20 branches</sub> | <sub>single commits</sub> |
-| <img src="assets/showcase/05-large-default.png" width="400" alt="Large repository, start view"> | <img src="assets/showcase/07-large-max-default.png" width="400" alt="Large repository, max zoom"> |
-| <sub>20,000 commits · 24 branches</sub> | <sub>single commits</sub> |
-
-<details>
-<summary><b>Themes</b></summary>
-
-<br>
-
-| default | moonlit |
-|:---:|:---:|
-| <img src="assets/themes/default.png" width="400" alt="default theme"> | <img src="assets/themes/moonlit.png" width="400" alt="moonlit theme"> |
-| **paper** | **sakura** |
-| <img src="assets/themes/paper.png" width="400" alt="paper theme"> | <img src="assets/themes/sakura.png" width="400" alt="sakura theme"> |
-
-</details>
-
-## ┌─ config
+## Config
 
 Put `albero.toml` in your repository, or pass `--config <path>`. Every key is
-optional. Most changes apply while Albero is running; `[window] width`/`height`
-and `[tree] shape_seed` require a restart, and a config file that did not exist
-at startup is not watched.
+optional. Most changes apply while Albero is running; config keys are documented
+in [`albero.toml`](albero.toml).
 
 ```toml
 theme = "default"   # default | classic | moonlit | paper | sakura
 
 [scene]
+motion = true
 idle_animation = "always"   # or "stop"
 idle_fps = 12
 leaves = true
 insects = true
+stars = false
+comets = false
+lake = false
+rising_sun = false
 
 [ui]
 minimap = true
-minimap_corner = "top-right"
+minimap_corner = "top-right"   # top-right | top-left | bottom-right | bottom-left
 ```
 
-The default theme is black and white. Set `theme = "classic"` for the colourful
-look. All keys are described in [`albero.toml`](albero.toml).
+The default theme is black and white. `classic` is the colourful palette,
+`moonlit` adds stars and comets, `paper` is a light theme with a rising sun, and
+`sakura` adds a lake beside the tree. The minimap appears at 3× initial zoom and
+clicking it moves the camera.
 
 Lookup order: `--config`, `ALBERO_CONFIG`, `./albero.toml` or `./.albero.toml`,
 then the global file (`%APPDATA%\albero\config.toml` on Windows, or
 `$XDG_CONFIG_HOME/albero/config.toml` / `~/.config/albero/config.toml` on Linux).
 
-## ┌─ build
+## Requirements
 
-Needs Rust 1.95+ and Kitty or an OpenGL desktop. Tests also need the Git CLI.
+- Runtime: a UTF-8 terminal with ANSI colors (truecolor, 256-color, or 16-color
+  fallback), Linux, Windows, or macOS. No graphics stack or bundled font is
+  required.
+- Build: Rust 1.95 or newer.
+- Tests: the Git CLI is required for history and repository tests.
+
+The workspace has two crates: `albero-core` (Git, history, layout) and `albero`
+(the terminal app).
+
+## Build and test
 
 ```sh
 cargo build --release
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The workspace has two crates: `albero-core` (Git, history, layout) and `albero`
-(the app). Performance notes are in [`docs/perf.md`](docs/perf.md), terminal
-checks in [`docs/terminal-check.md`](docs/terminal-check.md).
+Performance measurements are in [`docs/perf.md`](docs/perf.md). Manual terminal
+checks are in [`docs/terminal-check.md`](docs/terminal-check.md).
 
-## ┌─ license
+## License
 
 Albero is licensed under the GNU General Public License, version 3 only
 (`GPL-3.0-only`). See [`LICENSE`](LICENSE) for the full text.
@@ -207,11 +204,6 @@ Additional condition under GPL-3.0 section 7(b): preserve the attribution
 `Albero. Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>` in copies,
 derivative works, and Appropriate Legal Notices; see [`NOTICE`](NOTICE).
 
-The bundled Hack font and its third-party license notices are in
-[`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
-
 ---
 
-<div align="center">
-<sub>Early development · SHA-1 repositories only · read-only by design</sub>
-</div>
+SHA-1 repositories only · read-only by design
