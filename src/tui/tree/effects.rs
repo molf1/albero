@@ -796,23 +796,32 @@ pub(super) fn paint_silhouette(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn skeleton_glyph(tangent: Vec2) -> char {
+    let ax = tangent.x.abs();
+    let ay = tangent.y.abs();
+    if ax > ay * 1.8 {
+        '─'
+    } else if ay > ax * 1.8 {
+        '│'
+    } else if tangent.x * tangent.y >= 0.0 {
+        '╲'
+    } else {
+        '╱'
+    }
+}
+
 fn stamp_skeleton_ribbon(
     buf: &mut Buffer,
     camera: &CanvasCamera,
     viewport: crate::geom2d::Rect,
     ribbon: &WoodRibbon,
-    base_tone: f32,
-    min_cells: i32,
-    max_cells: i32,
+    tone: f32,
     depth: ColorDepth,
 ) {
     if ribbon.pts.len() < 2 {
         return;
     }
-    let zoom = camera.zoom.max(1e-6);
-    let width_px = ribbon.w0.max(ribbon.w1).max(1.0) * zoom;
-    let cells = ((width_px / super::CELL_W * 0.35).round() as i32).clamp(min_cells, max_cells);
+    let color = tone_color(GlyphRole::Wood, tone, 1.0, [0, 0, 0]);
     for pair in ribbon.pts.windows(2) {
         let a = to_screen(camera, viewport, pair[0]);
         let b = to_screen(camera, viewport, pair[1]);
@@ -829,33 +838,17 @@ fn stamp_skeleton_ribbon(
             continue;
         }
         let tangent = delta * (1.0 / len);
-        let normal = Vec2::new(-tangent.y, tangent.x);
-        let nx = normal.x / super::CELL_W;
-        let ny = normal.y / super::CELL_H;
-        let nl = (nx * nx + ny * ny).sqrt().max(1e-4);
-        let step = Vec2::new(nx / nl * super::CELL_W, ny / nl * super::CELL_H);
-        let lit_sign = if normal.x * -0.72 + normal.y * -0.69 >= 0.0 {
-            1.0
-        } else {
-            -1.0
-        };
+        let ch = skeleton_glyph(tangent);
         let steps = ((len / (super::CELL_H * 0.38)).ceil() as usize).clamp(1, 512);
+        let mut last = None;
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
-            let p = a.lerp(b, t);
-            for idx in 0..cells {
-                let frac = if cells <= 1 {
-                    0.0
-                } else {
-                    (idx as f32 / (cells - 1) as f32) * 2.0 - 1.0
-                };
-                let lateral = step * (idx as f32 - (cells - 1) as f32 * 0.5);
-                let q = p + lateral;
-                let (col, row) = screen_to_cell(buf, viewport, q);
-                let tone = (base_tone + 0.16 * frac * lit_sign).clamp(0.35, 0.95);
-                let color = tone_color(GlyphRole::Wood, tone, 1.0, [0, 0, 0]);
-                put_colored(buf, col, row, '█', color, depth);
+            let (col, row) = screen_to_cell(buf, viewport, a.lerp(b, t));
+            if last == Some((col, row)) {
+                continue;
             }
+            last = Some((col, row));
+            put_colored(buf, col, row, ch, color, depth);
         }
     }
 }
@@ -881,15 +874,13 @@ pub(super) fn paint_skeleton(
         {
             continue;
         }
-        let (tone, min_cells, max_cells) = match ribbon.role {
-            WoodRole::Trunk => (0.84, 3, 5),
-            WoodRole::Limb => (0.78, 2, 4),
-            WoodRole::Bough => (0.68, 1, 3),
+        let tone = match ribbon.role {
+            WoodRole::Trunk => 0.22,
+            WoodRole::Limb => 0.21,
+            WoodRole::Bough => 0.20,
             WoodRole::Twig => continue,
         };
-        stamp_skeleton_ribbon(
-            buf, camera, viewport, ribbon, tone, min_cells, max_cells, depth,
-        );
+        stamp_skeleton_ribbon(buf, camera, viewport, ribbon, tone, depth);
     }
     for ribbon in &scene.roots {
         if ribbon.max.x < min_x
@@ -899,7 +890,7 @@ pub(super) fn paint_skeleton(
         {
             continue;
         }
-        stamp_skeleton_ribbon(buf, camera, viewport, ribbon, 0.58, 1, 2, depth);
+        stamp_skeleton_ribbon(buf, camera, viewport, ribbon, 0.16, depth);
     }
 }
 

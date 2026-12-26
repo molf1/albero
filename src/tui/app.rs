@@ -757,10 +757,19 @@ impl App {
                     .world_to_screen(node.position, viewport)
                     .x
             });
-        Some(inspector::panel_rect(
+        let base = inspector::panel_rect(area, viewport.width(), selected_screen_x);
+        let (_, diff_rect) = inspector::split_rects(base);
+        let inner = inspector::inner_rect(diff_rect);
+        let needed_width = if inner.w > 0 && inner.h > 0 {
+            diff::visible_content_width(&self.state, self.inspector.diff_scroll, inner.h)
+        } else {
+            0
+        };
+        Some(inspector::panel_rect_for_content(
             area,
             viewport.width(),
             selected_screen_x,
+            needed_width,
         ))
     }
 

@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn max_zoom_keeps_solid_skeleton_glyphs() {
+    fn max_zoom_keeps_muted_thin_skeleton_glyphs() {
         let layout = layered_layout();
         let width = 80u16;
         let height = 24u16;
@@ -462,12 +462,27 @@ mod tests {
             reserved: &[],
         };
         paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
-        let blocks = buf
-            .content
-            .iter()
-            .filter(|cell| cell.symbol() == "█")
-            .count();
-        assert!(blocks > 0, "expected solid skeleton blocks at max zoom");
+        let thin = ['│', '─', '╱', '╲', '┌', '┐', '└', '┘', '░', '▒'];
+        let mut skeleton_cells = 0usize;
+        for cell in &buf.content {
+            let Some(ch) = cell.symbol().chars().next() else {
+                continue;
+            };
+            if !thin.contains(&ch) {
+                continue;
+            }
+            skeleton_cells += 1;
+            if let ratatui::style::Color::Rgb(r, g, b) = cell.fg {
+                assert!(
+                    r.max(g).max(b) < 175,
+                    "skeleton color should be muted and dark, got #{r:02x}{g:02x}{b:02x}"
+                );
+            }
+        }
+        assert!(
+            skeleton_cells > 0,
+            "expected thin skeleton glyphs at max zoom"
+        );
     }
 
     #[test]

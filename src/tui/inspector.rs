@@ -624,6 +624,30 @@ pub(crate) fn panel_rect(
     CellRect::new(x.max(area.x), y, width, height)
 }
 
+pub(crate) fn panel_rect_for_content(
+    area: CellRect,
+    viewport_width: f32,
+    selected_screen_x: Option<f32>,
+    needed_width: i32,
+) -> CellRect {
+    let base = panel_rect(area, viewport_width, selected_screen_x);
+    if needed_width <= 0 || area.w < 100 || base.w == 0 {
+        return base;
+    }
+    let max_width = (area.w - 2).max(base.w);
+    let target = ((needed_width + 4).max(base.w)).min(max_width);
+    if target <= base.w {
+        return base;
+    }
+    let dock_left = selected_screen_x.is_some_and(|x| x > viewport_width * 0.5);
+    let x = if dock_left {
+        area.x + 1
+    } else {
+        area.right() - target - 1
+    };
+    CellRect::new(x.max(area.x), base.y, target, base.h)
+}
+
 pub(crate) fn split_rects(rect: CellRect) -> (CellRect, CellRect) {
     if rect.h <= 1 {
         return (rect, CellRect::new(rect.x, rect.y, rect.w, 0));
@@ -643,6 +667,10 @@ pub(crate) fn inner_rect(rect: CellRect) -> CellRect {
         (rect.w - 4).max(0),
         (rect.h - 2).max(0),
     )
+}
+
+fn show_h_scroll_indicator(h_scrollable: bool, h_scroll: i32) -> bool {
+    h_scrollable && h_scroll > 0
 }
 
 fn draw_frame(buf: &mut Buffer, rect: CellRect, title: &'static str, depth: ColorDepth) {
@@ -780,6 +808,10 @@ pub(crate) fn draw(
     }
     let diff_inner = inner_rect(diff_rect);
     if diff_inner.w > 0 && diff_inner.h > 0 {
+        let needed = diff::visible_content_width(state, inspector.diff_scroll, diff_inner.h);
+        if needed <= diff_inner.w {
+            inspector.diff_h_scroll = 0;
+        }
         let metrics = diff::draw_content(
             buf,
             diff_inner,
@@ -791,7 +823,10 @@ pub(crate) fn draw(
         inspector.diff_height = metrics.view_height;
         inspector.diff_width = diff_inner.w;
         inspector.diff_total_rows = metrics.total_rows;
-        if metrics.h_scrollable && diff_rect.w >= 6 && diff_rect.h >= 2 {
+        if show_h_scroll_indicator(metrics.h_scrollable, inspector.diff_h_scroll)
+            && diff_rect.w >= 6
+            && diff_rect.h >= 2
+        {
             let style = Style::default()
                 .bg(ratatui_color(theme.background, depth))
                 .fg(ratatui_color(theme.secondary(), depth));
@@ -883,6 +918,29 @@ mod tests {
         assert_eq!(commit.w, 80);
         assert_eq!(diff.w, 80);
         assert_eq!(diff.x, 0);
+        let long = panel_rect_for_content(area, 80.0 * 8.8, Some(480.0), 300);
+        assert_eq!(long, area);
+    }
+
+    #[test]
+    fn horizontal_scroll_indicator_only_shows_while_scrolled() {
+        assert!(!show_h_scroll_indicator(true, 0));
+        assert!(!show_h_scroll_indicator(false, 4));
+        assert!(show_h_scroll_indicator(true, 4));
+    }
+
+    #[test]
+    fn wide_diff_panel_expands_to_fit_content_within_bounds() {
+        let area = CellRect::new(0, 0, 120, 40);
+        let base = panel_rect(area, 120.0 * 8.8, None);
+        let expanded = panel_rect_for_content(area, 120.0 * 8.8, None, 70);
+        assert_eq!(expanded.w, 74);
+        assert!(expanded.w > base.w);
+        assert_eq!(expanded.right(), area.right() - 1);
+        let clamped = panel_rect_for_content(area, 120.0 * 8.8, None, 500);
+        assert_eq!(clamped.w, area.w - 2);
+        assert!(clamped.x > area.x);
+        assert!(clamped.right() < area.right());
     }
 
     #[test]

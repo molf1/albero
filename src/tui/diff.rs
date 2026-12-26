@@ -241,6 +241,83 @@ pub(crate) fn total_rows(diff: &FileDiff) -> i32 {
     }
 }
 
+fn gutter_digits_text(text: &TextDiff) -> usize {
+    gutter_digits_views(text.hunks.iter().map(|hunk| HunkView {
+        old_start: hunk.old_start,
+        old_lines: hunk.old_lines,
+        new_start: hunk.new_start,
+        new_lines: hunk.new_lines,
+        lines: &hunk.lines,
+    }))
+}
+
+pub(crate) fn visible_content_width(state: &HistoryState, scroll: i32, view_height: i32) -> i32 {
+    if view_height <= 0 || state.selected_file_path().is_none() {
+        return 0;
+    }
+    let Some(diff) = state.diff() else {
+        return 0;
+    };
+    let DiffContent::Text(text) = &diff.content else {
+        return 0;
+    };
+    if text.hunks.is_empty() {
+        return 0;
+    }
+    let total = total_text_rows(text);
+    let scroll = scroll.clamp(0, (total - view_height).max(0));
+    let end = scroll + view_height;
+    let digits = gutter_digits_text(text);
+    let gutter_width = digits as i32 + 2;
+    let mut row = 0i32;
+    let mut max_width = 0i32;
+    for hunk in &text.hunks {
+        if row >= end {
+            break;
+        }
+        let header_row = row;
+        row += 1;
+        if header_row >= scroll && header_row < end {
+            let header = format_hunk_header(
+                hunk.old_start,
+                hunk.old_lines,
+                hunk.new_start,
+                hunk.new_lines,
+            );
+            max_width = max_width.max(display_width(&header));
+        }
+        let line_count = hunk.lines.len() as i32;
+        let lines_start = row;
+        let start = if scroll <= lines_start {
+            0
+        } else if scroll >= lines_start + line_count - 2 {
+            (line_count - 4).max(0)
+        } else {
+            (scroll - lines_start).min(line_count.saturating_sub(1))
+        };
+        row += start;
+        for line in hunk.lines.iter().skip(start as usize) {
+            if row >= end {
+                return max_width;
+            }
+            if row >= scroll {
+                let code = sanitize_diff_content(&line.content);
+                max_width = max_width.max(gutter_width + display_width(&code));
+            }
+            row += 1;
+            if !line.has_newline {
+                if row >= end {
+                    return max_width;
+                }
+                if row >= scroll {
+                    max_width = max_width.max(display_width("\\ No newline at end of file"));
+                }
+                row += 1;
+            }
+        }
+    }
+    max_width
+}
 fn write_line(
     buf: &mut Buffer,
     x: i32,
