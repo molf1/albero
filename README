@@ -1,0 +1,89 @@
+⠀⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠻⣿⣿⠋⠀⢀⣴⣄⠀
+⢀⣴⣦⡀⠀⠀⢸⡇⠀⢐⣿⣿⣿⠗                    A L B E R O
+⠻⣿⣿⣿⡂⠀⢸⣧⣾⠟⠉⠙⠁⠀
+⠀⠈⠉⠙⠿⣦⣼⡏⠀⠀⠀⠀⠀⠀      Git history as a tree, in your terminal
+⠀⠀⠀⠀⠀⠈⢻⡇⠀⠀⠀⠀⠀⠀          https://molf1.github.io/albero/
+⠀⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⣶⣶⣶⣾⣷⣶⣶⣶⠀⠀⠀
+────────────────────────────────────────────────────────────────────────────────
+
+A read-only, offline terminal UI for Git history.
+
+The default branch is the trunk. Branches are limbs. Merges connect them.
+Every commit can be inspected with its files and diff.
+
+
+Install
+────────────────────────────────────────────────────────────────────────────────
+
+linux
+$ curl -fsSL https://molf1.github.io/albero/install.sh | sh
+
+windows
+> irm https://molf1.github.io/albero/install.ps1 | iex
+
+
+Usage
+────────────────────────────────────────────────────────────────────────────────
+
+Run albero inside any Git repository.
+
+$ albero
+
+--config <path>        --focus <branch>       --version
+--dump <COLSxROWS>     register [--quiet]     --help
+--zoom <factor|max>    uninstall [--quiet]
+
+
+Controls
+────────────────────────────────────────────────────────────────────────────────
+
+arrows / hjkl    navigate              1-9                  select merge parent
++/-              zoom                  home / end           scroll
+n / p            next / prev commit    pageup / pagedown    scroll
+enter            inspect               r                    reset / retry
+tab              switch panel          f1 / t               tree-only
+esc              back                  q / ctrl+c           quit
+
+mouse: drag, scroll, click
+
+
+Configuration
+────────────────────────────────────────────────────────────────────────────────
+
+albero.toml or --config <path>
+
+Lookup order: --config, ALBERO_CONFIG, ./albero.toml, ./.albero.toml,
+global config.
+
+Themes: default, classic, moonlit, paper, sakura.
+
+[scene]    motion, idle_animation, idle_fps, leaves, insects, stars, comets,
+           lake, rising_sun
+[ui]       minimap, minimap_corner
+
+
+Build
+────────────────────────────────────────────────────────────────────────────────
+
+Requires Rust 1.95+ and Git CLI for tests.
+
+$ cargo build --release
+$ cargo fmt --check
+$ cargo clippy --all-targets -- -D warnings
+$ cargo test
+
+
+Uninstall
+────────────────────────────────────────────────────────────────────────────────
+
+$ albero uninstall
+
+Distro packages: use your package manager.
+
+
+License
+────────────────────────────────────────────────────────────────────────────────
+
+GPL-3.0-only. Copyright (C) 2026 MOLF1. See LICENSE and NOTICE.
