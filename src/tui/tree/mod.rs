@@ -87,6 +87,7 @@ pub(crate) struct TreePaint<'a> {
     pub head_id: Option<&'a str>,
     pub normal_spatial: Option<&'a SpatialGrid>,
     pub normal_indices: &'a [usize],
+    pub tree_only: bool,
 }
 
 pub(super) fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -199,6 +200,9 @@ pub(crate) fn paint(
             static_alpha,
             depth,
         );
+    }
+    if ctx.tree_only {
+        return;
     }
 
     let mut reserved = Vec::new();
@@ -321,6 +325,7 @@ mod tests {
             head_id: Some(head),
             normal_spatial: None,
             normal_indices: &[],
+            tree_only: false,
         };
         paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
     }

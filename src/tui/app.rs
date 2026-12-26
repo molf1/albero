@@ -14,12 +14,13 @@ use albero_core::spatial::SpatialGrid;
 use albero_core::tree_layout::TreeLayout;
 use ratatui::buffer::Buffer;
 
-use super::camera::{self, CanvasState};
+use super::camera::{self, CanvasState, hit_test_node};
 use super::color_depth::ColorDepth;
-use super::tree::{self, GlyphGrid, SubjectStore};
+use super::input::{Action, Direction};
+use super::tree::{self, CELL_H, CELL_W, GlyphGrid, SubjectStore};
 use crate::Zoom;
 use crate::config;
-use crate::geom2d::Rect;
+use crate::geom2d::{Pos2, Rect, Vec2};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AppStatus {
@@ -56,6 +57,7 @@ pub(crate) struct App {
     focus: Option<String>,
     focus_warning: Option<String>,
     view_generation: Option<u64>,
+    tree_only: bool,
 }
 
 impl App {
@@ -90,15 +92,19 @@ impl App {
             focus,
             focus_warning: None,
             view_generation: None,
+            tree_only: false,
         }
     }
 
-    pub(crate) fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(response) = self.receiver.try_recv() {
+            changed = true;
             if let Some(request) = self.state.apply_response(response) {
                 self.loader.submit(request);
             }
         }
+        changed
     }
 
     pub(crate) fn status(&self) -> AppStatus {
@@ -337,8 +343,143 @@ impl App {
             head_id: head_id.as_deref(),
             normal_spatial: self.normal_spatial.as_ref(),
             normal_indices: &self.normal_indices,
+            tree_only: self.tree_only,
         };
         tree::paint(buf, &mut self.grid, &mut self.subjects, &ctx, depth);
+    }
+
+    pub(crate) fn handle_action(&mut self, action: Action, viewport: Rect) -> bool {
+        match action {
+            Action::Quit | Action::Inspector | Action::FocusPanel => false,
+            Action::Pan(direction) => {
+                let delta = match direction {
+                    Direction::Left => Vec2::new(CELL_W * 2.0, 0.0),
+                    Direction::Right => Vec2::new(-CELL_W * 2.0, 0.0),
+                    Direction::Up => Vec2::new(0.0, CELL_H * 2.0),
+                    Direction::Down => Vec2::new(0.0, -CELL_H * 2.0),
+                };
+                let before = self.camera.camera;
+                self.camera.pan_screen(delta);
+                self.camera.camera != before
+            }
+            Action::PanCells { dx, dy } => {
+                if dx == 0 && dy == 0 {
+                    return false;
+                }
+                let before = self.camera.camera;
+                let delta = Vec2::new(dx as f32 * CELL_W, dy as f32 * CELL_H);
+                self.camera.pan_screen(delta);
+                self.camera.camera != before
+            }
+            Action::ZoomIn => self.zoom_at(viewport.center(), viewport, 1.25),
+            Action::ZoomOut => self.zoom_at(viewport.center(), viewport, 1.0 / 1.25),
+            Action::ZoomAt { col, row, factor } => {
+                let anchor = Pos2::new(
+                    viewport.left() + (f32::from(col) + 0.5) * CELL_W,
+                    viewport.top() + (f32::from(row) + 0.5) * CELL_H,
+                );
+                self.zoom_at(anchor, viewport, factor)
+            }
+            Action::ResetView => {
+                let before = self.camera.camera;
+                self.camera.reset_to_initial(viewport);
+                self.camera.camera != before
+            }
+            Action::NextCommit => self.step_selection(1),
+            Action::PrevCommit => self.step_selection(-1),
+            Action::Deselect => self.state.clear_selection(),
+            Action::ToggleTreeOnly => {
+                self.tree_only = !self.tree_only;
+                true
+            }
+            Action::Click { col, row } => self.click_at(viewport, col, row),
+        }
+    }
+
+    fn zoom_at(&mut self, anchor: Pos2, viewport: Rect, factor: f32) -> bool {
+        let before = self.camera.camera;
+        self.camera.zoom_around(anchor, viewport, factor);
+        self.camera.camera != before
+    }
+
+    fn step_selection(&mut self, direction: i32) -> bool {
+        let Some(layout) = self.layout.clone() else {
+            return false;
+        };
+        if layout.nodes.is_empty() {
+            return false;
+        }
+        let current = self
+            .state
+            .selected_commit_id()
+            .and_then(|id| layout.nodes.iter().position(|node| node.commit_id == id));
+        let len = layout.nodes.len() as i32;
+        let next = match current {
+            Some(index) => (index as i32 + direction).rem_euclid(len) as usize,
+            None if direction >= 0 => 0,
+            None => (len - 1) as usize,
+        };
+        let node = &layout.nodes[next];
+        if self.state.selected_commit_id() == Some(node.commit_id.as_str()) {
+            return false;
+        }
+        let changed = self.state.select_commit(&node.commit_id);
+        if changed {
+            self.camera.focus_on(node.position);
+        }
+        changed
+    }
+
+    fn click_at(&mut self, viewport: Rect, col: u16, row: u16) -> bool {
+        let Some(layout) = self.layout.clone() else {
+            return false;
+        };
+        let point = Pos2::new(
+            viewport.left() + (f32::from(col) + 0.5) * CELL_W,
+            viewport.top() + (f32::from(row) + 0.5) * CELL_H,
+        );
+        let hit = hit_test_node(&layout, &self.camera.camera, viewport, point)
+            .map(|node| node.commit_id.clone());
+        match hit {
+            Some(id) => {
+                if self.state.selected_commit_id() == Some(id.as_str()) {
+                    false
+                } else {
+                    self.state.select_commit(&id)
+                }
+            }
+            None => self.state.clear_selection(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn camera_zoom(&self) -> f32 {
+        self.camera.camera.zoom
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_test() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let loader = HistoryLoader::new(sender, || {}, 0);
+        Self {
+            state: HistoryState::new(),
+            loader,
+            receiver,
+            startup_error: None,
+            camera: CanvasState::default(),
+            layout_key: None,
+            layout: None,
+            min_neighbor: None,
+            normal_spatial: None,
+            normal_indices: Vec::new(),
+            grid: GlyphGrid::default(),
+            subjects: SubjectStore::default(),
+            zoom: None,
+            focus: None,
+            focus_warning: None,
+            view_generation: None,
+            tree_only: false,
+        }
     }
 }
 

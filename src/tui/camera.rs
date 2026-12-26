@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
-#[cfg(test)]
-use albero_core::tree_layout::{NODE_RADIUS, TreeLayout, TreeLayoutNode};
-use albero_core::tree_layout::{TreeBounds, TreePoint};
+use albero_core::tree_layout::{NODE_RADIUS, TreeBounds, TreeLayout, TreeLayoutNode, TreePoint};
 
 use crate::geom2d::{Pos2, Rect, Vec2};
 
@@ -14,8 +12,7 @@ pub(crate) const MIN_NEIGHBOR_PX: f32 = 32.0;
 pub(crate) const MAX_ZOOM_CAP: f32 = 12.0;
 pub(crate) const SMALL_TREE_COMMITS: usize = 30;
 pub(crate) const SMALL_TREE_MAX_FACTOR: f32 = 4.0;
-#[cfg(test)]
-const HIT_RADIUS_SCREEN: f32 = 12.0;
+const HIT_RADIUS_SCREEN: f32 = 18.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CanvasCamera {
@@ -259,21 +256,9 @@ pub(crate) fn zoom_limits(
     (initial, min_zoom, max_zoom)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct CameraAnimation {
-    from: CanvasCamera,
-    to: CanvasCamera,
-    elapsed: f32,
-    duration: f32,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct CanvasState {
     pub camera: CanvasCamera,
-    animation: Option<CameraAnimation>,
-    zoom_goal: Option<(f32, Pos2, Rect)>,
-    pan_target: Option<TreePoint>,
-    pan_velocity: Vec2,
     initialized_generation: Option<u64>,
     initialized_commits: usize,
     bounds: Option<TreeBounds>,
@@ -290,10 +275,6 @@ impl Default for CanvasState {
     fn default() -> Self {
         Self {
             camera: CanvasCamera::default(),
-            animation: None,
-            zoom_goal: None,
-            pan_target: None,
-            pan_velocity: Vec2::ZERO,
             initialized_generation: None,
             initialized_commits: 0,
             bounds: None,
@@ -342,10 +323,6 @@ impl CanvasState {
         self.initialized_commits = commits;
         if !self.user_adjusted {
             self.camera = initial;
-            self.animation = None;
-            self.zoom_goal = None;
-            self.pan_target = None;
-            self.pan_velocity = Vec2::ZERO;
         } else {
             self.camera.zoom = self.camera.zoom.clamp(self.min_zoom, self.max_zoom);
         }
@@ -368,10 +345,6 @@ impl CanvasState {
         } else {
             self.camera = self.initial_camera;
         }
-        self.animation = None;
-        self.zoom_goal = None;
-        self.pan_target = None;
-        self.pan_velocity = Vec2::ZERO;
         self.user_adjusted = false;
     }
 
@@ -388,10 +361,6 @@ impl CanvasState {
         };
         let zoom = target.clamp(self.min_zoom, self.max_zoom);
         self.camera = CanvasCamera::new(head, zoom);
-        self.animation = None;
-        self.zoom_goal = None;
-        self.pan_target = None;
-        self.pan_velocity = Vec2::ZERO;
         self.user_adjusted = true;
     }
 
@@ -403,147 +372,40 @@ impl CanvasState {
         self.initial_camera.zoom
     }
 
-    pub(crate) fn focus_on(&mut self, world: TreePoint, zoom: f32, duration: f32) {
-        self.zoom_goal = None;
-        self.pan_target = None;
-        self.pan_velocity = Vec2::ZERO;
-        self.user_adjusted = true;
-        let zoom = zoom.clamp(self.min_zoom, self.max_zoom);
-        let target = CanvasCamera::new(world, zoom);
-        if duration <= 0.0
-            || ((target.center.x - self.camera.center.x).abs() < 0.1
-                && (target.center.y - self.camera.center.y).abs() < 0.1
-                && (target.zoom - self.camera.zoom).abs() < 0.0001)
-        {
-            self.camera = target;
-            self.animation = None;
-            return;
-        }
-        self.animation = Some(CameraAnimation {
-            from: self.camera,
-            to: target,
-            elapsed: 0.0,
-            duration,
-        });
-    }
-
-    pub(crate) fn advance(&mut self, dt: f32) -> bool {
-        let dt = dt.max(0.0);
-        if let Some((target, anchor, viewport)) = self.zoom_goal {
-            let diff = target - self.camera.zoom;
-            if diff.abs() < 0.0006 {
-                self.camera.zoom = target;
-                self.zoom_goal = None;
-            } else {
-                let world_at_anchor = self.camera.screen_to_world(anchor, viewport);
-                let alpha = 1.0 - (-dt * 11.5).exp();
-                self.camera.zoom += diff * alpha;
-                let center = viewport.center();
-                self.camera.center = TreePoint {
-                    x: world_at_anchor.x - (anchor.x - center.x) / self.camera.zoom,
-                    y: world_at_anchor.y - (anchor.y - center.y) / self.camera.zoom,
-                };
-                return true;
-            }
-        }
-        if let Some(target) = self.pan_target {
-            let alpha = 1.0 - (-dt.max(0.001) * 15.0).exp();
-            let old = self.camera.center;
-            let next = TreePoint {
-                x: old.x + (target.x - old.x) * alpha,
-                y: old.y + (target.y - old.y) * alpha,
-            };
-            let step_dt = dt.max(0.001);
-            self.pan_velocity = Vec2::new(
-                (next.x - old.x) * self.camera.zoom / step_dt * 0.75 + self.pan_velocity.x * 0.25,
-                (next.y - old.y) * self.camera.zoom / step_dt * 0.75 + self.pan_velocity.y * 0.25,
-            );
-            self.camera.center = next;
-            let remaining = ((target.x - next.x).powi(2) + (target.y - next.y).powi(2)).sqrt();
-            if remaining < 0.04 {
-                self.camera.center = target;
-                self.pan_target = None;
-            }
-            return true;
-        }
-        if self.pan_velocity.length() > 0.35 {
-            let decay = (-dt * 3.8).exp();
-            let delta = self.pan_velocity * dt;
-            self.camera.pan_screen(delta);
-            self.pan_velocity *= decay;
-            if self.pan_velocity.length() <= 0.35 {
-                self.pan_velocity = Vec2::ZERO;
-            }
-            return true;
-        }
-        if self.animation.is_none() {
-            return false;
-        }
-        let Some(mut animation) = self.animation.take() else {
-            return false;
-        };
-        animation.elapsed += dt.max(0.0);
-        let progress = (animation.elapsed / animation.duration).clamp(0.0, 1.0);
-        let eased = progress * progress * progress * (progress * (progress * 6.0 - 15.0) + 10.0);
-        self.camera = CanvasCamera {
-            center: TreePoint {
-                x: animation.from.center.x
-                    + (animation.to.center.x - animation.from.center.x) * eased,
-                y: animation.from.center.y
-                    + (animation.to.center.y - animation.from.center.y) * eased,
-            },
-            zoom: animation.from.zoom + (animation.to.zoom - animation.from.zoom) * eased,
-        };
-        if progress >= 1.0 {
-            self.camera = animation.to;
-            self.animation = None;
-            false
-        } else {
-            self.animation = Some(animation);
-            true
-        }
-    }
-
-    pub(crate) fn is_animating(&self) -> bool {
-        self.animation.is_some()
-            || self.zoom_goal.is_some()
-            || self.pan_target.is_some()
-            || self.pan_velocity.length() > 0.35
-    }
-
-    pub(crate) fn pan_drag(&mut self, delta: Vec2) {
+    pub(crate) fn pan_screen(&mut self, delta: Vec2) {
         if delta == Vec2::ZERO || !delta.x.is_finite() || !delta.y.is_finite() {
             return;
         }
-        self.animation = None;
-        self.zoom_goal = None;
-        self.pan_velocity = Vec2::ZERO;
+        self.camera.pan_screen(delta);
         self.user_adjusted = true;
-        let target = self.pan_target.unwrap_or(self.camera.center);
-        self.pan_target = Some(TreePoint {
-            x: target.x - delta.x / self.camera.zoom,
-            y: target.y - delta.y / self.camera.zoom,
-        });
     }
 
-    pub(crate) fn smooth_zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
+    pub(crate) fn zoom_around(&mut self, anchor: Pos2, viewport: Rect, factor: f32) {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        self.animation = None;
-        self.pan_target = None;
-        self.pan_velocity = Vec2::ZERO;
+        let (min_zoom, max_zoom) = self.zoom_range();
+        let zoom = (self.camera.zoom * factor).clamp(min_zoom, max_zoom);
+        if (zoom - self.camera.zoom).abs() < 1e-7 {
+            return;
+        }
+        let world_at_anchor = self.camera.screen_to_world(anchor, viewport);
+        let center = viewport.center();
+        self.camera.zoom = zoom;
+        self.camera.center = TreePoint {
+            x: world_at_anchor.x - (anchor.x - center.x) / zoom,
+            y: world_at_anchor.y - (anchor.y - center.y) / zoom,
+        };
         self.user_adjusted = true;
-        let base = self
-            .zoom_goal
-            .map(|goal| goal.0)
-            .unwrap_or(self.camera.zoom);
-        let target = (base * factor).clamp(self.min_zoom, self.max_zoom);
-        self.zoom_goal = Some((target, anchor, viewport));
+    }
+
+    pub(crate) fn focus_on(&mut self, world: TreePoint) {
+        let zoom = self.camera.zoom.clamp(self.min_zoom, self.max_zoom);
+        self.camera = CanvasCamera::new(world, zoom);
+        self.user_adjusted = true;
     }
 }
 
-#[cfg(test)]
 pub(crate) fn hit_test_node<'a>(
     layout: &'a TreeLayout,
     camera: &CanvasCamera,
@@ -552,7 +414,17 @@ pub(crate) fn hit_test_node<'a>(
 ) -> Option<&'a TreeLayoutNode> {
     let world = camera.screen_to_world(screen_position, viewport);
     let hit_radius = (HIT_RADIUS_SCREEN / camera.zoom).max(NODE_RADIUS);
-    layout.nearest_node(world, hit_radius)
+    let max_d2 = hit_radius * hit_radius;
+    let mut best: Option<(usize, f32)> = None;
+    for (index, node) in layout.nodes.iter().enumerate() {
+        let dx = node.position.x - world.x;
+        let dy = node.position.y - world.y;
+        let d2 = dx * dx + dy * dy;
+        if d2 <= max_d2 && best.is_none_or(|(_, best_d2)| d2 < best_d2) {
+            best = Some((index, d2));
+        }
+    }
+    best.map(|(index, _)| &layout.nodes[index])
 }
 
 #[cfg(test)]
@@ -674,21 +546,27 @@ mod tests {
     }
 
     #[test]
-    fn camera_animation_is_bounded_and_stops_when_complete() {
+    fn camera_focus_and_zoom_are_immediate() {
+        let viewport = viewport();
         let mut state = CanvasState::default();
-        state.focus_on(
-            TreePoint {
-                x: 300.0,
-                y: -200.0,
+        state.ensure_initialized(
+            1,
+            10,
+            &TreeBounds {
+                min_x: -100.0,
+                min_y: -500.0,
+                max_x: 100.0,
+                max_y: 80.0,
             },
-            1.5,
-            0.2,
+            viewport,
+            None,
+            1.0,
+            Some(2.0),
         );
-        assert!(state.is_animating());
-        assert!(state.advance(0.05));
-        assert!(state.is_animating());
-        assert!(!state.advance(0.2));
-        assert!(!state.is_animating());
+        state.focus_on(TreePoint {
+            x: 300.0,
+            y: -200.0,
+        });
         assert_eq!(
             state.camera.center,
             TreePoint {
@@ -696,8 +574,10 @@ mod tests {
                 y: -200.0
             }
         );
-        assert_eq!(state.camera.zoom, 1.5);
-        assert!(!state.advance(0.016));
+        let anchor = Pos2::new(450.0, 280.0);
+        let before = state.camera.zoom;
+        state.zoom_around(anchor, viewport, 2.0);
+        assert!((state.camera.zoom - before * 2.0).abs() < 1e-4);
     }
 
     #[test]
@@ -766,15 +646,9 @@ mod tests {
         assert!((min_zoom - adult.zoom * 0.5).abs() < 1e-6);
         assert!((max_zoom - 12.0).abs() < 1e-6);
         let anchor = Pos2::new(450.0, 280.0);
-        state.smooth_zoom_around(anchor, viewport, 1000.0);
-        for _ in 0..200 {
-            state.advance(0.05);
-        }
+        state.zoom_around(anchor, viewport, 1000.0);
         assert!((state.camera.zoom - max_zoom).abs() < 1e-3);
-        state.smooth_zoom_around(anchor, viewport, 0.0001);
-        for _ in 0..200 {
-            state.advance(0.05);
-        }
+        state.zoom_around(anchor, viewport, 0.0001);
         assert!((state.camera.zoom - min_zoom).abs() < 1e-3);
     }
 
@@ -809,10 +683,7 @@ mod tests {
         );
 
         let anchor = Pos2::new(550.0, 350.0);
-        state.smooth_zoom_around(anchor, resized, 2.0);
-        for _ in 0..100 {
-            state.advance(0.05);
-        }
+        state.zoom_around(anchor, resized, 2.0);
         let zoomed = state.camera;
         assert!(zoomed.zoom > initial.zoom);
         state.ensure_initialized(2, 11, &reloaded_bounds, viewport, None, 1.0, Some(2.0));

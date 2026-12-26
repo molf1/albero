@@ -2,19 +2,21 @@
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
 mod app;
-// remove in T5
-#[allow(dead_code)]
 mod camera;
 mod color_depth;
+mod input;
 mod text;
 mod tree;
 
 use std::convert::Infallible;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
+};
+use ratatui::crossterm::execute;
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph};
@@ -27,10 +29,21 @@ use crate::geom2d::{Pos2, Rect, Vec2};
 
 use app::App;
 use color_depth::ColorDepth;
+use input::{Action, MouseState};
 use tree::{CELL_H, CELL_W};
 
 const DUMP_TIMEOUT: Duration = Duration::from_secs(20);
 const LOAD_POLL: Duration = Duration::from_millis(50);
+
+fn enable_terminal_events() -> io::Result<()> {
+    let mut out = io::stdout();
+    execute!(out, EnableMouseCapture, EnableFocusChange)
+}
+
+fn disable_terminal_events() {
+    let mut out = io::stdout();
+    let _ = execute!(out, DisableMouseCapture, DisableFocusChange);
+}
 
 pub(crate) fn run(zoom: Option<Zoom>, focus: Option<String>) -> io::Result<()> {
     // ratatui::try_init installs a panic hook that restores the terminal before unwinding.
@@ -40,7 +53,18 @@ pub(crate) fn run(zoom: Option<Zoom>, focus: Option<String>) -> io::Result<()> {
             format!("albero needs an interactive terminal: {err}"),
         )
     })?;
+    if let Err(err) = enable_terminal_events() {
+        disable_terminal_events();
+        ratatui::restore();
+        return Err(err);
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        disable_terminal_events();
+        previous(info);
+    }));
     let result = run_loop(&mut terminal, zoom, focus);
+    disable_terminal_events();
     ratatui::restore();
     result
 }
@@ -76,6 +100,63 @@ pub(crate) fn dump(
     Ok(out)
 }
 
+struct EventProcessor {
+    mouse: MouseState,
+    focused: bool,
+}
+
+struct BatchOutcome {
+    quit: bool,
+    changed: bool,
+}
+
+impl EventProcessor {
+    fn new() -> Self {
+        Self {
+            mouse: MouseState::default(),
+            focused: true,
+        }
+    }
+
+    fn handle_events(&mut self, events: &[Event], app: &mut App, viewport: Rect) -> BatchOutcome {
+        let mut outcome = BatchOutcome {
+            quit: false,
+            changed: false,
+        };
+        for event in events {
+            match event {
+                Event::Key(key) if self.focused => {
+                    if let Some(action) = input::key_action(*key) {
+                        if action == Action::Quit {
+                            outcome.quit = true;
+                        } else if app.handle_action(action, viewport) {
+                            outcome.changed = true;
+                        }
+                    }
+                }
+                Event::Mouse(mouse) if self.focused => {
+                    if let Some(action) = input::mouse_action(*mouse, &mut self.mouse)
+                        && app.handle_action(action, viewport)
+                    {
+                        outcome.changed = true;
+                    }
+                }
+                Event::Resize(_, _) => outcome.changed = true,
+                Event::FocusGained => {
+                    self.focused = true;
+                    outcome.changed = true;
+                }
+                Event::FocusLost => {
+                    self.focused = false;
+                    self.mouse.cancel();
+                }
+                _ => {}
+            }
+        }
+        outcome
+    }
+}
+
 fn run_loop(
     terminal: &mut DefaultTerminal,
     zoom: Option<Zoom>,
@@ -83,27 +164,58 @@ fn run_loop(
 ) -> io::Result<()> {
     let mut app = App::new(zoom, focus);
     let depth = color_depth::current();
+    let mut processor = EventProcessor::new();
+    let mut dirty = true;
+    let mut last_draw = Instant::now() - Duration::from_secs(1);
     loop {
-        app.poll();
-        terminal.draw(|frame| {
-            app.prepare_view(viewport_for(frame.area()));
-            draw(frame, &mut app, depth);
-        })?;
-        let timeout = if app.is_loading() {
-            LOAD_POLL
-        } else {
-            Duration::from_secs(1)
-        };
-        if event::poll(timeout)? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if is_quit(key.code, key.modifiers) {
-                        return Ok(());
-                    }
-                }
-                Event::Resize(_, _) => {}
-                _ => {}
+        if app.poll() {
+            dirty = true;
+        }
+        let cfg = config::config();
+        let frame_interval =
+            Duration::from_secs_f64(1.0 / f64::from(cfg.scene.interaction_fps.max(1)));
+        let idle_wait = Duration::from_secs_f64(1.0 / f64::from(cfg.scene.idle_fps.max(1)));
+        let now = Instant::now();
+        let due_wait = (last_draw + frame_interval).saturating_duration_since(now);
+        let timeout = if dirty && processor.focused {
+            if app.is_loading() {
+                due_wait.min(LOAD_POLL)
+            } else {
+                due_wait
             }
+        } else if app.is_loading() {
+            LOAD_POLL
+        } else if processor.focused {
+            idle_wait
+        } else {
+            Duration::from_millis(100)
+        };
+
+        let mut events = Vec::new();
+        if event::poll(timeout)? {
+            loop {
+                events.push(event::read()?);
+                if !event::poll(Duration::ZERO)? {
+                    break;
+                }
+            }
+        }
+        let size = terminal.size()?;
+        let viewport = viewport_for(ratatui::layout::Rect::new(0, 0, size.width, size.height));
+        let outcome = processor.handle_events(&events, &mut app, viewport);
+        if outcome.quit {
+            return Ok(());
+        }
+        if outcome.changed {
+            dirty = true;
+        }
+        if dirty && processor.focused && Instant::now() >= last_draw + frame_interval {
+            terminal.draw(|frame| {
+                app.prepare_view(viewport_for(frame.area()));
+                draw(frame, &mut app, depth);
+            })?;
+            last_draw = Instant::now();
+            dirty = false;
         }
     }
 }
@@ -144,7 +256,75 @@ fn infallible(err: Infallible) -> io::Error {
     match err {}
 }
 
-fn is_quit(code: KeyCode, modifiers: KeyModifiers) -> bool {
-    matches!(code, KeyCode::Char('q'))
-        || matches!(code, KeyCode::Char('c' | 'C')) && modifiers.contains(KeyModifiers::CONTROL)
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+    use super::*;
+
+    fn viewport() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0 * CELL_W, 40.0 * CELL_H))
+    }
+
+    #[test]
+    fn hundred_mouse_moves_cause_no_redraw() {
+        let mut app = App::new_test();
+        let mut processor = EventProcessor::new();
+        let events: Vec<Event> = (0..100u16)
+            .map(|i| {
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Moved,
+                    column: i % 120,
+                    row: i % 40,
+                    modifiers: KeyModifiers::NONE,
+                })
+            })
+            .collect();
+        let outcome = processor.handle_events(&events, &mut app, viewport());
+        assert!(!outcome.changed);
+        assert!(!outcome.quit);
+    }
+
+    #[test]
+    fn wheel_burst_applies_fully_and_draws_once() {
+        let mut app = App::new_test();
+        let mut processor = EventProcessor::new();
+        let events: Vec<Event> = (0..5)
+            .map(|_| {
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::ScrollUp,
+                    column: 60,
+                    row: 20,
+                    modifiers: KeyModifiers::NONE,
+                })
+            })
+            .collect();
+        let outcome = processor.handle_events(&events, &mut app, viewport());
+        assert!(outcome.changed);
+        let expected = input::WHEEL_ZOOM_FACTOR.powi(5);
+        assert!(
+            (app.camera_zoom() - expected).abs() < 1e-4,
+            "zoom {} expected {expected}",
+            app.camera_zoom()
+        );
+        let draws = usize::from(outcome.changed);
+        assert_eq!(draws, 1);
+    }
+
+    #[test]
+    fn unfocused_events_do_not_change_or_draw() {
+        let mut app = App::new_test();
+        let mut processor = EventProcessor::new();
+        let lost = processor.handle_events(&[Event::FocusLost], &mut app, viewport());
+        assert!(!lost.changed);
+        let scroll = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 60,
+            row: 20,
+            modifiers: KeyModifiers::NONE,
+        });
+        let outcome = processor.handle_events(&[scroll], &mut app, viewport());
+        assert!(!outcome.changed);
+        assert_eq!(app.camera_zoom(), 1.0);
+    }
 }

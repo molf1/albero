@@ -5,8 +5,6 @@ mod color;
 // remove in T10
 #[allow(dead_code)]
 mod config;
-// remove in T5
-#[allow(dead_code)]
 mod geom2d;
 mod install;
 mod tui;
