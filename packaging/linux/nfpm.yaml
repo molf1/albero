@@ -34,10 +34,6 @@ contents:
     dst: /usr/share/applications/albero.desktop
     file_info:
       mode: 0644
-  - src: assets/icon.png
-    dst: /usr/share/icons/hicolor/512x512/apps/albero.png
-    file_info:
-      mode: 0644
   - src: packaging/linux/package-managed
     dst: /usr/share/albero/package-managed
     file_info:

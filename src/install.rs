@@ -7,11 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-#[cfg(windows)]
-const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
-
-#[cfg(all(unix, not(target_os = "macos")))]
-const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 pub(crate) fn run_cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -263,25 +258,12 @@ fn register_windows(exe: &Path, dir: &Path) -> Result<(), String> {
     let dir_text = dir.to_string_lossy().to_string();
     let uninstall = format!("\"{exe_text}\" uninstall");
     let quiet_uninstall = format!("\"{exe_text}\" uninstall --quiet");
-    let icon_path = config_dirs()
-        .into_iter()
-        .next()
-        .map(|dir| dir.join("albero.ico"));
-    let mut icon_text = exe_text.clone();
-    if let Some(icon_path) = icon_path {
-        if let Some(parent) = icon_path.parent() {
-            fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
-        }
-        if fs::write(&icon_path, ICON_ICO).is_ok() {
-            icon_text = icon_path.to_string_lossy().to_string();
-        }
-    }
     let entries = [
         ("DisplayName", "REG_SZ", "Albero".to_owned()),
         ("DisplayVersion", "REG_SZ", VERSION.to_owned()),
         ("Publisher", "REG_SZ", "molf1".to_owned()),
         ("InstallLocation", "REG_SZ", dir_text.clone()),
-        ("DisplayIcon", "REG_SZ", icon_text),
+        ("DisplayIcon", "REG_SZ", exe_text.clone()),
         ("UninstallString", "REG_SZ", uninstall),
         ("QuietUninstallString", "REG_SZ", quiet_uninstall),
         ("NoModify", "REG_DWORD", "1".to_owned()),
@@ -402,7 +384,6 @@ fn desktop_entry(exe: &Path) -> String {
          Name=Albero\n\
          Comment=Git history, grown as a living bonsai.\n\
          Exec={}\n\
-         Icon=albero\n\
          Terminal=true\n\
          Categories=Development;\n\
          StartupNotify=false\n",
@@ -420,14 +401,6 @@ fn register_linux(exe: &Path) -> Result<(), String> {
     let entry = desktop_entry(exe);
     let desktop = apps.join("albero.desktop");
     fs::write(&desktop, entry).map_err(|err| format!("{}: {err}", desktop.display()))?;
-    let icons = data
-        .join("icons")
-        .join("hicolor")
-        .join("256x256")
-        .join("apps");
-    fs::create_dir_all(&icons).map_err(|err| format!("{}: {err}", icons.display()))?;
-    let icon = icons.join("albero.png");
-    fs::write(&icon, ICON_PNG).map_err(|err| format!("{}: {err}", icon.display()))?;
     Ok(())
 }
 
@@ -437,13 +410,6 @@ fn unregister_linux() {
         return;
     };
     let _ = fs::remove_file(data.join("applications").join("albero.desktop"));
-    let _ = fs::remove_file(
-        data.join("icons")
-            .join("hicolor")
-            .join("256x256")
-            .join("apps")
-            .join("albero.png"),
-    );
 }
 
 fn cleanup_metadata() {
