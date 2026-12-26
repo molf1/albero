@@ -28,15 +28,7 @@ pub(crate) fn run_cli() -> Option<i32> {
                 "Albero — Git history, grown as a living bonsai.\n\n\
                  Usage:\n  \
                  albero                 launch in the current Git repository\n  \
-                 albero --window        force the native window\n  \
-                 albero --sixel         force Sixel inline output\n  \
-                 albero --kitty         force Kitty graphics inline output\n  \
                  albero --config <path> use a config file\n  \
-                 albero --screenshot <png> save a native-window screenshot and exit\n  \
-                 albero --raster <png>  save CPU-rasterizer frame as PNG\n  \
-                 albero --zoom <x|max>  zoom for screenshot or raster PNG\n  \
-                 albero --focus <branch> center screenshot or raster on a branch\n  \
-                 albero --debug-positions draw debug commit markers\n  \
                  albero register [--quiet] register desktop integration and uninstaller\n  \
                  albero uninstall [--quiet] remove Albero from this computer\n  \
                  albero --version       print version\n  \

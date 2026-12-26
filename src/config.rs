@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::Color32;
+use crate::color::Color32;
 use notify::Watcher;
 use serde::Deserialize;
 
