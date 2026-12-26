@@ -167,8 +167,14 @@ fn run_loop(
     let mut processor = EventProcessor::new();
     let mut dirty = true;
     let mut last_draw = Instant::now() - Duration::from_secs(1);
+    let mut config_revision = config::revision();
     loop {
         if app.poll() {
+            dirty = true;
+        }
+        let revision = config::revision();
+        if revision != config_revision {
+            config_revision = revision;
             dirty = true;
         }
         let cfg = config::config();

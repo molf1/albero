@@ -865,9 +865,6 @@ fn reload_config_file(path: &Path) {
         },
         Err(err) => Some(format!("config {}: {err}", path.display())),
     };
-    if let Some(warning) = &warning {
-        eprintln!("albero: {warning}");
-    }
     set_warning(warning);
     notify_reload();
 }
