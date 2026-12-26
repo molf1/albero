@@ -107,6 +107,10 @@ pub(super) struct CommitCell {
     pub agg: CellAgg,
 }
 
+fn marker_rect(cx: i32, cy: i32, reach: i32) -> CellRect {
+    CellRect::new(cx - reach, cy, reach * 2 + 1, 1)
+}
+
 pub(super) struct CommitLayer {
     pub markers: Vec<Marker>,
     pub cells: Vec<CommitCell>,
@@ -336,10 +340,7 @@ pub(super) fn paint_markers(
         };
         put_colored(buf, cx, cy, ch, color, depth);
         let reach = if head || selected || is_merge { 2 } else { 1 };
-        symbol_rects.push((
-            idx,
-            CellRect::new(cx - reach, cy - reach, reach * 2 + 1, reach * 2 + 1),
-        ));
+        symbol_rects.push((idx, marker_rect(cx, cy, reach)));
         markers.push(Marker {
             id: node.commit_id.clone(),
             cell: (cx, cy),
@@ -489,10 +490,7 @@ pub(super) fn build_layer(
             continue;
         };
         put_colored(buf, cx, cy, ch, marker_color, depth);
-        symbol_rects.push((
-            rep,
-            CellRect::new(cx - reach, cy - reach, reach * 2 + 1, reach * 2 + 1),
-        ));
+        symbol_rects.push((rep, marker_rect(cx, cy, reach)));
         markers.push(Marker {
             id: node.commit_id.clone(),
             cell: (cx, cy),
@@ -889,6 +887,95 @@ mod tests {
             "marker must sit left of subject: marker x={}, subject x={pos}",
             marker_cell.0
         );
+    }
+
+    #[test]
+    fn adjacent_row_commits_keep_labels_on_their_marker_rows() {
+        let temp = TempRepo::new();
+        let (layout, path) = make_repo_layout(&temp);
+        let width = 80u16;
+        let height = 24u16;
+        let viewport = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(
+                f32::from(width) * super::super::grid::CELL_W,
+                f32::from(height) * super::super::grid::CELL_H,
+            ),
+        );
+        let camera = CanvasCamera::new(TreePoint { x: 0.0, y: 0.0 }, 1.0);
+        let center = viewport.center();
+        let cell_world = |col: i32, row: i32| {
+            let x = viewport.left() + (col as f32 + 0.5) * super::super::grid::CELL_W - center.x;
+            let y = viewport.top() + (row as f32 + 0.5) * super::super::grid::CELL_H - center.y;
+            GP::new(x, y)
+        };
+        let cells = vec![
+            CommitCell {
+                index: 0,
+                agg: CellAgg {
+                    center: cell_world(20, 10),
+                    count: 1,
+                    newest: 0,
+                    branch: 0,
+                },
+            },
+            CommitCell {
+                index: 1,
+                agg: CellAgg {
+                    center: cell_world(20, 11),
+                    count: 1,
+                    newest: 0,
+                    branch: 0,
+                },
+            },
+        ];
+        let layer = CommitLayer {
+            markers: Vec::new(),
+            cells,
+            lod: CommitLod {
+                appear: 1.0,
+                dot: 0.0,
+                diamond: 0.0,
+                hash: 0.0,
+                subject: 1.0,
+            },
+            camera,
+            viewport,
+            marker_reveal: 1.0,
+        };
+        let symbol_rects = vec![(0, marker_rect(20, 10, 1)), (1, marker_rect(20, 11, 1))];
+        let repo = Repository::open(&path).unwrap();
+        let subjects = [
+            repo.commit_subject(&layout.nodes[0].commit_id).unwrap(),
+            repo.commit_subject(&layout.nodes[1].commit_id).unwrap(),
+        ];
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, width, height));
+        let mut reserved = Vec::new();
+        let mut store = SubjectStore::default();
+        paint_labels(
+            &mut buf,
+            &layout,
+            &layer,
+            None,
+            None,
+            1,
+            path.to_str().unwrap(),
+            &mut store,
+            ColorDepth::Rgb,
+            &mut reserved,
+            &symbol_rects,
+        );
+        let find_row = |buf: &Buffer, needle: &str| {
+            (0..height).find(|&y| {
+                let mut row = String::new();
+                for x in 0..width {
+                    row.push_str(buf[(x, y)].symbol());
+                }
+                row.contains(needle)
+            })
+        };
+        assert_eq!(find_row(&buf, &subjects[0]), Some(10), "{subjects:?}");
+        assert_eq!(find_row(&buf, &subjects[1]), Some(11), "{subjects:?}");
     }
 
     #[test]
