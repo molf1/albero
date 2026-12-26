@@ -29,6 +29,9 @@ pub(crate) fn run_cli() -> Option<i32> {
                  Usage:\n  \
                  albero                 launch in the current Git repository\n  \
                  albero --config <path> use a config file\n  \
+                 albero --dump <COLSxROWS> print one frame as plain text and exit\n  \
+                 albero --zoom <x|max>  zoom for dump\n  \
+                 albero --focus <branch> center dump on a branch\n  \
                  albero register [--quiet] register desktop integration and uninstaller\n  \
                  albero uninstall [--quiet] remove Albero from this computer\n  \
                  albero --version       print version\n  \
