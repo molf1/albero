@@ -10,7 +10,7 @@ use ratatui::style::{Modifier, Style};
 
 use super::color_depth::{ColorDepth, ratatui_color};
 use super::inspector::{display_path_bytes, format_mode, format_size};
-use super::text::{slice_columns, truncate_width, write_text};
+use super::text::{display_width, slice_columns, truncate_width, write_text};
 use super::tree::CellRect;
 use crate::color::Color32;
 use crate::config;
@@ -22,6 +22,7 @@ pub(crate) static FORMATTED_LINES: std::sync::atomic::AtomicUsize =
 pub(crate) struct DiffMetrics {
     pub view_height: i32,
     pub total_rows: i32,
+    pub h_scrollable: bool,
 }
 
 pub(crate) fn format_hunk_header(
@@ -92,7 +93,7 @@ pub(crate) fn sanitize_diff_content(content: &str) -> String {
     out
 }
 
-pub(crate) fn format_diff_line(line: &DiffLine, digits: usize) -> String {
+fn format_diff_parts(line: &DiffLine, digits: usize) -> (String, String) {
     #[cfg(test)]
     FORMATTED_LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let number = match line.kind {
@@ -107,10 +108,15 @@ pub(crate) fn format_diff_line(line: &DiffLine, digits: usize) -> String {
         DiffLineKind::Addition => '+',
         DiffLineKind::Deletion => '-',
     };
-    format!(
-        "{number_col} {prefix}{}",
-        sanitize_diff_content(&line.content)
+    (
+        format!("{number_col} {prefix}"),
+        sanitize_diff_content(&line.content),
     )
+}
+
+pub(crate) fn format_diff_line(line: &DiffLine, digits: usize) -> String {
+    let (gutter, code) = format_diff_parts(line, digits);
+    format!("{gutter}{code}")
 }
 
 pub(crate) fn diff_line_color(kind: DiffLineKind) -> Color32 {
@@ -257,14 +263,15 @@ fn draw_hunks<'a>(
     scroll: &mut i32,
     h_scroll: &mut i32,
     depth: ColorDepth,
-) -> (i32, i32) {
+) -> (i32, i32, bool) {
     let view_height = rect.h.max(0);
     let total: i32 = hunks.clone().into_iter().map(hunk_rows).sum();
     let max_scroll = (total - view_height).max(0);
     *scroll = (*scroll).clamp(0, max_scroll);
     *h_scroll = (*h_scroll).max(0);
+    let mut h_scrollable = *h_scroll > 0;
     if rect.w <= 0 || view_height <= 0 {
-        return (view_height, total);
+        return (view_height, total, h_scrollable);
     }
     let digits = gutter_digits_views(hunks.clone());
     let theme = config::theme();
@@ -280,7 +287,7 @@ fn draw_hunks<'a>(
                 hunk.new_start,
                 hunk.new_lines,
             );
-            let shown = slice_columns(&header, *h_scroll, rect.w);
+            let shown = slice_columns(&header, 0, rect.w);
             write_line(
                 buf,
                 rect.x,
@@ -304,30 +311,55 @@ fn draw_hunks<'a>(
         row += start;
         for line in hunk.lines.iter().skip(start as usize) {
             if drawn >= view_height {
-                return (view_height, total);
+                return (view_height, total, h_scrollable);
             }
             if row >= *scroll {
                 let full = format_diff_line(line, digits);
-                let shown = slice_columns(&full, *h_scroll, rect.w);
-                write_line(
-                    buf,
-                    rect.x,
-                    rect.y + drawn,
-                    rect.w,
-                    &shown,
-                    diff_line_color(line.kind),
-                    depth,
-                );
+                let split = (digits + 2).min(full.len());
+                let (gutter, code) = full.split_at(split);
+                let color = diff_line_color(line.kind);
+                let gutter_w = display_width(gutter).min(rect.w);
+                let code_w = (rect.w - gutter_w).max(0);
+                if display_width(code) > code_w {
+                    h_scrollable = true;
+                }
+                if *h_scroll == 0 {
+                    let shown = slice_columns(&full, 0, rect.w);
+                    write_line(buf, rect.x, rect.y + drawn, rect.w, &shown, color, depth);
+                } else {
+                    let shown_gutter = slice_columns(gutter, 0, rect.w);
+                    write_line(
+                        buf,
+                        rect.x,
+                        rect.y + drawn,
+                        rect.w,
+                        &shown_gutter,
+                        color,
+                        depth,
+                    );
+                    if code_w > 0 {
+                        let shown_code = slice_columns(code, *h_scroll, code_w);
+                        write_line(
+                            buf,
+                            rect.x + gutter_w,
+                            rect.y + drawn,
+                            code_w,
+                            &shown_code,
+                            color,
+                            depth,
+                        );
+                    }
+                }
                 drawn += 1;
             }
             row += 1;
             if !line.has_newline {
                 if drawn >= view_height {
-                    return (view_height, total);
+                    return (view_height, total, h_scrollable);
                 }
                 if row >= *scroll {
                     let full = "\\ No newline at end of file";
-                    let shown = slice_columns(full, *h_scroll, rect.w);
+                    let shown = slice_columns(full, 0, rect.w);
                     write_line(
                         buf,
                         rect.x,
@@ -343,7 +375,7 @@ fn draw_hunks<'a>(
             }
         }
     }
-    (view_height, total)
+    (view_height, total, h_scrollable)
 }
 
 pub(crate) fn draw_text_diff(
@@ -353,7 +385,7 @@ pub(crate) fn draw_text_diff(
     scroll: &mut i32,
     h_scroll: &mut i32,
     depth: ColorDepth,
-) -> (i32, i32) {
+) -> (i32, i32, bool) {
     let hunks = text.hunks.iter().map(|hunk| HunkView {
         old_start: hunk.old_start,
         old_lines: hunk.old_lines,
@@ -377,6 +409,7 @@ pub(crate) fn draw_content(
         return DiffMetrics {
             view_height: 0,
             total_rows: 0,
+            h_scrollable: false,
         };
     }
     if state.selected_file_path().is_none() {
@@ -392,6 +425,7 @@ pub(crate) fn draw_content(
         return DiffMetrics {
             view_height: rect.h,
             total_rows: 0,
+            h_scrollable: false,
         };
     }
     if state.is_diff_loading() {
@@ -407,6 +441,7 @@ pub(crate) fn draw_content(
         return DiffMetrics {
             view_height: rect.h,
             total_rows: 0,
+            h_scrollable: false,
         };
     }
     if let Some(error) = state.diff_error() {
@@ -428,6 +463,7 @@ pub(crate) fn draw_content(
         return DiffMetrics {
             view_height: rect.h,
             total_rows: 0,
+            h_scrollable: false,
         };
     }
     let Some(diff) = state.diff() else {
@@ -443,6 +479,7 @@ pub(crate) fn draw_content(
         return DiffMetrics {
             view_height: rect.h,
             total_rows: 0,
+            h_scrollable: false,
         };
     };
     let (kind_label, kind_color) = match diff.change_kind {
@@ -483,6 +520,7 @@ pub(crate) fn draw_content(
         return DiffMetrics {
             view_height: 0,
             total_rows: total_rows(diff),
+            h_scrollable: false,
         };
     }
     match &diff.content {
@@ -500,12 +538,15 @@ pub(crate) fn draw_content(
                 return DiffMetrics {
                     view_height: body.h,
                     total_rows: 0,
+                    h_scrollable: false,
                 };
             }
-            let (view_height, total) = draw_text_diff(buf, body, text, scroll, h_scroll, depth);
+            let (view_height, total, h_scrollable) =
+                draw_text_diff(buf, body, text, scroll, h_scroll, depth);
             DiffMetrics {
                 view_height,
                 total_rows: total,
+                h_scrollable,
             }
         }
         DiffContent::Binary => {
@@ -521,6 +562,7 @@ pub(crate) fn draw_content(
             DiffMetrics {
                 view_height: body.h,
                 total_rows: 0,
+                h_scrollable: false,
             }
         }
         DiffContent::UnsupportedText => {
@@ -536,6 +578,7 @@ pub(crate) fn draw_content(
             DiffMetrics {
                 view_height: body.h,
                 total_rows: 0,
+                h_scrollable: false,
             }
         }
         DiffContent::Submodule => {
@@ -551,6 +594,7 @@ pub(crate) fn draw_content(
             DiffMetrics {
                 view_height: body.h,
                 total_rows: 0,
+                h_scrollable: false,
             }
         }
         DiffContent::Oversized(limit) => {
@@ -568,6 +612,7 @@ pub(crate) fn draw_content(
             DiffMetrics {
                 view_height: body.h,
                 total_rows: 0,
+                h_scrollable: false,
             }
         }
     }
@@ -604,7 +649,7 @@ mod tests {
         let mut scroll = 0;
         let mut h_scroll = 0;
         let before = FORMATTED_LINES.load(std::sync::atomic::Ordering::Relaxed);
-        let (height, total) = draw_hunks(
+        let (height, total, _) = draw_hunks(
             &mut buf,
             rect,
             std::iter::once(HunkView {
@@ -682,6 +727,57 @@ mod tests {
         assert_eq!(format_diff_line(&addition, 2), "12 +added");
         assert_eq!(format_diff_line(&deletion, 2), " 3 -removed");
         assert_eq!(format_diff_line(&context, 2), "13  same");
+    }
+
+    #[test]
+    fn horizontal_scroll_keeps_gutter_fixed_and_reveals_long_lines() {
+        let lines = vec![DiffLine {
+            kind: DiffLineKind::Addition,
+            old_line: None,
+            new_line: Some(1),
+            content: "0123456789abcdefghij".to_owned(),
+            has_newline: true,
+        }];
+        let hunk = HunkView {
+            old_start: 1,
+            old_lines: 0,
+            new_start: 1,
+            new_lines: 1,
+            lines: &lines,
+        };
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 14, 3));
+        let rect = CellRect::new(0, 0, 14, 3);
+        let mut scroll = 0;
+        let mut h_scroll = 0;
+        let (_, _, scrollable) = draw_hunks(
+            &mut buf,
+            rect,
+            std::iter::once(hunk),
+            &mut scroll,
+            &mut h_scroll,
+            ColorDepth::Rgb,
+        );
+        assert!(scrollable);
+        let row =
+            |buf: &Buffer, y: u16| -> String { (0..14).map(|x| buf[(x, y)].symbol()).collect() };
+        let first = row(&buf, 1);
+        assert!(first.starts_with(" 1 +"), "{first}");
+        assert!(first.contains("0123"), "{first}");
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 14, 3));
+        h_scroll = 8;
+        let (_, _, scrollable) = draw_hunks(
+            &mut buf,
+            rect,
+            std::iter::once(hunk),
+            &mut scroll,
+            &mut h_scroll,
+            ColorDepth::Rgb,
+        );
+        assert!(scrollable);
+        let second = row(&buf, 1);
+        assert!(second.starts_with(" 1 +"), "{second}");
+        assert!(second.contains("89ab"), "{second}");
+        assert_ne!(first, second);
     }
 
     #[test]

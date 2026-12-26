@@ -224,6 +224,9 @@ pub(crate) fn paint(
             depth,
         );
     }
+    if rel_zoom >= 4.0 && rel_zoom.is_finite() {
+        effects::paint_skeleton(buf, scene, ctx.camera, ctx.viewport, depth);
+    }
     effects::paint_ambient(
         buf,
         scene,
@@ -414,6 +417,57 @@ mod tests {
         let moving_a = render_at(&layout, 0.25, false);
         let moving_b = render_at(&layout, 7.75, false);
         assert_ne!(cells(&moving_a), cells(&moving_b));
+    }
+
+    #[test]
+    fn max_zoom_keeps_solid_skeleton_glyphs() {
+        let layout = layered_layout();
+        let width = 80u16;
+        let height = 24u16;
+        let viewport = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(f32::from(width) * CELL_W, f32::from(height) * CELL_H),
+        );
+        let initial = initial_camera(
+            &layout.bounds,
+            viewport,
+            None,
+            tree_maturity(layout.nodes.len()),
+        );
+        let node = layout
+            .nodes
+            .iter()
+            .find(|n| n.commit_id == layout.nodes[0].commit_id)
+            .unwrap();
+        let camera = CanvasCamera::new(node.position, initial.zoom * 4.0);
+        let head = layout.nodes[0].commit_id.as_str();
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, width, height));
+        let mut grid = GlyphGrid::default();
+        let mut subjects = SubjectStore::default();
+        let ctx = TreePaint {
+            layout: &layout,
+            camera: &camera,
+            initial_zoom: initial.zoom,
+            viewport,
+            generation: 1,
+            repo_path: "",
+            selected_id: Some(head),
+            head_id: Some(head),
+            normal_spatial: None,
+            normal_indices: &[],
+            tree_only: false,
+            reveal: 1.0,
+            time: 0.0,
+            reduced: true,
+            reserved: &[],
+        };
+        paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
+        let blocks = buf
+            .content
+            .iter()
+            .filter(|cell| cell.symbol() == "█")
+            .count();
+        assert!(blocks > 0, "expected solid skeleton blocks at max zoom");
     }
 
     #[test]

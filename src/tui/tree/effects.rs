@@ -2,7 +2,7 @@
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
 use albero_core::geom::{GP, hash_u};
-use albero_core::layout::{Scene, WoodRibbon};
+use albero_core::layout::{Scene, WoodRibbon, WoodRole};
 use albero_core::tree_layout::TreePoint;
 use ratatui::buffer::Buffer;
 
@@ -317,6 +317,100 @@ fn paint_comets(
     }
 }
 
+const BRAILLE_BITS: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+
+fn braille_glyph(bits: u8) -> char {
+    if bits == 0xff {
+        '█'
+    } else {
+        char::from_u32(0x2800 + u32::from(bits)).unwrap_or('█')
+    }
+}
+
+fn put_disc_cell(
+    buf: &mut Buffer,
+    x: i32,
+    y: i32,
+    ch: char,
+    fg: crate::color::Color32,
+    bg: crate::color::Color32,
+    depth: ColorDepth,
+) {
+    let area = buf.area;
+    if x < i32::from(area.left())
+        || x >= i32::from(area.right())
+        || y < i32::from(area.top())
+        || y >= i32::from(area.bottom())
+    {
+        return;
+    }
+    if let Some(cell) = buf.cell_mut((x as u16, y as u16)) {
+        let mut bytes = [0u8; 4];
+        cell.set_symbol(ch.encode_utf8(&mut bytes));
+        cell.fg = ratatui_color(fg, depth);
+        cell.bg = ratatui_color(bg, depth);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_disc(
+    buf: &mut Buffer,
+    viewport: crate::geom2d::Rect,
+    center: Pos2,
+    radius: f32,
+    alpha: f32,
+    halo: f32,
+    sun_color: crate::color::Color32,
+    bg: crate::color::Color32,
+    horizon_y: f32,
+    depth: ColorDepth,
+) {
+    let outer = radius * 1.35;
+    let (c0, r0) = screen_to_cell(buf, viewport, Pos2::new(center.x - outer, center.y - outer));
+    let (c1, r1) = screen_to_cell(buf, viewport, Pos2::new(center.x + outer, center.y + outer));
+    let area = buf.area;
+    let c0 = c0.max(i32::from(area.left()));
+    let c1 = c1.min(i32::from(area.right()) - 1);
+    let r0 = r0.max(i32::from(area.top()));
+    let r1 = r1.min(i32::from(area.bottom()) - 1);
+    let core_radius2 = radius * radius;
+    let halo_radius2 = outer * outer;
+    let core_fg = blend_background(sun_color, alpha);
+    let halo_fg = blend_background(sun_color, halo);
+    for row in r0..=r1 {
+        for col in c0..=c1 {
+            let mid = cell_center_screen(buf, viewport, col, row);
+            let mut core_bits = 0u8;
+            let mut halo_bits = 0u8;
+            for (sx, column) in BRAILLE_BITS.iter().enumerate() {
+                for (sy, bit) in column.iter().enumerate() {
+                    let p = Pos2::new(
+                        mid.x + ((sx as f32 + 0.5) / 2.0 - 0.5) * super::CELL_W,
+                        mid.y + ((sy as f32 + 0.5) / 4.0 - 0.5) * super::CELL_H,
+                    );
+                    if p.y > horizon_y {
+                        continue;
+                    }
+                    let dx = p.x - center.x;
+                    let dy = p.y - center.y;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= core_radius2 {
+                        core_bits |= bit;
+                    }
+                    if halo > 0.003 && d2 <= halo_radius2 {
+                        halo_bits |= bit;
+                    }
+                }
+            }
+            if core_bits != 0 {
+                put_disc_cell(buf, col, row, braille_glyph(core_bits), core_fg, bg, depth);
+            } else if halo_bits != 0 {
+                put_disc_cell(buf, col, row, braille_glyph(halo_bits), halo_fg, bg, depth);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_rising_sun(
     buf: &mut Buffer,
@@ -369,37 +463,18 @@ fn paint_rising_sun(
     } else {
         0.0
     };
-    let (c0, r0) = screen_to_cell(
+    paint_disc(
         buf,
         viewport,
-        Pos2::new(center.x - radius * 1.35, center.y - radius * 1.35),
+        center,
+        radius,
+        alpha,
+        halo,
+        sun_color,
+        theme.background,
+        horizon_y,
+        depth,
     );
-    let (c1, r1) = screen_to_cell(
-        buf,
-        viewport,
-        Pos2::new(center.x + radius * 1.35, center.y + radius * 1.35),
-    );
-    let area = buf.area;
-    let c0 = c0.max(i32::from(area.left()));
-    let c1 = c1.min(i32::from(area.right()) - 1);
-    let r0 = r0.max(i32::from(area.top()));
-    let r1 = r1.min(i32::from(area.bottom()) - 1);
-    for row in r0..=r1 {
-        for col in c0..=c1 {
-            let p = cell_center_screen(buf, viewport, col, row);
-            if p.y > horizon_y {
-                continue;
-            }
-            let nx = (p.x - center.x) / radius;
-            let ny = (p.y - center.y) / radius;
-            let d2 = nx * nx + ny * ny;
-            if d2 <= 1.0 {
-                put_bg(buf, col, row, blend_background(sun_color, alpha), depth);
-            } else if halo > 0.003 && d2 <= 1.35 * 1.35 {
-                put_bg(buf, col, row, blend_background(sun_color, halo), depth);
-            }
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -719,40 +794,112 @@ pub(super) fn paint_silhouette(
             prev = next;
         }
     }
-    let base = config::mix(theme.wood_dark, theme.wood_light, 0.40);
-    let (color, alpha) = if theme.is_monochrome() {
-        (theme.muted, (alpha * 6.0).min(0.62))
-    } else {
-        (base, alpha)
-    };
-    let color = blend_background(color, alpha);
-    for ribbon in scene.ribbons.iter().chain(scene.roots.iter()) {
-        add_ribbon_silhouette(buf, camera, viewport, ribbon, color, depth);
-    }
 }
 
-fn add_ribbon_silhouette(
+#[allow(clippy::too_many_arguments)]
+fn stamp_skeleton_ribbon(
     buf: &mut Buffer,
     camera: &CanvasCamera,
     viewport: crate::geom2d::Rect,
     ribbon: &WoodRibbon,
-    color: crate::color::Color32,
+    base_tone: f32,
+    min_cells: i32,
+    max_cells: i32,
     depth: ColorDepth,
 ) {
     if ribbon.pts.len() < 2 {
         return;
     }
+    let zoom = camera.zoom.max(1e-6);
+    let width_px = ribbon.w0.max(ribbon.w1).max(1.0) * zoom;
+    let cells = ((width_px / super::CELL_W * 0.35).round() as i32).clamp(min_cells, max_cells);
     for pair in ribbon.pts.windows(2) {
         let a = to_screen(camera, viewport, pair[0]);
         let b = to_screen(camera, viewport, pair[1]);
-        if a.x.max(b.x) < viewport.left()
-            || a.x.min(b.x) > viewport.right()
-            || a.y.max(b.y) < viewport.top()
-            || a.y.min(b.y) > viewport.bottom()
+        if a.x.max(b.x) < viewport.left() - 32.0
+            || a.x.min(b.x) > viewport.right() + 32.0
+            || a.y.max(b.y) < viewport.top() - 32.0
+            || a.y.min(b.y) > viewport.bottom() + 32.0
         {
             continue;
         }
-        plot_segment(buf, viewport, a, b, Some('.'), color, depth);
+        let delta = b - a;
+        let len = delta.length();
+        if len < 0.1 {
+            continue;
+        }
+        let tangent = delta * (1.0 / len);
+        let normal = Vec2::new(-tangent.y, tangent.x);
+        let nx = normal.x / super::CELL_W;
+        let ny = normal.y / super::CELL_H;
+        let nl = (nx * nx + ny * ny).sqrt().max(1e-4);
+        let step = Vec2::new(nx / nl * super::CELL_W, ny / nl * super::CELL_H);
+        let lit_sign = if normal.x * -0.72 + normal.y * -0.69 >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let steps = ((len / (super::CELL_H * 0.38)).ceil() as usize).clamp(1, 512);
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let p = a.lerp(b, t);
+            for idx in 0..cells {
+                let frac = if cells <= 1 {
+                    0.0
+                } else {
+                    (idx as f32 / (cells - 1) as f32) * 2.0 - 1.0
+                };
+                let lateral = step * (idx as f32 - (cells - 1) as f32 * 0.5);
+                let q = p + lateral;
+                let (col, row) = screen_to_cell(buf, viewport, q);
+                let tone = (base_tone + 0.16 * frac * lit_sign).clamp(0.35, 0.95);
+                let color = tone_color(GlyphRole::Wood, tone, 1.0, [0, 0, 0]);
+                put_colored(buf, col, row, '█', color, depth);
+            }
+        }
+    }
+}
+
+pub(super) fn paint_skeleton(
+    buf: &mut Buffer,
+    scene: &Scene,
+    camera: &CanvasCamera,
+    viewport: crate::geom2d::Rect,
+    depth: ColorDepth,
+) {
+    let zoom = camera.zoom.max(1e-6);
+    let margin = 120.0 / zoom;
+    let min_x = camera.center.x - viewport.width() * 0.5 / zoom - margin;
+    let max_x = camera.center.x + viewport.width() * 0.5 / zoom + margin;
+    let min_y = camera.center.y - viewport.height() * 0.5 / zoom - margin;
+    let max_y = camera.center.y + viewport.height() * 0.5 / zoom + margin;
+    for ribbon in &scene.ribbons {
+        if ribbon.max.x < min_x
+            || ribbon.min.x > max_x
+            || ribbon.max.y < min_y
+            || ribbon.min.y > max_y
+        {
+            continue;
+        }
+        let (tone, min_cells, max_cells) = match ribbon.role {
+            WoodRole::Trunk => (0.84, 3, 5),
+            WoodRole::Limb => (0.78, 2, 4),
+            WoodRole::Bough => (0.68, 1, 3),
+            WoodRole::Twig => continue,
+        };
+        stamp_skeleton_ribbon(
+            buf, camera, viewport, ribbon, tone, min_cells, max_cells, depth,
+        );
+    }
+    for ribbon in &scene.roots {
+        if ribbon.max.x < min_x
+            || ribbon.min.x > max_x
+            || ribbon.max.y < min_y
+            || ribbon.min.y > max_y
+        {
+            continue;
+        }
+        stamp_skeleton_ribbon(buf, camera, viewport, ribbon, 0.58, 1, 2, depth);
     }
 }
 
@@ -925,5 +1072,55 @@ fn draw_leaf(
         let q = Pos2::new(at.x - normal.x * reach, at.y - normal.y * reach);
         plot_segment(buf, viewport, at, p, None, vein, depth);
         plot_segment(buf, viewport, at, q, None, vein, depth);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sun_disc_uses_blocks_and_braille_for_a_round_shape() {
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 24, 12));
+        let viewport = crate::geom2d::Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(
+                24.0 * crate::tui::tree::CELL_W,
+                12.0 * crate::tui::tree::CELL_H,
+            ),
+        );
+        let center = viewport.center();
+        paint_disc(
+            &mut buf,
+            viewport,
+            center,
+            48.0,
+            0.9,
+            0.0,
+            crate::config::rgb(200, 40, 40),
+            crate::config::theme().background,
+            viewport.bottom(),
+            ColorDepth::Rgb,
+        );
+        let mut full = 0usize;
+        let mut braille = 0usize;
+        for y in 0..12 {
+            for x in 0..24 {
+                let symbol = buf[(x, y)].symbol();
+                if symbol == "█" {
+                    full += 1;
+                } else if symbol
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| (0x2801..=0x28ff).contains(&(ch as u32)))
+                {
+                    braille += 1;
+                }
+            }
+        }
+        assert!(full > 0, "expected solid block cells in the sun core");
+        assert!(braille > 0, "expected braille cells on the rounded edge");
+        assert_eq!(buf[(0, 0)].symbol(), " ");
+        assert_eq!(buf[(23, 11)].symbol(), " ");
     }
 }

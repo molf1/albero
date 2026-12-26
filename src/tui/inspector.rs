@@ -791,6 +791,12 @@ pub(crate) fn draw(
         inspector.diff_height = metrics.view_height;
         inspector.diff_width = diff_inner.w;
         inspector.diff_total_rows = metrics.total_rows;
+        if metrics.h_scrollable && diff_rect.w >= 6 && diff_rect.h >= 2 {
+            let style = Style::default()
+                .bg(ratatui_color(theme.background, depth))
+                .fg(ratatui_color(theme.secondary(), depth));
+            write_text(buf, diff_rect.right() - 2, diff_rect.y, 1, "↔", style);
+        }
     } else {
         inspector.diff_height = 0;
         inspector.diff_width = 0;
@@ -866,6 +872,17 @@ mod tests {
         assert_eq!(right.right(), 119);
         let small = CellRect::new(0, 0, 80, 24);
         assert_eq!(panel_rect(small, 80.0 * 8.8, Some(0.0)), small);
+    }
+
+    #[test]
+    fn narrow_diff_panel_uses_full_terminal_width() {
+        let area = CellRect::new(0, 0, 80, 24);
+        let panel = panel_rect(area, 80.0 * 8.8, Some(480.0));
+        assert_eq!(panel, area);
+        let (commit, diff) = split_rects(panel);
+        assert_eq!(commit.w, 80);
+        assert_eq!(diff.w, 80);
+        assert_eq!(diff.x, 0);
     }
 
     #[test]
