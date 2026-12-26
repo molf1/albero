@@ -4,6 +4,7 @@
 mod app;
 mod camera;
 mod color_depth;
+mod hud;
 mod input;
 mod text;
 mod tree;
@@ -18,8 +19,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::style::{Color, Style};
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Block;
 use ratatui::{DefaultTerminal, Frame, Terminal};
 
 use crate::Zoom;
@@ -30,7 +30,7 @@ use crate::geom2d::{Pos2, Rect, Vec2};
 use app::App;
 use color_depth::ColorDepth;
 use input::{Action, MouseState};
-use tree::{CELL_H, CELL_W};
+use tree::{CELL_H, CELL_W, CellRect};
 
 const DUMP_TIMEOUT: Duration = Duration::from_secs(20);
 const LOAD_POLL: Duration = Duration::from_millis(50);
@@ -168,13 +168,16 @@ fn run_loop(
     let mut dirty = true;
     let mut last_draw = Instant::now() - Duration::from_secs(1);
     let mut config_revision = config::revision();
+    let mut config_warning = config::warning();
     loop {
         if app.poll() {
             dirty = true;
         }
         let revision = config::revision();
-        if revision != config_revision {
+        let warning = config::warning();
+        if revision != config_revision || warning != config_warning {
             config_revision = revision;
+            config_warning = warning;
             dirty = true;
         }
         let cfg = config::config();
@@ -234,14 +237,12 @@ fn draw(frame: &mut Frame, app: &mut App, depth: ColorDepth) {
         .bg(ratatui_color(theme.background, depth))
         .fg(ratatui_color(theme.text, depth));
     frame.render_widget(Block::default().style(style), area);
-    app.paint_tree(frame.buffer_mut(), viewport, depth);
-    if area.height > 0 {
-        let title_area = ratatui::layout::Rect::new(area.x, area.y, area.width, 1);
-        frame.render_widget(
-            Paragraph::new(Line::from(app.title())).style(style),
-            title_area,
-        );
-    }
+    let hud_input = app.hud_input();
+    let buf = frame.buffer_mut();
+    let cell_area = CellRect::from_buffer(buf);
+    let layout = hud::layout(cell_area, &hud_input);
+    app.paint_tree(buf, viewport, depth, &layout.reserved);
+    hud::draw(buf, &layout, depth);
 }
 
 fn viewport_for(area: ratatui::layout::Rect) -> Rect {

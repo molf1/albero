@@ -16,8 +16,9 @@ use ratatui::buffer::Buffer;
 
 use super::camera::{self, CanvasState, hit_test_node};
 use super::color_depth::ColorDepth;
+use super::hud::HudInput;
 use super::input::{Action, Direction};
-use super::tree::{self, CELL_H, CELL_W, GlyphGrid, SubjectStore};
+use super::tree::{self, CELL_H, CELL_W, CellRect, GlyphGrid, SubjectStore};
 use crate::Zoom;
 use crate::config;
 use crate::geom2d::{Pos2, Rect, Vec2};
@@ -25,19 +26,9 @@ use crate::geom2d::{Pos2, Rect, Vec2};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AppStatus {
     Loading,
-    Empty {
-        name: String,
-        commits: usize,
-    },
-    Error {
-        name: Option<String>,
-        commits: usize,
-        message: String,
-    },
-    Ready {
-        name: String,
-        commits: usize,
-    },
+    Empty,
+    Error(String),
+    Ready,
 }
 
 pub(crate) struct App {
@@ -114,30 +105,18 @@ impl App {
             return AppStatus::Loading;
         }
         if let Some(error) = self.state.error() {
-            return AppStatus::Error {
-                name,
-                commits,
-                message: error.message.clone(),
-            };
+            return AppStatus::Error(error.message.clone());
         }
         if let Some(error) = &self.startup_error {
-            return AppStatus::Error {
-                name,
-                commits,
-                message: error.clone(),
-            };
+            return AppStatus::Error(error.clone());
         }
-        let Some(name) = name else {
-            return AppStatus::Error {
-                name: None,
-                commits,
-                message: "not a git repository".to_owned(),
-            };
-        };
+        if name.is_none() {
+            return AppStatus::Error("not a git repository".to_owned());
+        }
         if commits == 0 {
-            AppStatus::Empty { name, commits }
+            AppStatus::Empty
         } else {
-            AppStatus::Ready { name, commits }
+            AppStatus::Ready
         }
     }
 
@@ -145,30 +124,19 @@ impl App {
         matches!(self.status(), AppStatus::Loading)
     }
 
-    pub(crate) fn title(&self) -> String {
-        let title = match self.status() {
-            AppStatus::Loading => {
-                let name = self
-                    .state
-                    .repository()
-                    .map(|repo| repo.display_name())
-                    .unwrap_or_else(|| "albero".to_owned());
-                format!("{name}  {} commits  loading", self.state.commit_count())
-            }
-            AppStatus::Empty { name, commits } => format!("{name}  {commits} commits  empty"),
-            AppStatus::Error {
-                name,
-                commits,
-                message,
-            } => {
-                let name = name.unwrap_or_else(|| "albero".to_owned());
-                format!("{name}  {commits} commits  error: {message}")
-            }
-            AppStatus::Ready { name, commits } => format!("{name}  {commits} commits  ready"),
-        };
-        match &self.focus_warning {
-            Some(warning) => format!("{title}  warning: {warning}"),
-            None => title,
+    pub(crate) fn hud_input(&self) -> HudInput {
+        let repository = self.state.repository();
+        HudInput {
+            repo_name: repository.map(|repo| repo.display_name()),
+            head: repository.map(|repo| repo.head.clone()),
+            loading: self.state.loading(),
+            error: self.state.error().cloned(),
+            notice: self.state.notice().map(ToOwned::to_owned),
+            focus_warning: self.focus_warning.clone(),
+            config_warning: config::warning().map(ToOwned::to_owned),
+            commit_count: self.state.commit_count(),
+            zoom: self.camera.camera.zoom,
+            tree_only: self.tree_only,
         }
     }
 
@@ -178,8 +146,8 @@ impl App {
             self.poll();
             match self.status() {
                 AppStatus::Loading => {}
-                AppStatus::Ready { .. } | AppStatus::Empty { .. } => return Ok(()),
-                AppStatus::Error { message, .. } => return Err(message),
+                AppStatus::Ready | AppStatus::Empty => return Ok(()),
+                AppStatus::Error(message) => return Err(message),
             }
             if Instant::now() >= deadline {
                 return Err(format!(
@@ -315,7 +283,13 @@ impl App {
         self.view_generation = Some(generation);
     }
 
-    pub(crate) fn paint_tree(&mut self, buf: &mut Buffer, viewport: Rect, depth: ColorDepth) {
+    pub(crate) fn paint_tree(
+        &mut self,
+        buf: &mut Buffer,
+        viewport: Rect,
+        depth: ColorDepth,
+        reserved: &[CellRect],
+    ) {
         let Some(layout) = self.layout.clone() else {
             return;
         };
@@ -344,6 +318,7 @@ impl App {
             normal_spatial: self.normal_spatial.as_ref(),
             normal_indices: &self.normal_indices,
             tree_only: self.tree_only,
+            reserved,
         };
         tree::paint(buf, &mut self.grid, &mut self.subjects, &ctx, depth);
     }
@@ -381,13 +356,29 @@ impl App {
                 self.zoom_at(anchor, viewport, factor)
             }
             Action::ResetView => {
+                if self.state.error().is_some() {
+                    if let Some(request) = self.state.retry() {
+                        self.loader.submit(request);
+                        return true;
+                    }
+                    return false;
+                }
                 let before = self.camera.camera;
                 self.camera.reset_to_initial(viewport);
                 self.camera.camera != before
             }
             Action::NextCommit => self.step_selection(1),
             Action::PrevCommit => self.step_selection(-1),
-            Action::Deselect => self.state.clear_selection(),
+            Action::Deselect => {
+                if self.state.clear_selection() {
+                    true
+                } else if self.state.notice().is_some() {
+                    self.state.dismiss_notice();
+                    true
+                } else {
+                    false
+                }
+            }
             Action::ToggleTreeOnly => {
                 self.tree_only = !self.tree_only;
                 true

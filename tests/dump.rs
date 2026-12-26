@@ -82,7 +82,7 @@ fn run_dump(directory: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn dump_of_temporary_repo_shows_name_and_commit_count() {
+fn dump_of_temporary_repo_shows_hud() {
     let temp = TempDir::new("repo");
     let repo = temp.path.join("sample-repo");
     fs::create_dir(&repo).unwrap();
@@ -95,13 +95,10 @@ fn dump_of_temporary_repo_shows_name_and_commit_count() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("sample-repo"),
-        "missing repo name:\n{stdout}"
+        stdout.contains("sample-repo:main@"),
+        "missing HUD label:\n{stdout}"
     );
-    assert!(
-        stdout.contains("3 commits"),
-        "missing commit count:\n{stdout}"
-    );
+    assert!(stdout.contains("[F1]"), "missing F1 hint:\n{stdout}");
 }
 
 #[test]

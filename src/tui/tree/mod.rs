@@ -25,7 +25,7 @@ use crate::geom2d::{Pos2, Rect};
 use lod::{Lod, silhouette_alpha, static_layer_alpha};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct CellRect {
+pub(crate) struct CellRect {
     pub x: i32,
     pub y: i32,
     pub w: i32,
@@ -88,6 +88,7 @@ pub(crate) struct TreePaint<'a> {
     pub normal_spatial: Option<&'a SpatialGrid>,
     pub normal_indices: &'a [usize],
     pub tree_only: bool,
+    pub reserved: &'a [CellRect],
 }
 
 pub(super) fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -205,7 +206,7 @@ pub(crate) fn paint(
         return;
     }
 
-    let mut reserved = Vec::new();
+    let mut reserved = ctx.reserved.to_vec();
     let mut symbol_rects = Vec::new();
     let mut markers = commits::paint_markers(
         buf,
@@ -326,6 +327,7 @@ mod tests {
             normal_spatial: None,
             normal_indices: &[],
             tree_only: false,
+            reserved: &[],
         };
         paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
     }

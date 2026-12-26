@@ -165,6 +165,38 @@ pub(crate) fn truncate_width(text: &str, max_width: i32) -> String {
     out
 }
 
+pub(crate) fn wrap_width(text: &str, max_width: i32) -> Vec<String> {
+    if max_width <= 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        if ch == '\n' {
+            lines.push(std::mem::take(&mut current));
+            used = 0;
+            continue;
+        }
+        let width = char_width(ch) as i32;
+        if width == 0 {
+            continue;
+        }
+        if used + width > max_width && !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        if width <= max_width {
+            current.push(ch);
+            used += width;
+        }
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
 pub(crate) fn first_line(text: &str) -> &str {
     text.lines()
         .next()
