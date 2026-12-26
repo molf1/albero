@@ -800,13 +800,13 @@ fn skeleton_glyph(tangent: Vec2) -> char {
     let ax = tangent.x.abs();
     let ay = tangent.y.abs();
     if ax > ay * 1.8 {
-        '─'
+        '⠒'
     } else if ay > ax * 1.8 {
-        '│'
+        '⡇'
     } else if tangent.x * tangent.y >= 0.0 {
-        '╲'
+        '⠢'
     } else {
-        '╱'
+        '⠔'
     }
 }
 

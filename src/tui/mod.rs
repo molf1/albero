@@ -277,12 +277,13 @@ fn draw(frame: &mut Frame, app: &mut App, depth: ColorDepth, time: f32) {
     let buf = frame.buffer_mut();
     let cell_area = CellRect::from_buffer(buf);
     let layout = hud::layout(cell_area, &hud_input);
-    let inspector_rect = app.inspector_reserved(cell_area, viewport);
+    let inspector_rects = app.inspector_reserved(cell_area, viewport);
     let mut reserved = layout.reserved.clone();
-    if let Some(panel) = inspector_rect {
-        reserved.push(panel);
+    if let Some((commit, diff)) = inspector_rects {
+        reserved.push(commit);
+        reserved.push(diff);
     }
-    let minimap_rect = app.minimap_rect(cell_area, &layout.reserved, inspector_rect);
+    let minimap_rect = app.minimap_rect(cell_area, &layout.reserved, inspector_rects);
     if let Some(rect) = minimap_rect {
         reserved.push(rect);
     }

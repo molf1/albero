@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn max_zoom_keeps_muted_thin_skeleton_glyphs() {
+    fn max_zoom_keeps_muted_braille_skeleton_glyphs() {
         let layout = layered_layout();
         let width = 80u16;
         let height = 24u16;
@@ -462,13 +462,21 @@ mod tests {
             reserved: &[],
         };
         paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
-        let thin = ['│', '─', '╱', '╲', '┌', '┐', '└', '┘', '░', '▒'];
+        let expected: Vec<ratatui::style::Color> = [0.22_f32, 0.21, 0.20, 0.16]
+            .iter()
+            .map(|&tone| {
+                crate::tui::color_depth::ratatui_color(
+                    super::grid::tone_color(super::grid::GlyphRole::Wood, tone, 1.0, [0, 0, 0]),
+                    ColorDepth::Rgb,
+                )
+            })
+            .collect();
         let mut skeleton_cells = 0usize;
         for cell in &buf.content {
             let Some(ch) = cell.symbol().chars().next() else {
                 continue;
             };
-            if !thin.contains(&ch) {
+            if !(0x2801..=0x28ff).contains(&(ch as u32)) {
                 continue;
             }
             skeleton_cells += 1;
@@ -478,10 +486,14 @@ mod tests {
                     "skeleton color should be muted and dark, got #{r:02x}{g:02x}{b:02x}"
                 );
             }
+            assert!(
+                expected.contains(&cell.fg),
+                "skeleton color should come from the wood palette tones"
+            );
         }
         assert!(
             skeleton_cells > 0,
-            "expected thin skeleton glyphs at max zoom"
+            "expected Braille skeleton glyphs at max zoom"
         );
     }
 

@@ -624,20 +624,21 @@ pub(crate) fn panel_rect(
     CellRect::new(x.max(area.x), y, width, height)
 }
 
-pub(crate) fn panel_rect_for_content(
+pub(crate) fn layout_rects(
     area: CellRect,
     viewport_width: f32,
     selected_screen_x: Option<f32>,
     needed_width: i32,
-) -> CellRect {
+) -> (CellRect, CellRect) {
     let base = panel_rect(area, viewport_width, selected_screen_x);
-    if needed_width <= 0 || area.w < 100 || base.w == 0 {
-        return base;
+    let (commit, diff) = split_rects(base);
+    if needed_width <= 0 || area.w < 100 || commit.w == 0 {
+        return (commit, diff);
     }
-    let max_width = (area.w - 2).max(base.w);
-    let target = ((needed_width + 4).max(base.w)).min(max_width);
-    if target <= base.w {
-        return base;
+    let max_width = (area.w - 2).max(commit.w);
+    let target = ((needed_width + 4).max(commit.w)).min(max_width);
+    if target <= commit.w {
+        return (commit, diff);
     }
     let dock_left = selected_screen_x.is_some_and(|x| x > viewport_width * 0.5);
     let x = if dock_left {
@@ -645,7 +646,7 @@ pub(crate) fn panel_rect_for_content(
     } else {
         area.right() - target - 1
     };
-    CellRect::new(x.max(area.x), base.y, target, base.h)
+    (commit, CellRect::new(x.max(area.x), diff.y, target, diff.h))
 }
 
 pub(crate) fn split_rects(rect: CellRect) -> (CellRect, CellRect) {
@@ -730,12 +731,12 @@ pub(crate) fn hit_at_commit_row(
 
 pub(crate) fn draw(
     buf: &mut Buffer,
-    panel: CellRect,
+    commit_rect: CellRect,
+    diff_rect: CellRect,
     state: &HistoryState,
     inspector: &mut InspectorState,
     depth: ColorDepth,
 ) {
-    let (commit_rect, diff_rect) = split_rects(panel);
     draw_frame(buf, commit_rect, "commit", depth);
     if diff_rect.h >= 2 {
         draw_frame(buf, diff_rect, "diff", depth);
@@ -918,8 +919,10 @@ mod tests {
         assert_eq!(commit.w, 80);
         assert_eq!(diff.w, 80);
         assert_eq!(diff.x, 0);
-        let long = panel_rect_for_content(area, 80.0 * 8.8, Some(480.0), 300);
-        assert_eq!(long, area);
+        let (commit, diff) = layout_rects(area, 80.0 * 8.8, Some(480.0), 300);
+        assert_eq!(commit.w, 80);
+        assert_eq!(diff.w, 80);
+        assert_eq!(diff.x, 0);
     }
 
     #[test]
@@ -930,17 +933,33 @@ mod tests {
     }
 
     #[test]
-    fn wide_diff_panel_expands_to_fit_content_within_bounds() {
+    fn commit_window_width_is_constant_regardless_of_diff_content_width() {
         let area = CellRect::new(0, 0, 120, 40);
         let base = panel_rect(area, 120.0 * 8.8, None);
-        let expanded = panel_rect_for_content(area, 120.0 * 8.8, None, 70);
-        assert_eq!(expanded.w, 74);
-        assert!(expanded.w > base.w);
-        assert_eq!(expanded.right(), area.right() - 1);
-        let clamped = panel_rect_for_content(area, 120.0 * 8.8, None, 500);
+        let base_commit = split_rects(base).0;
+        for needed in [0, 40, 70, 500] {
+            let (commit, diff) = layout_rects(area, 120.0 * 8.8, None, needed);
+            assert_eq!(commit, base_commit);
+            assert_eq!(diff.y, split_rects(base).1.y);
+            assert_eq!(diff.h, split_rects(base).1.h);
+            assert!(diff.w >= commit.w);
+        }
+        let (_, diff) = layout_rects(area, 120.0 * 8.8, None, 70);
+        assert_eq!(diff.w, 74);
+        assert!(diff.w > base_commit.w);
+        assert_eq!(diff.right(), area.right() - 1);
+        let (_, clamped) = layout_rects(area, 120.0 * 8.8, None, 500);
         assert_eq!(clamped.w, area.w - 2);
         assert!(clamped.x > area.x);
         assert!(clamped.right() < area.right());
+        let left_dock = Some(120.0 * 8.8);
+        let (commit, diff) = layout_rects(area, 120.0 * 8.8, left_dock, 70);
+        assert_eq!(
+            commit,
+            split_rects(panel_rect(area, 120.0 * 8.8, left_dock)).0
+        );
+        assert_eq!(diff.x, area.x + 1);
+        assert_eq!(diff.w, 74);
     }
 
     #[test]
@@ -949,12 +968,19 @@ mod tests {
         for (w, h) in [(80u16, 24u16), (20, 5), (1, 1), (0, 0)] {
             let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, w, h));
             let area = CellRect::from_buffer(&buf);
-            let panel = panel_rect(area, f32::from(w) * 8.8, None);
+            let (commit, diff) = layout_rects(area, f32::from(w) * 8.8, None, 0);
             let mut inspector = InspectorState {
                 open: true,
                 ..InspectorState::default()
             };
-            draw(&mut buf, panel, &state, &mut inspector, ColorDepth::Rgb);
+            draw(
+                &mut buf,
+                commit,
+                diff,
+                &state,
+                &mut inspector,
+                ColorDepth::Rgb,
+            );
         }
     }
 }

@@ -407,15 +407,19 @@ impl App {
             Action::ZoomOut => self.zoom_at(viewport.center(), viewport, 1.0 / 1.25),
             Action::ZoomAt { col, row, factor } => {
                 if self.inspector.open
-                    && let Some(rect) = self.inspector_panel_rect(viewport)
-                    && rect.contains(i32::from(col), i32::from(row))
+                    && let Some((commit_rect, diff_rect)) = self.inspector_rects(viewport)
                 {
-                    return self.scroll_inspector(
-                        rect,
-                        i32::from(col),
-                        i32::from(row),
-                        factor > 1.0,
-                    );
+                    let col = i32::from(col);
+                    let row = i32::from(row);
+                    if commit_rect.contains(col, row) || diff_rect.contains(col, row) {
+                        return self.scroll_inspector(
+                            commit_rect,
+                            diff_rect,
+                            col,
+                            row,
+                            factor > 1.0,
+                        );
+                    }
                 }
                 let anchor = Pos2::new(
                     viewport.left() + (f32::from(col) + 0.5) * CELL_W,
@@ -728,8 +732,14 @@ impl App {
         }
     }
 
-    fn scroll_inspector(&mut self, rect: CellRect, col: i32, row: i32, up: bool) -> bool {
-        let (commit_rect, diff_rect) = inspector::split_rects(rect);
+    fn scroll_inspector(
+        &mut self,
+        commit_rect: CellRect,
+        diff_rect: CellRect,
+        col: i32,
+        row: i32,
+        up: bool,
+    ) -> bool {
         if commit_rect.contains(col, row) {
             let delta = if up { -3 } else { 3 };
             return self.scroll_commit(delta);
@@ -741,7 +751,7 @@ impl App {
         false
     }
 
-    fn inspector_panel_rect(&self, viewport: Rect) -> Option<CellRect> {
+    fn inspector_rects(&self, viewport: Rect) -> Option<(CellRect, CellRect)> {
         if !self.inspector.open {
             return None;
         }
@@ -765,7 +775,7 @@ impl App {
         } else {
             0
         };
-        Some(inspector::panel_rect_for_content(
+        Some(inspector::layout_rects(
             area,
             viewport.width(),
             selected_screen_x,
@@ -773,17 +783,24 @@ impl App {
         ))
     }
 
-    pub(crate) fn inspector_reserved(&self, area: CellRect, viewport: Rect) -> Option<CellRect> {
+    pub(crate) fn inspector_reserved(
+        &self,
+        area: CellRect,
+        viewport: Rect,
+    ) -> Option<(CellRect, CellRect)> {
         if self.tree_only {
             return None;
         }
-        self.inspector_panel_rect(viewport).map(|panel| {
-            CellRect::new(
-                area.x + panel.x,
-                area.y + panel.y,
-                panel.w.min(area.w),
-                panel.h.min(area.h),
-            )
+        self.inspector_rects(viewport).map(|(commit, diff)| {
+            let offset = |rect: CellRect| {
+                CellRect::new(
+                    area.x + rect.x,
+                    area.y + rect.y,
+                    rect.w.min(area.w),
+                    rect.h.min(area.h),
+                )
+            };
+            (offset(commit), offset(diff))
         })
     }
 
@@ -797,23 +814,17 @@ impl App {
         if !self.inspector.open || self.tree_only {
             return;
         }
-        let Some(panel) = self.inspector_panel_rect(viewport) else {
+        let Some((commit, diff)) = self.inspector_reserved(area, viewport) else {
             return;
         };
-        let rect = CellRect::new(
-            area.x + panel.x,
-            area.y + panel.y,
-            panel.w.min(area.w),
-            panel.h.min(area.h),
-        );
-        inspector::draw(buf, rect, &self.state, &mut self.inspector, depth);
+        inspector::draw(buf, commit, diff, &self.state, &mut self.inspector, depth);
     }
 
     pub(crate) fn minimap_rect(
         &self,
         area: CellRect,
         hud_reserved: &[CellRect],
-        inspector: Option<CellRect>,
+        inspector: Option<(CellRect, CellRect)>,
     ) -> Option<CellRect> {
         if self.tree_only {
             return None;
@@ -828,8 +839,9 @@ impl App {
             return None;
         }
         let mut exclusions = hud_reserved.to_vec();
-        if let Some(panel) = inspector {
-            exclusions.push(panel);
+        if let Some((commit, diff)) = inspector {
+            exclusions.push(commit);
+            exclusions.push(diff);
         }
         let rect = minimap::layout_rect(area, &exclusions, cfg.minimap_corner);
         (rect.w > 0 && rect.h > 0).then_some(rect)
@@ -895,10 +907,13 @@ impl App {
 
     fn click_at(&mut self, viewport: Rect, col: u16, row: u16) -> bool {
         if self.inspector.open
-            && let Some(rect) = self.inspector_panel_rect(viewport)
-            && rect.contains(i32::from(col), i32::from(row))
+            && let Some((commit_rect, diff_rect)) = self.inspector_rects(viewport)
         {
-            return self.click_inspector(rect, i32::from(col), i32::from(row));
+            let col = i32::from(col);
+            let row = i32::from(row);
+            if commit_rect.contains(col, row) || diff_rect.contains(col, row) {
+                return self.click_inspector(commit_rect, diff_rect, col, row);
+            }
         }
         let area = viewport_cells(viewport);
         let hud = hud::layout(area, &self.hud_input());
@@ -955,8 +970,13 @@ impl App {
         }
     }
 
-    fn click_inspector(&mut self, rect: CellRect, col: i32, row: i32) -> bool {
-        let (commit_rect, diff_rect) = inspector::split_rects(rect);
+    fn click_inspector(
+        &mut self,
+        commit_rect: CellRect,
+        diff_rect: CellRect,
+        col: i32,
+        row: i32,
+    ) -> bool {
         if commit_rect.contains(col, row) {
             let hit = inspector::hit_at_commit_row(&self.state, &self.inspector, commit_rect, row);
             match hit {
@@ -1327,8 +1347,7 @@ mod tests {
         let viewport = viewport_80x24();
         assert!(press(&mut app, viewport, KeyCode::Enter));
         draw_inspector(&mut app, viewport);
-        let panel = app.inspector_panel_rect(viewport).unwrap();
-        let (commit_rect, diff_rect) = inspector::split_rects(panel);
+        let (commit_rect, diff_rect) = app.inspector_rects(viewport).unwrap();
         let before_zoom = app.camera_zoom();
         assert!(app.handle_action(
             Action::ZoomAt {
@@ -1363,7 +1382,7 @@ mod tests {
             .position(|line| line.hit == Hit::File(1))
             .unwrap() as i32;
         let row = inner.y + file_line;
-        assert!(app.click_inspector(panel, inner.x + 1, row));
+        assert!(app.click_inspector(commit_rect, diff_rect, inner.x + 1, row));
         assert_eq!(app.state.selected_file_path(), Some(b"b.txt".as_slice()));
     }
 
@@ -1485,10 +1504,9 @@ mod tests {
         let mut app = App::new_test();
         app.state = state_with_diff_error();
         assert!(press(&mut app, viewport, KeyCode::Enter));
-        let panel = app.inspector_panel_rect(viewport).unwrap();
-        let (_commit_rect, diff_rect) = inspector::split_rects(panel);
+        let (commit_rect, diff_rect) = app.inspector_rects(viewport).unwrap();
         let inner = inspector::inner_rect(diff_rect);
-        assert!(app.click_inspector(panel, inner.x, inner.y));
+        assert!(app.click_inspector(commit_rect, diff_rect, inner.x, inner.y));
         assert!(app.state.diff_error().is_none());
     }
 }
