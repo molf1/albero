@@ -36,6 +36,7 @@ use input::{Action, MouseState};
 use tree::{CELL_H, CELL_W, CellRect};
 
 const DUMP_TIMEOUT: Duration = Duration::from_secs(20);
+const DUMP_TIME: f32 = 1.5;
 const LOAD_POLL: Duration = Duration::from_millis(50);
 
 fn enable_terminal_events() -> io::Result<()> {
@@ -85,7 +86,8 @@ pub(crate) fn dump(
     terminal
         .draw(|frame| {
             app.prepare_view(viewport_for(frame.area()));
-            draw(frame, &mut app, depth);
+            app.finish_reveal();
+            draw(frame, &mut app, depth, DUMP_TIME);
         })
         .map_err(infallible)?;
     let buffer = terminal.backend().buffer();
@@ -169,15 +171,21 @@ fn run_loop(
     let depth = color_depth::current();
     let mut processor = EventProcessor::new();
     let mut dirty = true;
-    let mut last_draw = Instant::now() - Duration::from_secs(1);
+    let start = Instant::now();
+    let mut last_draw = start - Duration::from_secs(1);
+    let mut last_activity = start;
+    let mut next_idle_frame = start;
     let mut config_revision = config::revision();
     let mut config_warning = config::warning();
     loop {
+        let mut activity = false;
         if app.poll() {
             dirty = true;
+            activity = true;
         }
         if app.sync_requests() {
             dirty = true;
+            activity = true;
         }
         let revision = config::revision();
         let warning = config::warning();
@@ -185,19 +193,31 @@ fn run_loop(
             config_revision = revision;
             config_warning = warning;
             dirty = true;
+            activity = true;
         }
         let cfg = config::config();
         let frame_interval =
             Duration::from_secs_f64(1.0 / f64::from(cfg.scene.interaction_fps.max(1)));
         let idle_wait = Duration::from_secs_f64(1.0 / f64::from(cfg.scene.idle_fps.max(1)));
         let now = Instant::now();
+        let idle_animating = cfg.scene.motion
+            && (cfg.scene.idle_animation == config::IdleAnimation::Always
+                || now.duration_since(last_activity) < Duration::from_secs(2));
+        let animating = processor.focused && idle_animating && app.has_tree();
+        if animating && now >= next_idle_frame {
+            dirty = true;
+            next_idle_frame = now + idle_wait;
+        }
         let due_wait = (last_draw + frame_interval).saturating_duration_since(now);
+        let animation_wait = next_idle_frame.saturating_duration_since(now);
         let timeout = if dirty && processor.focused {
             if app.is_loading() {
                 due_wait.min(LOAD_POLL)
             } else {
                 due_wait
             }
+        } else if animating {
+            animation_wait
         } else if app.is_loading() {
             LOAD_POLL
         } else if processor.focused {
@@ -215,6 +235,7 @@ fn run_loop(
                 }
             }
         }
+        let had_events = !events.is_empty();
         let size = terminal.size()?;
         let viewport = viewport_for(ratatui::layout::Rect::new(0, 0, size.width, size.height));
         let outcome = processor.handle_events(&events, &mut app, viewport);
@@ -227,18 +248,24 @@ fn run_loop(
         if app.sync_requests() {
             dirty = true;
         }
-        if dirty && processor.focused && Instant::now() >= last_draw + frame_interval {
+        let now = Instant::now();
+        if had_events || outcome.changed || activity {
+            last_activity = now;
+            next_idle_frame = now + idle_wait;
+        }
+        if dirty && processor.focused && now >= last_draw + frame_interval {
+            let time = now.duration_since(start).as_secs_f32();
             terminal.draw(|frame| {
                 app.prepare_view(viewport_for(frame.area()));
-                draw(frame, &mut app, depth);
+                draw(frame, &mut app, depth, time);
             })?;
-            last_draw = Instant::now();
+            last_draw = now;
             dirty = false;
         }
     }
 }
 
-fn draw(frame: &mut Frame, app: &mut App, depth: ColorDepth) {
+fn draw(frame: &mut Frame, app: &mut App, depth: ColorDepth, time: f32) {
     let area = frame.area();
     let viewport = viewport_for(area);
     let theme = config::theme();
@@ -259,7 +286,7 @@ fn draw(frame: &mut Frame, app: &mut App, depth: ColorDepth) {
     if let Some(rect) = minimap_rect {
         reserved.push(rect);
     }
-    app.paint_tree(buf, viewport, depth, &reserved);
+    app.paint_tree(buf, viewport, depth, &reserved, time);
     if let Some(rect) = minimap_rect {
         app.paint_minimap(buf, viewport, rect, depth);
     }

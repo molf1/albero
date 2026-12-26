@@ -88,6 +88,9 @@ pub(crate) struct TreePaint<'a> {
     pub normal_spatial: Option<&'a SpatialGrid>,
     pub normal_indices: &'a [usize],
     pub tree_only: bool,
+    pub reveal: f32,
+    pub time: f32,
+    pub reduced: bool,
     pub reserved: &'a [CellRect],
 }
 
@@ -186,12 +189,28 @@ pub(crate) fn paint(
     let silhouette = silhouette_alpha(rel_zoom);
     let cam_c = GP::new(ctx.camera.center.x, ctx.camera.center.y);
 
+    let reveal = ctx.reveal.clamp(0.0, 1.0);
+    let marker_reveal = {
+        let t = ((reveal - 0.10) / 0.90).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let time = if ctx.reduced { 0.0 } else { ctx.time };
+    effects::paint_scene_fx(
+        buf,
+        scene,
+        ctx.camera,
+        ctx.viewport,
+        time,
+        reveal,
+        ctx.reduced,
+        depth,
+    );
     if silhouette > 0.001 {
         effects::paint_silhouette(buf, scene, ctx.camera, ctx.viewport, silhouette, depth);
     }
     if static_alpha > 0.001 {
-        grid.build(scene, cam_c, ctx.camera.zoom, ctx.viewport, 0.0, &lod);
-        grid.draw_to(buf, 1.0, static_alpha, depth);
+        grid.build(scene, cam_c, ctx.camera.zoom, ctx.viewport, time, &lod);
+        grid.draw_to(buf, reveal, static_alpha, depth, time, ctx.reduced);
         effects::paint_leaves_and_merges(
             buf,
             scene,
@@ -199,9 +218,23 @@ pub(crate) fn paint(
             ctx.viewport,
             &lod,
             static_alpha,
+            reveal,
+            time,
+            ctx.reduced,
             depth,
         );
     }
+    effects::paint_ambient(
+        buf,
+        scene,
+        ctx.camera,
+        ctx.viewport,
+        reveal,
+        time,
+        lod.decor_t,
+        ctx.reduced,
+        depth,
+    );
     if ctx.tree_only {
         return;
     }
@@ -216,8 +249,10 @@ pub(crate) fn paint(
         ctx.viewport,
         &lod,
         rel_zoom,
+        marker_reveal,
         ctx.selected_id,
         ctx.head_id,
+        time,
         depth,
         &mut reserved,
         &mut symbol_rects,
@@ -232,8 +267,9 @@ pub(crate) fn paint(
             ctx.camera,
             ctx.viewport,
             rel_zoom,
-            1.0,
+            marker_reveal,
             None,
+            time,
             depth,
             &mut symbol_rects,
         )
@@ -241,7 +277,7 @@ pub(crate) fn paint(
     if let Some(layer) = &layer {
         markers.extend(layer.markers.iter().cloned());
     }
-    commits::paint_overlay(buf, &markers, ctx.selected_id, depth);
+    commits::paint_overlay(buf, &markers, ctx.selected_id, time, depth);
     labels::paint_labels(
         buf,
         ctx.layout,
@@ -299,6 +335,87 @@ mod tests {
         )
     }
 
+    fn layered_layout() -> TreeLayout {
+        let n = 30usize;
+        let ids: Vec<String> = (0..n).map(|i| format!("{:040x}", i + 1)).collect();
+        let history = FullHistory {
+            commits: (0..n)
+                .map(|i| CompactCommit {
+                    id: gix::ObjectId::from_hex(ids[i].as_bytes()).unwrap(),
+                    time: (n - i) as i64,
+                    author: 0,
+                    first_parent: i as u32,
+                    parent_count: if i + 1 < n { 1 } else { 0 },
+                })
+                .collect(),
+            parents: (1..n).map(|i| i as u32).collect(),
+            authors: vec!["A <a@e>".to_owned()],
+            refs: vec![("main".to_owned(), 0)],
+        };
+        TreeLayout::build_from_history(&history, &ids[0], &[("main".to_owned(), ids[0].clone())])
+    }
+
+    fn render_at(layout: &TreeLayout, time: f32, reduced: bool) -> Buffer {
+        let width = 100u16;
+        let height = 30u16;
+        let viewport = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(f32::from(width) * CELL_W, f32::from(height) * CELL_H),
+        );
+        let camera = initial_camera(
+            &layout.bounds,
+            viewport,
+            None,
+            tree_maturity(layout.nodes.len()),
+        );
+        let head = layout.nodes[0].commit_id.as_str();
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, width, height));
+        let mut grid = GlyphGrid::default();
+        let mut subjects = SubjectStore::default();
+        let ctx = TreePaint {
+            layout,
+            camera: &camera,
+            initial_zoom: camera.zoom,
+            viewport,
+            generation: 1,
+            repo_path: "",
+            selected_id: Some(head),
+            head_id: Some(head),
+            normal_spatial: None,
+            normal_indices: &[],
+            tree_only: false,
+            reveal: 1.0,
+            time,
+            reduced,
+            reserved: &[],
+        };
+        paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);
+        buf
+    }
+
+    fn cells(buf: &Buffer) -> Vec<(String, ratatui::style::Color, ratatui::style::Color)> {
+        let area = buf.area;
+        let mut out = Vec::new();
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let cell = &buf[(x, y)];
+                out.push((cell.symbol().to_owned(), cell.fg, cell.bg));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn motion_false_frames_are_identical_for_different_times() {
+        let layout = layered_layout();
+        let first = render_at(&layout, 0.25, true);
+        let second = render_at(&layout, 7.75, true);
+        assert_eq!(cells(&first), cells(&second));
+        let moving_a = render_at(&layout, 0.25, false);
+        let moving_b = render_at(&layout, 7.75, false);
+        assert_ne!(cells(&moving_a), cells(&moving_b));
+    }
+
     #[test]
     fn tiny_area_does_not_panic() {
         let layout = tiny_layout();
@@ -327,6 +444,9 @@ mod tests {
             normal_spatial: None,
             normal_indices: &[],
             tree_only: false,
+            reveal: 1.0,
+            time: 0.0,
+            reduced: true,
             reserved: &[],
         };
         paint(&mut buf, &mut grid, &mut subjects, &ctx, ColorDepth::Rgb);

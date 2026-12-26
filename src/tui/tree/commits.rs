@@ -220,14 +220,16 @@ pub(super) fn paint_markers(
     viewport: Rect,
     lod: &Lod,
     rel_zoom: f32,
+    marker_reveal: f32,
     selected_id: Option<&str>,
     head_id: Option<&str>,
+    time: f32,
     depth: ColorDepth,
     reserved: &mut Vec<CellRect>,
     symbol_rects: &mut Vec<(usize, CellRect)>,
 ) -> Vec<Marker> {
     let total = layout.nodes.len();
-    if total == 0 {
+    if total == 0 || marker_reveal <= 0.001 {
         return Vec::new();
     }
     let area = CellRect::from_buffer(buf);
@@ -324,6 +326,12 @@ pub(super) fn paint_markers(
             (0.76 + 0.22 * (1.0 - age) + 0.04 * lod.marker_t).clamp(0.0, 1.0)
         };
         alpha = (alpha * brightness * size.min(1.0) * (1.0 + 0.08 * close)).clamp(0.0, 1.0);
+        alpha *= marker_reveal;
+        if head {
+            let pulse = ((time * 1.6 + idx as f32 * 0.37 + 1.3).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            base = mix_color(base, theme.accent_soft(), 0.12 + 0.20 * pulse);
+            alpha = (alpha * (0.88 + 0.12 * pulse)).clamp(0.0, 1.0);
+        }
         let color = blend_background(base, alpha);
         let ch = if is_merge {
             '◆'
@@ -345,7 +353,7 @@ pub(super) fn paint_markers(
             id: node.commit_id.clone(),
             cell: (cx, cy),
         });
-        if head {
+        if head && marker_reveal > 0.6 {
             paint_head_label(buf, (cx, cy), scene, layout, area, reserved, depth);
         }
     }
@@ -364,6 +372,7 @@ pub(super) fn build_layer(
     rel_zoom: f32,
     marker_reveal: f32,
     hovered_branch: Option<u32>,
+    time: f32,
     depth: ColorDepth,
     symbol_rects: &mut Vec<(usize, CellRect)>,
 ) -> CommitLayer {
@@ -468,6 +477,11 @@ pub(super) fn build_layer(
         }
         alpha0 = alpha0.clamp(0.0, 1.0);
         alpha0 = (alpha0 * brightness).clamp(0.0, 1.0);
+        if is_head {
+            let pulse = ((time * 1.6 + rep as f32 * 0.37 + 1.3).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            color = mix_color(color, theme.accent_soft(), 0.12 + 0.20 * pulse);
+            alpha0 = (alpha0 * (0.88 + 0.12 * pulse)).clamp(0.0, 1.0);
+        }
 
         let dot_active = lod.dot > 0.01;
         let diamond_active = lod.diamond > 0.01;
@@ -513,6 +527,7 @@ pub(super) fn paint_overlay(
     buf: &mut Buffer,
     markers: &[Marker],
     selected_id: Option<&str>,
+    time: f32,
     depth: ColorDepth,
 ) {
     let Some(id) = selected_id else {
@@ -521,7 +536,8 @@ pub(super) fn paint_overlay(
     let Some(marker) = markers.iter().find(|marker| marker.id == id) else {
         return;
     };
-    let color = blend_background(config::theme().accent_soft(), 0.92);
+    let pulse = (time * 2.6).sin();
+    let color = blend_background(config::theme().accent_soft(), 0.84 + 0.10 * pulse);
     let (x, y) = marker.cell;
     put_colored(buf, x - 1, y, '(', color, depth);
     put_colored(buf, x + 1, y, ')', color, depth);
@@ -840,6 +856,7 @@ mod tests {
             13.0,
             1.0,
             None,
+            0.0,
             ColorDepth::Rgb,
             &mut symbol_rects,
         );

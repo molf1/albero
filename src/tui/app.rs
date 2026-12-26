@@ -53,6 +53,8 @@ pub(crate) struct App {
     view_generation: Option<u64>,
     tree_only: bool,
     inspector: InspectorState,
+    reveal_generation: Option<u64>,
+    reveal_started: Option<Instant>,
 }
 
 impl App {
@@ -89,6 +91,8 @@ impl App {
             view_generation: None,
             tree_only: false,
             inspector: InspectorState::default(),
+            reveal_generation: None,
+            reveal_started: None,
         }
     }
 
@@ -245,10 +249,14 @@ impl App {
     pub(crate) fn prepare_view(&mut self, viewport: Rect) {
         self.poll();
         self.ensure_layout();
+        let generation = self.state.generation();
+        if self.layout.is_some() && self.reveal_generation != Some(generation) {
+            self.reveal_generation = Some(generation);
+            self.reveal_started = Some(Instant::now());
+        }
         let Some(layout) = self.layout.clone() else {
             return;
         };
-        let generation = self.state.generation();
         let commits = self.state.commit_count();
         let selected_position = self
             .state
@@ -305,12 +313,31 @@ impl App {
         self.view_generation = Some(generation);
     }
 
+    pub(crate) fn has_tree(&self) -> bool {
+        self.layout.is_some()
+    }
+
+    pub(crate) fn finish_reveal(&mut self) {
+        self.reveal_started = Some(Instant::now() - Duration::from_secs(1));
+    }
+
+    fn reveal_progress(&self) -> f32 {
+        if !config::config().scene.motion {
+            return 1.0;
+        }
+        let Some(started) = self.reveal_started else {
+            return 1.0;
+        };
+        (started.elapsed().as_secs_f32() / 0.65).clamp(0.0, 1.0)
+    }
+
     pub(crate) fn paint_tree(
         &mut self,
         buf: &mut Buffer,
         viewport: Rect,
         depth: ColorDepth,
         reserved: &[CellRect],
+        time: f32,
     ) {
         let Some(layout) = self.layout.clone() else {
             return;
@@ -340,6 +367,9 @@ impl App {
             normal_spatial: self.normal_spatial.as_ref(),
             normal_indices: &self.normal_indices,
             tree_only: self.tree_only,
+            reveal: self.reveal_progress(),
+            time,
+            reduced: !config::config().scene.motion,
             reserved,
         };
         tree::paint(buf, &mut self.grid, &mut self.subjects, &ctx, depth);
@@ -994,6 +1024,8 @@ impl App {
             view_generation: None,
             tree_only: false,
             inspector: InspectorState::default(),
+            reveal_generation: None,
+            reveal_started: None,
         }
     }
 }

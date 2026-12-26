@@ -139,6 +139,7 @@ pub enum GlyphRole {
     Wood,
     Leaf,
     Ground,
+    Ink,
 }
 
 pub(crate) fn tone_color(role: GlyphRole, tone: f32, alpha: f32, tint: [i16; 3]) -> Color32 {
@@ -147,6 +148,7 @@ pub(crate) fn tone_color(role: GlyphRole, tone: f32, alpha: f32, tint: [i16; 3])
         GlyphRole::Wood => (theme.wood_dark, theme.wood_light),
         GlyphRole::Leaf => (theme.leaf_dark, theme.leaf_light),
         GlyphRole::Ground => (theme.ground_dark(), theme.ground),
+        GlyphRole::Ink => (theme.muted, theme.text),
     };
     let base = config::mix(dark, light, tone.clamp(0.0, 1.0));
     let t = if config::config().theme.branch_tints {
@@ -612,15 +614,7 @@ impl GlyphGrid {
         }
     }
 
-    pub fn build(
-        &mut self,
-        scene: &Scene,
-        cam_c: GP,
-        zoom: f32,
-        rect: Rect,
-        _time: f32,
-        lod: &Lod,
-    ) {
+    pub fn build(&mut self, scene: &Scene, cam_c: GP, zoom: f32, rect: Rect, time: f32, lod: &Lod) {
         let cw = CELL_W;
         let ch = CELL_H;
         let ox = rect.left() - 2.0 * cw;
@@ -974,8 +968,8 @@ impl GlyphGrid {
             self.write_empty(col, row, PRIO_GROUND, glyph, 0.46 + peb.tone * 0.6, 0.72);
         }
         for blade in &g.grass {
-            let sway = (_time * 1.05 + blade.phase).sin() * 2.2
-                + (_time * 0.5 + blade.phase * 1.7).sin() * 1.1;
+            let sway = (time * 1.05 + blade.phase).sin() * 2.2
+                + (time * 0.5 + blade.phase * 1.7).sin() * 1.1;
             let base_w = blade.base;
             let top_w = GP::new(base_w.x + blade.lean + sway, base_w.y - blade.height);
             let sb = screen_of(base_w, cam_c, zoom, rect);
@@ -1015,7 +1009,15 @@ impl GlyphGrid {
         }
     }
 
-    pub fn draw_to(&self, buf: &mut Buffer, reveal: f32, alpha: f32, depth: ColorDepth) {
+    pub fn draw_to(
+        &self,
+        buf: &mut Buffer,
+        reveal: f32,
+        alpha: f32,
+        depth: ColorDepth,
+        time: f32,
+        reduced: bool,
+    ) {
         let background = config::theme().background;
         let background_color = ratatui_color(background, depth);
         let area = buf.area;
@@ -1057,7 +1059,22 @@ impl GlyphGrid {
                     PRIO_GROUND => GlyphRole::Ground,
                     _ => GlyphRole::Wood,
                 };
-                let foreground = tone_color(role, cell.tone, cell.alpha * local * alpha, cell.tint);
+                let mut cell_alpha = cell.alpha * local * alpha;
+                if !reduced {
+                    let hk = (col as u64).wrapping_mul(0x9E37_79B9)
+                        ^ (row as u64).wrapping_mul(0x85EB_CA6B)
+                        ^ ((cell.glyph as u64) << 8);
+                    let pulse =
+                        ((time * (1.1 + hash_u(hk, 53) * 0.8) + hash_u(hk, 59) * 8.0).sin() * 0.5
+                            + 0.5)
+                            .clamp(0.0, 1.0);
+                    match cell.prio {
+                        PRIO_CANOPY => cell_alpha *= 0.86 + 0.14 * pulse,
+                        PRIO_GROUND => cell_alpha *= 0.90 + 0.10 * pulse,
+                        _ => {}
+                    }
+                }
+                let foreground = tone_color(role, cell.tone, cell_alpha, cell.tint);
                 let foreground_color = ratatui_color(foreground, depth);
                 target.set_char(Glyph::from_u8(cell.glyph).char());
                 target.set_style(Style::default().bg(background_color).fg(foreground_color));
@@ -1118,7 +1135,7 @@ mod tests {
         );
         let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, width, height));
         fill_background(&mut buffer, ColorDepth::Rgb);
-        grid.draw_to(&mut buffer, 1.0, 1.0, ColorDepth::Rgb);
+        grid.draw_to(&mut buffer, 1.0, 1.0, ColorDepth::Rgb, 0.0, true);
         buffer
     }
 

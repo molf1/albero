@@ -377,3 +377,29 @@ frame. The remaining fast-path cost is eframe's per-repaint loop plus one
 full-window textured quad and the particle shapes; the larger GPU figure on
 some before/after samples was transient capture work (one-time static texture
 capture / Windows counter quantization).
+
+## Terminal idle animation performance (Task 9)
+
+- Date: 2026-12-26
+- Host: Chimera Linux, AMD Ryzen 7 5700X (16 logical CPUs)
+- Toolchain: rustc 1.100.1 / cargo 1.100.0
+- Profile: `release`
+- Fixture: `/tmp/opencode/t9-demo`, generated with
+  `scripts/make_demo_repo.py --commits 20000 --branches 24`
+- Terminal: PTY, 96x35 cells, `TERM=xterm-256color`,
+  `COLORTERM=truecolor`
+- Config: default theme and scene (`motion = true`, `idle_fps = 12`);
+  comparison run with `[scene] idle_animation = "stop"`.
+- Method: process CPU from `/proc/<pid>/stat` (`utime + stime`) over a
+  5 s sample starting 4 s after launch; terminal output bytes counted
+  over the same sample. 3 runs per mode.
+
+| `idle_animation` | Idle CPU (% of 1 core) | Output bytes/s |
+| --- | ---: | ---: |
+| `always` | 0.60, 0.80, 0.80 (median 0.80) | ~42,400 |
+| `stop` | 0.00, 0.00, 0.00 | 0 |
+
+Time-based effects (reveal, sway, HEAD pulse, leaves, insects, mist,
+stars, comets, lake, sun) run at `idle_fps`; with `motion = false` or
+after the 2 s grace with `idle_animation = "stop"`, no idle frames are
+drawn.

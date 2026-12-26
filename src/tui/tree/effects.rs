@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
-use albero_core::geom::GP;
+use albero_core::geom::{GP, hash_u};
 use albero_core::layout::{Scene, WoodRibbon};
 use albero_core::tree_layout::TreePoint;
 use ratatui::buffer::Buffer;
 
 use super::super::camera::CanvasCamera;
-use super::grid::{GlyphRole, branch_tint, tone_color};
+use super::grid::{Glyph, GlyphRole, branch_tint, tone_color};
 use super::lod::Lod;
 use super::{blend_background, line_char, put_colored, screen_to_cell};
 use crate::config;
 use crate::geom2d::{Pos2, Vec2};
-use crate::tui::color_depth::ColorDepth;
+use crate::tui::color_depth::{ColorDepth, ratatui_color};
 
 fn plot_segment(
     buf: &mut Buffer,
@@ -39,6 +39,642 @@ fn plot_segment(
 
 fn to_screen(camera: &CanvasCamera, viewport: crate::geom2d::Rect, p: GP) -> Pos2 {
     camera.world_to_screen(TreePoint { x: p.x, y: p.y }, viewport)
+}
+
+fn smooth01(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn put_fg(
+    buf: &mut Buffer,
+    x: i32,
+    y: i32,
+    ch: char,
+    color: crate::color::Color32,
+    depth: ColorDepth,
+) {
+    let area = buf.area;
+    if x < i32::from(area.left())
+        || x >= i32::from(area.right())
+        || y < i32::from(area.top())
+        || y >= i32::from(area.bottom())
+    {
+        return;
+    }
+    if let Some(cell) = buf.cell_mut((x as u16, y as u16)) {
+        let mut bytes = [0u8; 4];
+        cell.set_symbol(ch.encode_utf8(&mut bytes));
+        cell.fg = ratatui_color(color, depth);
+    }
+}
+
+fn put_bg(buf: &mut Buffer, x: i32, y: i32, color: crate::color::Color32, depth: ColorDepth) {
+    let area = buf.area;
+    if x < i32::from(area.left())
+        || x >= i32::from(area.right())
+        || y < i32::from(area.top())
+        || y >= i32::from(area.bottom())
+    {
+        return;
+    }
+    if let Some(cell) = buf.cell_mut((x as u16, y as u16)) {
+        cell.set_symbol(" ");
+        cell.bg = ratatui_color(color, depth);
+    }
+}
+
+fn cell_center_screen(buf: &Buffer, viewport: crate::geom2d::Rect, col: i32, row: i32) -> Pos2 {
+    let area = buf.area;
+    Pos2::new(
+        viewport.left() + ((col - i32::from(area.left())) as f32 + 0.5) * super::CELL_W,
+        viewport.top() + ((row - i32::from(area.top())) as f32 + 0.5) * super::CELL_H,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn put_world_glyph(
+    buf: &mut Buffer,
+    viewport: crate::geom2d::Rect,
+    camera: &CanvasCamera,
+    world: GP,
+    ch: char,
+    role: GlyphRole,
+    tone: f32,
+    alpha: f32,
+    tint: [i16; 3],
+    depth: ColorDepth,
+) {
+    let screen = to_screen(camera, viewport, world);
+    if !viewport.expanded(40.0).contains(screen) {
+        return;
+    }
+    let (col, row) = screen_to_cell(buf, viewport, screen);
+    put_fg(
+        buf,
+        col,
+        row,
+        ch,
+        tone_color(role, tone, alpha, tint),
+        depth,
+    );
+}
+
+fn paint_mist(
+    buf: &mut Buffer,
+    scene: &Scene,
+    camera: &CanvasCamera,
+    viewport: crate::geom2d::Rect,
+    reveal: f32,
+    depth: ColorDepth,
+) {
+    if reveal <= 0.001 {
+        return;
+    }
+    let theme = config::theme();
+    let (min_x, _, max_x, _) = scene.bounds;
+    let bw = (max_x - min_x).max(1.0);
+    let margin = bw * 0.035;
+    let hx0 = min_x - margin;
+    let hx1 = max_x + margin;
+    let hspan = (hx1 - hx0).max(1.0);
+    let ground_y = scene.ground.base.y;
+    let center_x = (min_x + max_x) * 0.5;
+    let horizon_screen = to_screen(camera, viewport, GP::new(center_x, ground_y));
+    let (_, horizon_row) = screen_to_cell(buf, viewport, horizon_screen);
+    let ground = theme.ground;
+    let center_color = config::mix(ground, theme.text, 0.35);
+    let area = buf.area;
+    let bands = [
+        (-2, 0.05, false),
+        (-1, 0.08, false),
+        (0, 0.22, true),
+        (1, 0.08, false),
+        (2, 0.05, false),
+    ];
+    for (offset, base_alpha, is_center) in bands {
+        let row = horizon_row + offset;
+        if row < i32::from(area.top()) || row >= i32::from(area.bottom()) {
+            continue;
+        }
+        for col in i32::from(area.left())..i32::from(area.right()) {
+            let p = cell_center_screen(buf, viewport, col, row);
+            let wx = camera.screen_to_world(p, viewport).x;
+            if wx < hx0 || wx > hx1 {
+                continue;
+            }
+            let u = (wx - hx0) / hspan;
+            let edge = (u.min(1.0 - u) / 0.16).clamp(0.0, 1.0);
+            let profile = edge * edge * (3.0 - 2.0 * edge);
+            let alpha = base_alpha * profile * reveal;
+            if alpha <= 0.003 {
+                continue;
+            }
+            let color = blend_background(if is_center { center_color } else { ground }, alpha);
+            let period = if is_center { 3 } else { 2 };
+            let ch = if (col + offset).rem_euclid(period) == 0 {
+                '~'
+            } else {
+                '-'
+            };
+            put_fg(buf, col, row, ch, color, depth);
+        }
+    }
+}
+
+fn paint_stars(
+    buf: &mut Buffer,
+    viewport: crate::geom2d::Rect,
+    scene: &Scene,
+    time: f32,
+    reveal: f32,
+    depth: ColorDepth,
+) {
+    let theme = config::theme();
+    let seed = scene.seed ^ 0x57A2_5EED;
+    let area = viewport.width() * viewport.height();
+    let count = ((area / 13000.0) as usize).clamp(48, 170);
+    let reveal = reveal.clamp(0.0, 1.0);
+    for i in 0..count {
+        let hx = hash_u(seed, i as u64 * 11 + 1);
+        let hy = hash_u(seed, i as u64 * 11 + 2);
+        let hs = hash_u(seed, i as u64 * 11 + 3);
+        let hp = hash_u(seed, i as u64 * 11 + 4);
+        let hb = hash_u(seed, i as u64 * 11 + 5);
+        let hk = hash_u(seed, i as u64 * 11 + 6);
+        let drift = (hx + time * 0.0018 * (0.35 + hs)) % 1.0;
+        let x = viewport.left() + drift * viewport.width();
+        let y = viewport.top() + hy * viewport.height() * 0.94;
+        let twinkle = 0.5 + 0.5 * (time * (0.5 + 1.5 * hs) + hp * std::f32::consts::TAU).sin();
+        let twinkle = 0.35 + 0.65 * twinkle;
+        let alpha = reveal * (0.26 + 0.62 * hb) * twinkle;
+        if alpha <= 0.015 {
+            continue;
+        }
+        let color = if hk > 0.90 {
+            config::mix(theme.accent, theme.text, 0.35)
+        } else if hk > 0.45 {
+            config::mix(theme.text, theme.leaf_light, 0.55)
+        } else {
+            theme.text
+        };
+        let (col, row) = screen_to_cell(buf, viewport, Pos2::new(x, y));
+        let ch = if hs > 0.84 {
+            '+'
+        } else if hs < 0.14 {
+            '.'
+        } else {
+            '·'
+        };
+        put_fg(buf, col, row, ch, blend_background(color, alpha), depth);
+    }
+}
+
+fn paint_comets(
+    buf: &mut Buffer,
+    viewport: crate::geom2d::Rect,
+    scene: &Scene,
+    time: f32,
+    reveal: f32,
+    depth: ColorDepth,
+) {
+    let theme = config::theme();
+    let seed = scene.seed ^ 0xC0AE_7500;
+    for stream in 0..2u64 {
+        let cycle = 4.9 + stream as f32 * 2.7;
+        let offset = hash_u(seed, 100 + stream * 7) * cycle;
+        let shifted = time + offset;
+        let idx = (shifted / cycle).floor().max(0.0) as u64;
+        let local = shifted - idx as f32 * cycle;
+        let ev = seed ^ idx.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (stream << 8);
+        let h0 = hash_u(ev, 1);
+        let h1 = hash_u(ev, 2);
+        let h2 = hash_u(ev, 3);
+        let h3 = hash_u(ev, 4);
+        let h4 = hash_u(ev, 5);
+        let h5 = hash_u(ev, 6);
+        let delay = 0.35 + h0 * (cycle - 3.1).max(0.2);
+        let duration = 1.65 + 0.65 * h1;
+        if local < delay || local > delay + duration {
+            continue;
+        }
+        let q = (local - delay) / duration;
+        let fade = smooth01(0.0, 0.14, q) * (1.0 - smooth01(0.72, 1.0, q)) * reveal;
+        let from_left = h2 > 0.5;
+        let dir_x = if from_left { 1.0 } else { -1.0 };
+        let start_x = if from_left {
+            viewport.left() + viewport.width() * (0.06 + 0.24 * h3)
+        } else {
+            viewport.left() + viewport.width() * (0.94 - 0.24 * h3)
+        };
+        let start_y = viewport.top() + viewport.height() * (0.06 + 0.24 * h4);
+        let travel_x = viewport.width() * (0.34 + 0.22 * h5);
+        let drop_y = viewport.height() * (0.10 + 0.12 * h1);
+        let head = Pos2::new(start_x + dir_x * travel_x * q, start_y + drop_y * q);
+        let tail_len = viewport.width() * (0.085 + 0.075 * q);
+        let tx = travel_x * dir_x;
+        let ty = drop_y;
+        let tl = (tx * tx + ty * ty).sqrt().max(1.0);
+        let unit = Vec2::new(tx / tl, ty / tl);
+        let color = config::mix(theme.accent_soft(), theme.text, 0.55);
+        let head_color = config::mix(theme.text, theme.accent_soft(), 0.25);
+        let segments = 12;
+        for k in 0..segments {
+            let a0 = k as f32 / segments as f32;
+            let a1 = (k + 1) as f32 / segments as f32;
+            let p0 = head - unit * (tail_len * a0);
+            let p1 = head - unit * (tail_len * a1);
+            let alpha = (1.0 - a0).powf(1.7) * 0.68 * fade;
+            if alpha <= 0.01 {
+                continue;
+            }
+            let ch = if k == 0 {
+                '*'
+            } else if k < 4 {
+                '-'
+            } else {
+                '.'
+            };
+            plot_segment(
+                buf,
+                viewport,
+                p0,
+                p1,
+                Some(ch),
+                blend_background(color, alpha),
+                depth,
+            );
+        }
+        let (col, row) = screen_to_cell(buf, viewport, head);
+        put_fg(
+            buf,
+            col,
+            row,
+            '*',
+            blend_background(head_color, 0.95 * fade),
+            depth,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_rising_sun(
+    buf: &mut Buffer,
+    scene: &Scene,
+    camera: &CanvasCamera,
+    viewport: crate::geom2d::Rect,
+    time: f32,
+    reveal: f32,
+    reduced: bool,
+    depth: ColorDepth,
+) {
+    if !config::config().scene.rising_sun {
+        return;
+    }
+    let theme = config::theme();
+    let (min_x, min_y, max_x, max_y) = scene.bounds;
+    let cx = (min_x + max_x) * 0.5;
+    let bh = (max_y - min_y).max(1.0);
+    let ground_y = scene.ground.base.y;
+    let q = if reduced {
+        1.0
+    } else {
+        (time / 28.0).clamp(0.0, 1.0)
+    };
+    let ease = 1.0 - (1.0 - q).powf(1.8);
+    let radius_world = (bh * 0.055).clamp(32.0, 120.0);
+    let sun_x = max_x + radius_world * 1.2;
+    let start_y = ground_y - radius_world * 1.05;
+    let final_y = min_y + radius_world;
+    let center_world = GP::new(sun_x, start_y + (final_y - start_y) * ease);
+    let center = to_screen(camera, viewport, center_world);
+    let edge = to_screen(
+        camera,
+        viewport,
+        GP::new(center_world.x + radius_world, center_world.y),
+    );
+    let radius = (edge.x - center.x).abs().max(1.0);
+    let horizon_y = to_screen(camera, viewport, GP::new(cx, ground_y)).y;
+    let alpha = reveal.clamp(0.0, 1.0) * 0.88;
+    if alpha <= 0.002 {
+        return;
+    }
+    let sun_color = if theme.is_monochrome() {
+        config::mix(theme.text, theme.background, 0.10)
+    } else {
+        config::mix(theme.error, config::rgb(194, 32, 38), 0.55)
+    };
+    let halo = if ease > 0.35 {
+        alpha * (ease - 0.35) / 0.65 * 0.10
+    } else {
+        0.0
+    };
+    let (c0, r0) = screen_to_cell(
+        buf,
+        viewport,
+        Pos2::new(center.x - radius * 1.35, center.y - radius * 1.35),
+    );
+    let (c1, r1) = screen_to_cell(
+        buf,
+        viewport,
+        Pos2::new(center.x + radius * 1.35, center.y + radius * 1.35),
+    );
+    let area = buf.area;
+    let c0 = c0.max(i32::from(area.left()));
+    let c1 = c1.min(i32::from(area.right()) - 1);
+    let r0 = r0.max(i32::from(area.top()));
+    let r1 = r1.min(i32::from(area.bottom()) - 1);
+    for row in r0..=r1 {
+        for col in c0..=c1 {
+            let p = cell_center_screen(buf, viewport, col, row);
+            if p.y > horizon_y {
+                continue;
+            }
+            let nx = (p.x - center.x) / radius;
+            let ny = (p.y - center.y) / radius;
+            let d2 = nx * nx + ny * ny;
+            if d2 <= 1.0 {
+                put_bg(buf, col, row, blend_background(sun_color, alpha), depth);
+            } else if halo > 0.003 && d2 <= 1.35 * 1.35 {
+                put_bg(buf, col, row, blend_background(sun_color, halo), depth);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_lake(
+    buf: &mut Buffer,
+    scene: &Scene,
+    camera: &CanvasCamera,
+    viewport: crate::geom2d::Rect,
+    time: f32,
+    reveal: f32,
+    reduced: bool,
+    depth: ColorDepth,
+) {
+    if !config::config().scene.lake {
+        return;
+    }
+    let theme = config::theme();
+    let (min_x, min_y, max_x, max_y) = scene.bounds;
+    let cx = (min_x + max_x) * 0.5;
+    let bw = (max_x - min_x).max(1.0);
+    let bh = (max_y - min_y).max(1.0);
+    let ground_y = scene.ground.base.y;
+    let center_world = GP::new(cx + bw * 0.25, ground_y + bh * 0.050);
+    let rx_world = bw * 0.255;
+    let ry_world = bh * 0.078;
+    let center = to_screen(camera, viewport, center_world);
+    let right = to_screen(
+        camera,
+        viewport,
+        GP::new(center_world.x + rx_world, center_world.y),
+    );
+    let bottom = to_screen(
+        camera,
+        viewport,
+        GP::new(center_world.x, center_world.y + ry_world),
+    );
+    let rx = (right.x - center.x).abs().max(1.0);
+    let ry = (bottom.y - center.y).abs().max(1.0);
+    if !viewport.expanded(rx.max(ry) * 1.2 + 30.0).contains(center) {
+        return;
+    }
+    let reveal = reveal.clamp(0.0, 1.0);
+    let t = if reduced { 0.8 } else { time };
+    let water = config::mix(theme.background, theme.leaf_dark, 0.48);
+    let water_light = config::mix(water, theme.leaf_light, 0.16);
+    let bank = config::mix(theme.background, theme.leaf_dark, 0.20);
+    let glint = config::mix(theme.leaf_light, theme.text, 0.35);
+    let outer_rx = rx * 1.10;
+    let outer_ry = ry * 1.34;
+    let (c0, r0) = screen_to_cell(
+        buf,
+        viewport,
+        Pos2::new(center.x - outer_rx, center.y - outer_ry),
+    );
+    let (c1, r1) = screen_to_cell(
+        buf,
+        viewport,
+        Pos2::new(center.x + outer_rx, center.y + outer_ry),
+    );
+    let area = buf.area;
+    let c0 = c0.max(i32::from(area.left()));
+    let c1 = c1.min(i32::from(area.right()) - 1);
+    let r0 = r0.max(i32::from(area.top()));
+    let r1 = r1.min(i32::from(area.bottom()) - 1);
+    for row in r0..=r1 {
+        for col in c0..=c1 {
+            let p = cell_center_screen(buf, viewport, col, row);
+            let bx = (p.x - center.x) / outer_rx;
+            let by = (p.y - center.y) / outer_ry;
+            let mut color = None;
+            if bx * bx + by * by <= 1.0 {
+                color = Some(blend_background(bank, 0.55 * reveal));
+            }
+            let wx = (p.x - center.x) / rx;
+            let wy = (p.y - center.y) / ry;
+            if wx * wx + wy * wy <= 1.0 {
+                let water_bg = blend_background(water, 0.90 * reveal);
+                color = Some(water_bg);
+                let hx = (p.x - (center.x - rx * 0.06)) / (rx * 0.78);
+                let hy = (p.y - (center.y - ry * 0.14)) / (ry * 0.56);
+                if hx * hx + hy * hy <= 1.0 {
+                    color = Some(config::mix(water_bg, water_light, 0.42 * reveal));
+                }
+            }
+            if let Some(color) = color {
+                put_bg(buf, col, row, color, depth);
+            }
+        }
+    }
+    for k in 0..7 {
+        let kf = k as f32;
+        let dy = (kf - 3.0) / 3.4 * ry * 0.86;
+        let frac = (1.0 - (dy / ry).clamp(-0.98, 0.98).powi(2)).sqrt();
+        let half = rx * frac * 0.82;
+        let shimmer = 0.5 + 0.5 * (t * (0.65 + 0.22 * kf) + kf * 1.31).sin();
+        let alpha = (0.09 + 0.17 * shimmer) * reveal * (0.55 + 0.45 * frac);
+        if alpha <= 0.01 {
+            continue;
+        }
+        let shift = (kf * 0.37 + t * 0.055).sin() * rx * 0.08;
+        let x0 = center.x - half * (0.55 + 0.20 * shimmer) + shift;
+        let x1 = center.x + half * (0.55 + 0.20 * shimmer) + shift;
+        if x1 <= x0 + 2.0 {
+            continue;
+        }
+        let y = center.y + dy;
+        let (col0, row) = screen_to_cell(buf, viewport, Pos2::new(x0, y));
+        let (col1, _) = screen_to_cell(buf, viewport, Pos2::new(x1, y));
+        let color = blend_background(glint, alpha);
+        let ch = if k % 2 == 0 { '~' } else { '-' };
+        for col in col0..=col1 {
+            if (col + k).rem_euclid(2) == 0 {
+                put_fg(buf, col, row, ch, color, depth);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_scene_fx(
+    buf: &mut Buffer,
+    scene: &Scene,
+    camera: &CanvasCamera,
+    viewport: crate::geom2d::Rect,
+    time: f32,
+    reveal: f32,
+    reduced: bool,
+    depth: ColorDepth,
+) {
+    let t = if reduced { 0.0 } else { time };
+    paint_mist(buf, scene, camera, viewport, reveal, depth);
+    if config::config().scene.stars {
+        paint_stars(buf, viewport, scene, t, reveal, depth);
+    }
+    if config::config().scene.comets && !reduced {
+        paint_comets(buf, viewport, scene, time, reveal, depth);
+    }
+    if config::config().scene.rising_sun {
+        paint_rising_sun(buf, scene, camera, viewport, time, reveal, reduced, depth);
+    }
+    if config::config().scene.lake {
+        paint_lake(buf, scene, camera, viewport, time, reveal, reduced, depth);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_ambient(
+    buf: &mut Buffer,
+    scene: &Scene,
+    camera: &CanvasCamera,
+    viewport: crate::geom2d::Rect,
+    reveal: f32,
+    time: f32,
+    decor: f32,
+    reduced: bool,
+    depth: ColorDepth,
+) {
+    let ambient_reveal = smooth01(0.30, 1.0, reveal);
+    if ambient_reveal <= 0.001 {
+        return;
+    }
+    let t = if reduced { 0.0 } else { time };
+    let cfg = config::config();
+    let (min_x, min_y, max_x, max_y) = scene.bounds;
+    let bh = (max_y - min_y).max(1.0);
+    let cx = (min_x + max_x) * 0.5;
+    let canopy_y = min_y + bh * 0.30;
+    let pads = &scene.pads;
+    let fallback = GP::new(cx, canopy_y);
+    let insect_count = if cfg.scene.insects {
+        (6 + scene.dag.commits.len() / 8).clamp(6, 12)
+    } else {
+        0
+    };
+    for i in 0..insect_count {
+        let seed = scene.seed ^ 0x1A5E_C700u64 ^ ((i as u64 + 1) * 0x85EB_CA6B);
+        let h0 = hash_u(seed, 1);
+        let h1 = hash_u(seed, 2);
+        let h2 = hash_u(seed, 3);
+        let h3 = hash_u(seed, 4);
+        let h4 = hash_u(seed, 5);
+        let h5 = hash_u(seed, 6);
+        let pad = if pads.is_empty() {
+            None
+        } else {
+            pads.get(((h0 * pads.len() as f32) as usize + i) % pads.len())
+        };
+        let (center, rx, ry) = pad
+            .map(|pad| (pad.center, pad.rx, pad.ry))
+            .unwrap_or((fallback, 34.0, 24.0));
+        let phase = h1 * std::f32::consts::TAU;
+        let rate = 1.5 + 1.3 * h2;
+        let orbit = (rx.min(54.0) * 0.62 + 7.0) * (0.65 + 0.50 * h3);
+        let bob = (ry.min(36.0) * 0.52 + 5.0) * (0.65 + 0.50 * h4);
+        let ox = (h3 - 0.5) * rx * 0.9;
+        let oy = (h4 - 0.5) * ry * 0.7;
+        let wx = center.x
+            + ox
+            + orbit
+                * ((t * rate + phase).sin() * 0.62 + (t * rate * 2.17 + phase * 1.7).sin() * 0.38);
+        let wy = center.y
+            + oy
+            + bob
+                * ((t * rate * 1.31 + phase * 2.1).cos() * 0.60
+                    + (t * rate * 0.73 + phase * 0.5).sin() * 0.40);
+        let alpha = ambient_reveal * (0.58 + 0.26 * h5) * (0.72 + 0.28 * decor);
+        put_world_glyph(
+            buf,
+            viewport,
+            camera,
+            GP::new(wx, wy),
+            'X',
+            GlyphRole::Ink,
+            0.58 + 0.16 * h2,
+            alpha,
+            [0, 0, 0],
+            depth,
+        );
+    }
+    if cfg.scene.leaves && !pads.is_empty() {
+        let leaf_count = (2 + pads.len() / 4).clamp(2, 5);
+        let ground_y = scene.ground.base.y + scene.ground.mound_ry * 0.22 + 3.0;
+        for i in 0..leaf_count {
+            let seed = scene.seed ^ 0x1EAF_0000u64 ^ ((i as u64 + 1) * 0x94D0_49BB);
+            let h0 = hash_u(seed, 1);
+            let h1 = hash_u(seed, 2);
+            let h2 = hash_u(seed, 3);
+            let h3 = hash_u(seed, 4);
+            let h4 = hash_u(seed, 5);
+            let h5 = hash_u(seed, 6);
+            let h6 = hash_u(seed, 7);
+            let pad = &pads[((h0 * pads.len() as f32) as usize + i * 2) % pads.len()];
+            let duration = 9.0 + 7.0 * h3;
+            let raw = (t / duration + h4).rem_euclid(1.0);
+            if raw > 0.68 {
+                continue;
+            }
+            let prog = raw / 0.68;
+            let start_angle = h1 * std::f32::consts::TAU;
+            let start_rad = (h2.sqrt() * 0.68).min(0.72);
+            let start_x = pad.center.x + start_angle.cos() * pad.rx * start_rad;
+            let start_y = pad.center.y + start_angle.sin() * pad.ry * start_rad;
+            let fall_dist = (ground_y - start_y).max(36.0);
+            let fall = prog.powf(1.12);
+            let wind = (h5 - 0.5) * 30.0;
+            let sway = (8.0 + 11.0 * h6) * (0.35 + 0.65 * prog);
+            let wx = start_x + wind * prog + (prog * 6.5 + h6 * std::f32::consts::TAU).sin() * sway;
+            let wy = start_y + fall_dist * fall;
+            let fade = smooth01(0.0, 0.08, prog) * (1.0 - smooth01(0.84, 1.0, prog));
+            let alpha = ambient_reveal * fade * (0.55 + 0.25 * h5) * (0.75 + 0.25 * decor);
+            let glyph = if h4 > 0.55 {
+                Glyph::Comma
+            } else {
+                Glyph::Backtick
+            };
+            let leaf_tint = branch_tint(pad.branch);
+            let tint = [
+                (leaf_tint[0] as f32 * 0.9) as i16,
+                (leaf_tint[1] as f32 * 0.9) as i16,
+                (leaf_tint[2] as f32 * 0.9) as i16,
+            ];
+            put_world_glyph(
+                buf,
+                viewport,
+                camera,
+                GP::new(wx, wy),
+                glyph.char(),
+                GlyphRole::Leaf,
+                0.62 + 0.16 * h4,
+                alpha,
+                tint,
+                depth,
+            );
+        }
+    }
 }
 
 pub(super) fn paint_silhouette(
@@ -120,6 +756,7 @@ fn add_ribbon_silhouette(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_leaves_and_merges(
     buf: &mut Buffer,
     scene: &Scene,
@@ -127,15 +764,24 @@ pub(super) fn paint_leaves_and_merges(
     viewport: crate::geom2d::Rect,
     lod: &Lod,
     alpha: f32,
+    reveal: f32,
+    time: f32,
+    reduced: bool,
     depth: ColorDepth,
 ) {
     if alpha <= 0.001 {
         return;
     }
-    let reveal = 1.0f32;
+    let reveal = reveal.clamp(0.0, 1.0);
     for leaf in &scene.leaves {
+        let phase = leaf.base.x * 0.011 + leaf.base.y * 0.017;
+        let sway = if reduced {
+            0.0
+        } else {
+            (time * 1.15 + phase).sin() * 10.0
+        };
         let base = to_screen(camera, viewport, leaf.base);
-        let tip = to_screen(camera, viewport, leaf.tip);
+        let tip = to_screen(camera, viewport, GP::new(leaf.tip.x + sway, leaf.tip.y));
         if !viewport.expanded(80.0).contains(base) && !viewport.expanded(80.0).contains(tip) {
             continue;
         }
