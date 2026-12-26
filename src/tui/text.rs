@@ -165,36 +165,69 @@ pub(crate) fn truncate_width(text: &str, max_width: i32) -> String {
     out
 }
 
-pub(crate) fn wrap_width(text: &str, max_width: i32) -> Vec<String> {
+pub(crate) fn wrap_words_width(text: &str, max_width: i32) -> Vec<String> {
     if max_width <= 0 {
         return Vec::new();
     }
     let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        if ch == '\n' {
-            lines.push(std::mem::take(&mut current));
-            used = 0;
-            continue;
+    for paragraph in text.split('\n') {
+        let mut current = String::new();
+        let mut used = 0;
+        for word in paragraph.split_whitespace() {
+            let word_width = display_width(word);
+            if current.is_empty() {
+                if word_width <= max_width {
+                    current.push_str(word);
+                    used = word_width;
+                } else {
+                    split_word(word, max_width, &mut lines, &mut current, &mut used);
+                }
+            } else if used + 1 + word_width <= max_width {
+                current.push(' ');
+                current.push_str(word);
+                used += 1 + word_width;
+            } else {
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+                if word_width <= max_width {
+                    current.push_str(word);
+                    used = word_width;
+                } else {
+                    split_word(word, max_width, &mut lines, &mut current, &mut used);
+                }
+            }
         }
+        if !current.is_empty() || paragraph.is_empty() {
+            lines.push(current);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn split_word(
+    word: &str,
+    max_width: i32,
+    lines: &mut Vec<String>,
+    current: &mut String,
+    used: &mut i32,
+) {
+    for ch in word.chars() {
         let width = char_width(ch) as i32;
         if width == 0 {
             continue;
         }
-        if used + width > max_width && !current.is_empty() {
-            lines.push(std::mem::take(&mut current));
-            used = 0;
+        if *used + width > max_width && !current.is_empty() {
+            lines.push(std::mem::take(current));
+            *used = 0;
         }
         if width <= max_width {
             current.push(ch);
-            used += width;
+            *used += width;
         }
     }
-    if !current.is_empty() || lines.is_empty() {
-        lines.push(current);
-    }
-    lines
 }
 
 pub(crate) fn first_line(text: &str) -> &str {
@@ -350,6 +383,16 @@ mod tests {
         assert_eq!(buf[(0, 1)].symbol(), " ");
         assert_eq!(truncate_width(text, 6), "功能…");
         assert_eq!(display_width(&truncate_width(text, 6)), 5);
+    }
+
+    #[test]
+    fn wraps_banners_at_word_boundaries() {
+        let lines = wrap_words_width("alpha beta gamma delta", 11);
+        assert_eq!(lines, vec!["alpha beta", "gamma delta"]);
+        let lines = wrap_words_width("abcdefghij klm", 5);
+        assert_eq!(lines, vec!["abcde", "fghij", "klm"]);
+        let lines = wrap_words_width("功能🚀 分支", 6);
+        assert_eq!(lines, vec!["功能🚀", "分支"]);
     }
 
     #[test]

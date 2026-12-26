@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Widget};
 
 use super::color_depth::{ColorDepth, ratatui_color};
 use super::text::{
-    display_width, fill_rect, sanitize_text, truncate_width, wrap_width, write_text,
+    display_width, fill_rect, sanitize_text, truncate_width, wrap_words_width, write_text,
 };
 use super::tree::CellRect;
 use crate::color::Color32;
@@ -84,7 +84,6 @@ pub(crate) struct HudLayout {
     f1: Option<TextOverlay>,
     banners: Vec<PanelLayout>,
     panel: Option<PanelLayout>,
-    hint: Option<PanelLayout>,
 }
 
 fn error_colors(theme: &config::Theme) -> PanelColors {
@@ -158,7 +157,7 @@ fn push_banner(
     }
     let max_w = (area.w - margin * 2).clamp(4, 78);
     let inner = (max_w - 4).max(1);
-    let lines = wrap_width(&text, inner);
+    let lines = wrap_words_width(&text, inner);
     let visible = ((limit - *y - 2).max(1) as usize).min(lines.len().max(1));
     let shown = &lines[..visible.min(lines.len())];
     let content_w = shown
@@ -353,7 +352,7 @@ pub(crate) fn layout(area: CellRect, input: &HudInput) -> HudLayout {
             let wrapped: Vec<HudLine> = lines
                 .into_iter()
                 .flat_map(|line| {
-                    wrap_width(&line.text, inner)
+                    wrap_words_width(&line.text, inner)
                         .into_iter()
                         .map(move |text| HudLine {
                             text,
@@ -389,46 +388,6 @@ pub(crate) fn layout(area: CellRect, input: &HudInput) -> HudLayout {
         }
     }
 
-    if normal && area.w >= 50 && area.h >= 10 {
-        let text = "arrows/hjkl pan  +/- zoom  n/p commit  Enter inspect  Tab focus  R reset  F1 tree  q quit";
-        let max_w = (area.w - margin * 2).clamp(6, 78);
-        let inner = (max_w - 4).max(1);
-        let lines = wrap_width(text, inner);
-        let content_w = lines
-            .iter()
-            .map(|line| display_width(line))
-            .max()
-            .unwrap_or(0);
-        let width = (content_w + 4).clamp(8, max_w);
-        let height = lines.len() as i32 + 2;
-        let bottom_limit = area.bottom() - 1;
-        let top_limit = area.y + 1;
-        if height <= bottom_limit - top_limit {
-            let x = area.x + ((area.w - width) / 2).max(0);
-            let rect = CellRect::new(x, bottom_limit - height, width, height);
-            if !out.reserved.iter().any(|r| r.intersects(rect)) {
-                out.hint = Some(PanelLayout {
-                    rect,
-                    title: "hint",
-                    colors: PanelColors {
-                        fill: theme.background,
-                        border: theme.border,
-                        title: theme.secondary(),
-                        text: theme.muted,
-                    },
-                    lines: lines
-                        .into_iter()
-                        .map(|text| HudLine {
-                            text,
-                            color: theme.muted,
-                            bold: false,
-                        })
-                        .collect(),
-                });
-                out.reserved.push(rect);
-            }
-        }
-    }
     out
 }
 
@@ -507,9 +466,6 @@ pub(crate) fn draw(buf: &mut Buffer, layout: &HudLayout, depth: ColorDepth) {
     if let Some(panel) = &layout.panel {
         draw_panel(buf, panel, depth);
     }
-    if let Some(hint) = &layout.hint {
-        draw_panel(buf, hint, depth);
-    }
     if let Some(top) = &layout.top {
         draw_overlay(buf, top, depth);
     }
@@ -571,6 +527,10 @@ mod tests {
         );
         assert!(text.iter().any(|row| row.contains("[38%]")));
         assert!(text.iter().any(|row| row.contains("[F1]")));
+        assert!(
+            text.iter()
+                .all(|row| !row.contains("arrows/hjkl") && !row.contains("hint"))
+        );
 
         let detached = normal_input(Head::Detached {
             commit: "abcdef123456".to_owned(),

@@ -35,7 +35,17 @@ pub(crate) fn run_cli() -> Option<i32> {
                  albero register [--quiet] register desktop integration and uninstaller\n  \
                  albero uninstall [--quiet] remove Albero from this computer\n  \
                  albero --version       print version\n  \
-                 albero --help          print help"
+                 albero --help          print help\n\n\
+                 Controls:\n  \
+                 arrows / hjkl          pan\n  \
+                 + / -                  zoom\n  \
+                 R / Home               reset view\n  \
+                 n / p                  previous / next commit\n  \
+                 Enter                  open inspector\n  \
+                 Tab                    switch panel focus\n  \
+                 Esc                    close / deselect\n  \
+                 F1 / t                 tree only\n  \
+                 q / Ctrl+C             quit"
             );
             Some(0)
         }
