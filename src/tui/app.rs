@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -8,8 +9,12 @@ use albero_core::git::{Branch, Head};
 use albero_core::history::loader::HistoryLoader;
 use albero_core::history::state::{HistoryState, LoadingState, WorkerResponse};
 use albero_core::scale::tree_maturity;
+use albero_core::tree_layout::TreeLayout;
+use ratatui::buffer::Buffer;
 
 use super::camera::{self, CanvasState};
+use super::color_depth::ColorDepth;
+use super::tree::{self, GlyphGrid};
 use crate::Zoom;
 use crate::config;
 use crate::geom2d::Rect;
@@ -38,8 +43,13 @@ pub(crate) struct App {
     receiver: Receiver<WorkerResponse>,
     startup_error: Option<String>,
     camera: CanvasState,
+    layout_key: Option<(u64, usize, usize)>,
+    layout: Option<Arc<TreeLayout>>,
+    min_neighbor: Option<f32>,
+    grid: GlyphGrid,
     zoom: Option<Zoom>,
     focus: Option<String>,
+    focus_warning: Option<String>,
     view_generation: Option<u64>,
 }
 
@@ -64,8 +74,13 @@ impl App {
             receiver,
             startup_error,
             camera: CanvasState::default(),
+            layout_key: None,
+            layout: None,
+            min_neighbor: None,
+            grid: GlyphGrid::default(),
             zoom,
             focus,
+            focus_warning: None,
             view_generation: None,
         }
     }
@@ -117,7 +132,7 @@ impl App {
     }
 
     pub(crate) fn title(&self) -> String {
-        match self.status() {
+        let title = match self.status() {
             AppStatus::Loading => {
                 let name = self
                     .state
@@ -136,6 +151,10 @@ impl App {
                 format!("{name}  {commits} commits  error: {message}")
             }
             AppStatus::Ready { name, commits } => format!("{name}  {commits} commits  ready"),
+        };
+        match &self.focus_warning {
+            Some(warning) => format!("{title}  warning: {warning}"),
+            None => title,
         }
     }
 
@@ -158,15 +177,42 @@ impl App {
         }
     }
 
+    fn ensure_layout(&mut self) {
+        let revision = config::revision() as usize;
+        let key = (self.state.generation(), self.state.commit_count(), revision);
+        if self.layout_key != Some(key) {
+            let reuse_shared = self
+                .layout_key
+                .is_none_or(|(_, _, previous_revision)| previous_revision == revision);
+            let layout = reuse_shared
+                .then(|| self.state.layout_shared().cloned())
+                .flatten()
+                .or_else(|| {
+                    let history = self.state.history()?;
+                    let repository = self.state.repository()?;
+                    Some(Arc::new(TreeLayout::build_from_repository(
+                        repository,
+                        history,
+                        config::config().shape_seed,
+                    )))
+                });
+            self.min_neighbor = layout.as_ref().and_then(|layout| {
+                let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
+                camera::min_neighbor_distance(&points)
+            });
+            self.layout = layout;
+            self.layout_key = self.layout.as_ref().map(|_| key);
+        }
+    }
+
     pub(crate) fn prepare_view(&mut self, viewport: Rect) {
         self.poll();
-        let Some(layout) = self.state.layout_shared().cloned() else {
+        self.ensure_layout();
+        let Some(layout) = self.layout.clone() else {
             return;
         };
         let generation = self.state.generation();
         let commits = self.state.commit_count();
-        let points: Vec<_> = layout.nodes.iter().map(|node| node.position).collect();
-        let min_neighbor = camera::min_neighbor_distance(&points);
         let selected_position = self
             .state
             .selected_commit_id()
@@ -179,22 +225,26 @@ impl App {
             viewport,
             selected_position,
             tree_maturity(commits),
-            min_neighbor,
+            self.min_neighbor,
         );
         if self.state.loading() != LoadingState::Idle || self.view_generation == Some(generation) {
             return;
         }
         if self.zoom.is_some() || self.focus.is_some() {
-            let focus_id = self.focus.as_deref().and_then(|name| {
-                let found = self
-                    .state
-                    .repository()
-                    .and_then(|repo| focus_commit_id(&repo.branches, name));
-                if found.is_none() {
-                    eprintln!("albero: focus branch '{name}' not found; using HEAD");
+            let focus_id = match self.focus.clone() {
+                Some(name) => {
+                    let found = self
+                        .state
+                        .repository()
+                        .and_then(|repo| focus_commit_id(&repo.branches, &name));
+                    if found.is_none() {
+                        self.focus_warning =
+                            Some(format!("focus branch '{name}' not found; using HEAD"));
+                    }
+                    found
                 }
-                found
-            });
+                None => None,
+            };
             let head_id = self.state.repository().and_then(|repo| match &repo.head {
                 Head::Branch { commit, .. } | Head::Detached { commit } => Some(commit.clone()),
                 Head::Unborn { .. } => None,
@@ -216,6 +266,22 @@ impl App {
             }
         }
         self.view_generation = Some(generation);
+    }
+
+    pub(crate) fn paint_tree(&mut self, buf: &mut Buffer, viewport: Rect, depth: ColorDepth) {
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let initial_zoom = self.camera.initial_zoom();
+        tree::paint(
+            buf,
+            &layout,
+            &self.camera.camera,
+            initial_zoom,
+            viewport,
+            &mut self.grid,
+            depth,
+        );
     }
 }
 

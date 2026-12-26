@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MOLF1 <https://github.com/molf1/albero>
 
-use std::ops::{Mul, MulAssign};
+use std::ops::{Mul, MulAssign, Sub};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pos2 {
@@ -14,6 +14,25 @@ impl Pos2 {
 
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
+    }
+
+    pub fn distance(self, other: Self) -> f32 {
+        (self - other).length()
+    }
+
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        Self::new(
+            self.x + (other.x - self.x) * t,
+            self.y + (other.y - self.y) * t,
+        )
+    }
+}
+
+impl Sub for Pos2 {
+    type Output = Vec2;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Vec2::new(self.x - rhs.x, self.y - rhs.y)
     }
 }
 
@@ -32,6 +51,15 @@ impl Vec2 {
 
     pub fn length(self) -> f32 {
         (self.x * self.x + self.y * self.y).sqrt()
+    }
+
+    pub fn normalized(self) -> Self {
+        let length = self.length();
+        if length > 0.0 {
+            self * (1.0 / length)
+        } else {
+            Self::new(0.0, 0.0)
+        }
     }
 }
 
@@ -68,6 +96,10 @@ impl Rect {
             (self.min.x + self.max.x) * 0.5,
             (self.min.y + self.max.y) * 0.5,
         )
+    }
+
+    pub const fn left(self) -> f32 {
+        self.min.x
     }
 
     pub const fn top(self) -> f32 {
