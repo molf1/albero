@@ -38,8 +38,8 @@ contents:
     dst: /usr/share/albero/package-managed
     file_info:
       mode: 0644
-  - src: README.md
-    dst: /usr/share/doc/albero/README.md
+  - src: README
+    dst: /usr/share/doc/albero/README
     file_info:
       mode: 0644
   - src: LICENSE
